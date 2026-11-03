@@ -453,7 +453,21 @@ collapsing past the 1k inline budget. It rides the cell span as
   bare wasm backtrace. The guest reads the budget without asking: a
   top-level `span.end` (every cell the loop runs) returns `budget`
   with elapsed/remaining wall seconds and the fuel gauge, recorded on
-  the end record's `meta`.
+  the end record's `meta`; the loop puts it on every tool result (§4).
+  **A limit is continued, not reported.** When a chat run ends on
+  `RunTimeout` or `FuelExhausted`, the host writes the exchange the
+  guest could not (`agent_turns` row, `stopReason: limit`, the bubble
+  as the reply), posts the bubble (`outcome: error`, `debugLink`: "I
+  hit the 20-minute limit for one run. What I wrote before the cut is
+  saved; I'm picking the rest up in a new run.") and starts ONE fresh
+  run itself with a host-authored user line (`[anyrt] Your previous
+  run … hit … Continue the same job from where it stopped … do not
+  redo … batches that write as they go, or chain@v1`). The
+  continuation counts on the input (`ChatInput.continuations`); a
+  second limit on the same request is final — the bubble says "say
+  *continue*" and the human moves next. A hard break (`Interrupted`)
+  and every other error keep their paths above. Trigger runs are not
+  continued: a chain's hops own that (ADR-014 §7).
 - **How a run ended is data on the bubble, not text.** The host's
   terminal bubbles carry it in the message's `agent` group (any
   `chat_messages-v4`): `outcome` = `error` (the run died — the text

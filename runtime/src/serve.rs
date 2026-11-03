@@ -2851,6 +2851,21 @@ fn on_break(chat: &str, live: &crate::triggers::LiveRun, hard: bool) {
 /// with a warning when the agent_log type was never provisioned —
 /// only possible when the chat's very first turn is the broken one.
 fn append_interrupted_turn(ctx: &RunCtx, user_text: &str, trace_ref: &str) -> Result<()> {
+    append_host_turn(ctx, user_text, trace_ref, &[], true, "break_hard")
+}
+
+/// The minimal `agent_turns` row for an exchange whose run never
+/// reached its own `append_turn` (ADR-005 §3): a hard break, or an
+/// engine limit. Without it the next boot window has no trace of the
+/// request and the model's view diverges from the chat on screen.
+fn append_host_turn(
+    ctx: &RunCtx,
+    user_text: &str,
+    trace_ref: &str,
+    replies: &[String],
+    interrupted: bool,
+    stop_reason: &str,
+) -> Result<()> {
     let bundles = ctx.client.list_bundles(&ctx.space)?;
     let root = bundles["bundles"]
         .as_array()
@@ -2900,11 +2915,60 @@ fn append_interrupted_turn(ctx: &RunCtx, user_text: &str, trace_ref: &str) -> Re
         &format!("{seq:08}"),
         &json!({
             "seq": seq, "fromAgent": ctx.cfg.agent_name,
-            "userText": user_text, "replies": [], "interrupted": true,
+            "userText": user_text, "replies": replies, "interrupted": interrupted,
             "traceRef": trace_ref, "searchText": user_text,
-            "llm": {"stopReason": "break_hard"}}),
+            "llm": {"stopReason": stop_reason}}),
     )?;
     Ok(())
+}
+
+/// How many fresh runs the host starts by itself after a run the engine
+/// ended on a limit (ADR-005 §3 run limits): one, then the next limit
+/// is final and the human says *continue*.
+const MAX_AUTO_CONTINUATIONS: u32 = 1;
+
+/// The engine limits a fresh run can pick up from (ADR-003 §5): the
+/// typed error's name, or None for every other failure. The hard
+/// break is a stop, never continued.
+fn limit_kind(error: Option<&str>) -> Option<String> {
+    let v: Value = serde_json::from_str(error?).ok()?;
+    let t = v["type"].as_str()?;
+    matches!(t, "RunTimeout" | "FuelExhausted").then(|| t.to_string())
+}
+
+fn limit_name(kind: &str) -> String {
+    match kind {
+        "RunTimeout" => format!(
+            "the {:.0}-minute limit for one run",
+            crate::runner::RUN_WALL_BUDGET_S / 60.0
+        ),
+        _ => "the compute limit for one run".to_string(),
+    }
+}
+
+/// The terminal bubble of a run that ended on a limit (ADR-005 §3):
+/// what happened, what is safe, and who moves next.
+fn limit_bubble(kind: &str, continuing: bool) -> String {
+    let what = limit_name(kind);
+    if continuing {
+        format!("I hit {what}. What I wrote before the cut is saved; I'm picking the rest up in a new run.")
+    } else {
+        format!("I hit {what} again. What I wrote before the cut is saved; say *continue* and I pick it up.")
+    }
+}
+
+/// The input of the automatic continuation run: the model's first
+/// line, from the host, naming the dead run and the one way to go on.
+fn continuation_prompt(kind: &str, trace_ref: &str) -> String {
+    let what = limit_name(kind);
+    format!(
+        "[anyrt] Your previous run on this request (`{trace_ref}`) hit {what} and was \
+         killed; whatever its cells had written is saved, whatever was still in memory is \
+         gone. Continue the same job from where it stopped: first check what is already \
+         written (its trace is `{trace_ref}`), do not redo it. Do the remaining work in \
+         batches that write as they go; if it needs more than a few minutes, hand it to \
+         chain@v1 instead of running it here. Then tell the user what is done and what is left."
+    )
 }
 
 /// Start a run for `input` — or, when one is already live on this chat,
@@ -3034,6 +3098,7 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
                 );
                 shared.backlog.lock().unwrap().push(ChatInput {
                     deferrals: input.deferrals + 1,
+                    continuations: input.continuations,
                     ..input.clone()
                 });
             } else if rr.status == "interrupted" {
@@ -3053,6 +3118,55 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
                 // conversation diverges from the chat on screen
                 if let Err(e) = append_interrupted_turn(&ctx, &input.text, trace_ref) {
                     warn!("interrupted turn not logged (trace {trace_ref}): {e}");
+                }
+            } else if let (true, Some(kind)) = (
+                rr.status != "ok" && !died_on_miss,
+                limit_kind(rr.error.as_deref()),
+            ) {
+                // ADR-005 §3 run limits: the engine ended the run on a
+                // limit a fresh run can pick up from. The host writes
+                // the exchange the guest could not, posts what happened
+                // (outcome + debugLink as for any error), and starts ONE
+                // continuation itself — the human asked for the job,
+                // not for "say continue". A second limit is final.
+                let continuing = input.continuations < MAX_AUTO_CONTINUATIONS;
+                let text = limit_bubble(&kind, continuing);
+                if let Err(e) = append_host_turn(
+                    &ctx,
+                    &input.text,
+                    trace_ref,
+                    std::slice::from_ref(&text),
+                    false,
+                    "limit",
+                ) {
+                    warn!("limit turn not logged (trace {trace_ref}): {e}");
+                }
+                let _ = ctx.client.chat_send(
+                    &ctx.space,
+                    &ctx.chat,
+                    &json!({
+                    "text": text,
+                    "agent": {"name": ctx.cfg.agent_name, "done": true,
+                              "outcome": "error", "debugLink": trace_ref}}),
+                );
+                if continuing {
+                    info!(
+                        "run {trace_ref} ended on {kind}: starting continuation {}",
+                        input.continuations + 1
+                    );
+                    start_or_inject(
+                        &shared,
+                        &ctx,
+                        ChatInput {
+                            text: continuation_prompt(&kind, trace_ref),
+                            context: input.context.clone(),
+                            message_id: String::new(),
+                            deferrals: 0,
+                            continuations: input.continuations + 1,
+                        },
+                    );
+                } else {
+                    warn!("run {trace_ref} ended on {kind} after a continuation: final");
                 }
             } else if rr.status != "ok" && !died_on_miss {
                 // The typed error goes INTO the chat: the next turn
@@ -3099,6 +3213,7 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
                         context: item["context"].clone(),
                         message_id: item["messageId"].as_str().unwrap_or_default().to_string(),
                         deferrals: 0,
+                        continuations: 0,
                     },
                 );
             }
@@ -4115,6 +4230,56 @@ fn handle_control(
             ctx.run_value(spec, &args, source)
         }
         _ => anyhow::bail!("no route: {method} {path}"),
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    /// ADR-005 §3 run limits: only the engine limits a fresh run can
+    /// pick up from continue; a hard break, a guest error or an
+    /// untyped failure never do.
+    #[test]
+    fn limit_kind_names_timeout_and_fuel_only() {
+        let t = |ty: &str| limit_kind(Some(&json!({"type": ty, "message": "m"}).to_string()));
+        assert_eq!(t("RunTimeout").as_deref(), Some("RunTimeout"));
+        assert_eq!(t("FuelExhausted").as_deref(), Some("FuelExhausted"));
+        assert_eq!(t("Interrupted"), None);
+        assert_eq!(t("Trap"), None);
+        assert_eq!(t("ValueError"), None);
+        assert_eq!(limit_kind(Some("not json")), None);
+        assert_eq!(limit_kind(None), None);
+    }
+
+    #[test]
+    fn limit_bubble_says_what_is_saved_and_who_moves_next() {
+        let first = limit_bubble("RunTimeout", true);
+        assert!(
+            first.starts_with("I hit the 20-minute limit for one run."),
+            "{first}"
+        );
+        assert!(
+            first.contains("picking the rest up in a new run"),
+            "{first}"
+        );
+        let last = limit_bubble("FuelExhausted", false);
+        assert!(
+            last.starts_with("I hit the compute limit for one run again."),
+            "{last}"
+        );
+        assert!(last.contains("say *continue*"), "{last}");
+    }
+
+    #[test]
+    fn continuation_prompt_names_the_dead_run_and_the_chain() {
+        let p = continuation_prompt("RunTimeout", "run_abc");
+        assert!(p.starts_with("[anyrt] Your previous run"), "{p}");
+        assert_eq!(p.matches("`run_abc`").count(), 2, "{p}");
+        assert!(
+            p.contains("do not redo it") && p.contains("chain@v1"),
+            "{p}"
+        );
     }
 }
 

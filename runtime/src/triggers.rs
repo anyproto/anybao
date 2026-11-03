@@ -729,6 +729,10 @@ pub struct ChatInput {
     /// How many times this message was deferred on a program miss
     /// (ADR-009 §8): at most one deferral, then the failure is final.
     pub deferrals: u32,
+    /// How many automatic continuations led to this input (ADR-005 §3
+    /// run limits): a run the engine ended on a limit is picked up by
+    /// one fresh run, then the next limit is final.
+    pub continuations: u32,
 }
 
 /// Pure decision logic: dedup by message id, SELF-message skip, and
@@ -864,6 +868,7 @@ impl Watcher {
             context: Self::view_context(record),
             message_id: message_id(record).unwrap_or_default().to_string(),
             deferrals: 0,
+            continuations: 0,
         }
     }
 
