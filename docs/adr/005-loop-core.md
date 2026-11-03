@@ -445,6 +445,15 @@ collapsing past the 1k inline budget. It rides the cell span as
   could not act on. The lost row is still real damage (the next boot
   window lacks the exchange), so the allocator itself must not lose
   rows to tombstones — ADR-017 §2 owns that.
+- **Run limits (amendment 2026-11-03, BOB-209).** A run has three
+  engine-side limits — the wall budget (`RUN_WALL_BUDGET_S`, 20 min),
+  fuel, and the hard break — and the loop's own ceilings above. The
+  engine ones end the run as typed errors (`RunTimeout`,
+  `FuelExhausted`, `Interrupted`; ADR-003 §5 amendment), never as a
+  bare wasm backtrace. The guest reads the budget without asking: a
+  top-level `span.end` (every cell the loop runs) returns `budget`
+  with elapsed/remaining wall seconds and the fuel gauge, recorded on
+  the end record's `meta`.
 - **How a run ended is data on the bubble, not text.** The host's
   terminal bubbles carry it in the message's `agent` group (any
   `chat_messages-v4`): `outcome` = `error` (the run died — the text

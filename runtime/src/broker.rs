@@ -317,6 +317,10 @@ pub struct Broker {
     /// The running cell's wall deadline, set by the runner; `sh.run`
     /// clamps its timeout to it (ADR-024 §1). None = no cell budget.
     pub deadline: Option<Instant>,
+    /// When the run's wall clock started (the runner sets it with the
+    /// deadline). With `deadline` + the fuel gauge it is the run budget
+    /// every top-level `span.end` hands back (ADR-005 §3 run limits).
+    pub started: Option<Instant>,
     pub classifier: Classifier,
     /// Trace storage (ADR-001 §8) for the guest's past-run reads
     /// (`trace.effects_of(run=…)` & co., ADR-003 §4). None = offline
@@ -535,6 +539,7 @@ impl Broker {
             fuel_gauge: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             interrupt: Arc::new(AtomicBool::new(false)),
             deadline: None,
+            started: None,
             classifier,
             trace_store: None,
             run_cache: BTreeMap::new(),
@@ -694,6 +699,25 @@ impl Broker {
 
     /// Close the innermost open span. In strict replay the end record
     /// is a checkpoint, consumed on (name, ok).
+    /// The run's budget as the guest sees it (ADR-005 §3 run limits):
+    /// wall seconds used and left against the runner's deadline, and
+    /// the fuel gauge (≤ one epoch tick stale). None without a runner
+    /// (an offline broker in tests).
+    pub fn run_budget(&self) -> Option<Value> {
+        let (started, deadline) = (self.started?, self.deadline?);
+        let now = Instant::now();
+        let elapsed = now.saturating_duration_since(started).as_secs_f64();
+        let remaining = deadline.saturating_duration_since(now).as_secs_f64();
+        let wall = deadline.saturating_duration_since(started).as_secs_f64();
+        Some(json!({
+            "elapsedS": (elapsed * 10.0).round() / 10.0,
+            "remainingS": (remaining * 10.0).round() / 10.0,
+            "wallBudgetS": wall.round(),
+            "fuelLeft": self.fuel_gauge.load(std::sync::atomic::Ordering::Relaxed),
+            "fuelBudget": crate::runner::FUEL_PER_CELL,
+        }))
+    }
+
     pub fn span_end(
         &mut self,
         ok: bool,
@@ -704,12 +728,16 @@ impl Broker {
             type_: "no_open_span".into(),
             message: "span.end without span.begin".into(),
         })?;
-        if self.mode == Mode::Replay {
-            self.cursor
-                .as_mut()
-                .expect("replay mode requires a cursor")
-                .expect_span_end(&top.name, ok)?;
-        }
+        let replayed = if self.mode == Mode::Replay {
+            Some(
+                self.cursor
+                    .as_mut()
+                    .expect("replay mode requires a cursor")
+                    .expect_span_end(&top.name, ok)?,
+            )
+        } else {
+            None
+        };
         // the owning span's end carries the filter hit counts (ADR-028
         // §5): a glob that matched nothing becomes a digest warning
         let filter = if top.owns_mock {
@@ -741,6 +769,21 @@ impl Broker {
             meta.as_object_mut()
                 .unwrap()
                 .insert("kind".into(), json!(k));
+        }
+        if self.span_stack.is_empty() {
+            // ADR-005 §3 run limits: a top-level span (the toolcaller's
+            // cell) ends with the run budget, so the loop can say how
+            // much of the run is left on every tool result. It is
+            // nondeterministic, so it rides the record's meta and a
+            // replay returns the recorded one (ADR-002: in the trace
+            // or it did not happen).
+            let budget = match &replayed {
+                Some(rec) => rec["meta"].get("budget").cloned(),
+                None => self.run_budget(),
+            };
+            if let Some(b) = budget {
+                meta["budget"] = b;
+            }
         }
         self.writer.span_end(
             &top.id,
@@ -1144,10 +1187,19 @@ impl Broker {
             // Cooperative budgeting (ADR-003 §2 fuel): long jobs check
             // remaining fuel and checkpoint + exit before exhausting —
             // an out-of-fuel trap kills the whole run unrecoverably.
-            "fuel.state" => Ok(json!({
-                "remaining": self.fuel_gauge.load(std::sync::atomic::Ordering::Relaxed),
-                "budget": crate::runner::FUEL_PER_CELL,
-            })),
+            "fuel.state" => {
+                let mut out = json!({
+                    "remaining": self.fuel_gauge.load(std::sync::atomic::Ordering::Relaxed),
+                    "budget": crate::runner::FUEL_PER_CELL,
+                });
+                // the wall side of the same budget (ADR-005 §3 run limits)
+                if let Some(b) = self.run_budget() {
+                    out["elapsedS"] = b["elapsedS"].clone();
+                    out["remainingS"] = b["remainingS"].clone();
+                    out["wallBudgetS"] = b["wallBudgetS"].clone();
+                }
+                Ok(out)
+            }
             "uuid4" => Ok(json!({"hex": uuid::Uuid::new_v4().to_string()})),
             "sleep" => {
                 let secs = payload

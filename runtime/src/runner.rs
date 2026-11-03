@@ -111,6 +111,78 @@ pub const EPOCH_TICK_MS: u64 = 10;
 /// of pure compute — room for a ~100-page PDF conversion or a mail-sync
 /// batch inside a conversation, still a hard runaway ceiling.
 pub const FUEL_PER_CELL: u64 = 250_000_000_000;
+/// One run's wall-clock budget (ADR-005 §3 run limits): the serve's
+/// chat and trigger runs end here. Guests read it (elapsed, remaining)
+/// off every top-level `span.end` and `fuel.state`.
+pub const RUN_WALL_BUDGET_S: f64 = 1200.0;
+
+/// Why the epoch callback trapped the guest (ADR-005 §3). Rides the
+/// wasmtime error's chain so `limit_error` names the limit instead of
+/// the wasm backtrace the trap happened to land in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunLimit {
+    Timeout,
+    Interrupted,
+}
+
+impl std::fmt::Display for RunLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            RunLimit::Timeout => "timeout",
+            RunLimit::Interrupted => "interrupted",
+        })
+    }
+}
+
+impl std::error::Error for RunLimit {}
+
+/// The typed error for a run the engine ended (ADR-005 §3 run
+/// limits): `FuelExhausted` / `RunTimeout` / `Interrupted` name the
+/// limit and teach the one recovery that works; any other trap keeps
+/// its root cause as the message and the wasm backtrace as `detail`.
+/// A limit is a property of the run, not of the instruction it landed
+/// on — the backtrace of a timeout (BOB-209: `cabi_realloc` under a
+/// host effect) reads as a kernel bug and taught nothing.
+pub fn limit_error(e: &wasmtime::Error, timeout_s: f64) -> Value {
+    if matches!(
+        e.downcast_ref::<wasmtime::Trap>(),
+        Some(wasmtime::Trap::OutOfFuel)
+    ) {
+        // deterministic (same cell + inputs = same trap): retrying
+        // unchanged can never succeed
+        return json!({"type": "FuelExhausted",
+                      "message": format!(
+                          "run exceeded its compute budget ({FUEL_PER_CELL} fuel). \
+                           Retrying the same work will hit the same wall — split it \
+                           into smaller chunks (fewer items per call/batch) and, in \
+                           long loops, check effect(\"fuel.state\") to checkpoint \
+                           and stop before the budget runs out.")});
+    }
+    let limit = e
+        .chain()
+        .find_map(|c| c.downcast_ref::<RunLimit>().copied())
+        .or_else(|| e.downcast_ref::<RunLimit>().copied());
+    match limit {
+        Some(RunLimit::Timeout) => json!({"type": "RunTimeout",
+            "message": format!(
+                "run exceeded its wall-clock limit ({:.0} min). What the cells \
+                 wrote before the cut is kept; everything still in memory is \
+                 gone. Continue in a fresh run: check what is already written, \
+                 then do the rest in batches that write as they go, or hand it \
+                 to chain@v1 (one hop per run).", timeout_s / 60.0)}),
+        Some(RunLimit::Interrupted) => json!({"type": "Interrupted",
+            "message": "run stopped by a hard break"}),
+        None => {
+            let root = e.root_cause().to_string();
+            let full = e.to_string();
+            if root == full {
+                json!({"type": "Trap", "message": full})
+            } else {
+                json!({"type": "Trap", "message": root, "detail": full})
+            }
+        }
+    }
+}
 
 pub struct Host {
     pub wasi: wasmtime_wasi::WasiCtx,
@@ -305,18 +377,22 @@ pub fn run_program(
     let gauge = store.data().broker.fuel_gauge.clone();
     gauge.store(FUEL_PER_CELL, Ordering::Relaxed);
     store.set_epoch_deadline(1);
-    let deadline = Instant::now() + Duration::from_secs_f64(timeout_s);
-    store.data_mut().broker.deadline = Some(deadline); // sh.run clamps to it (ADR-024 §1)
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs_f64(timeout_s);
+    // sh.run clamps to the deadline (ADR-024 §1); the pair is the
+    // guest's run budget on every top-level span end (ADR-005 §3)
+    store.data_mut().broker.started = Some(started);
+    store.data_mut().broker.deadline = Some(deadline);
     let flag = interrupt.clone();
     store.epoch_deadline_callback(move |ctx| {
         if let Ok(fuel) = ctx.get_fuel() {
             gauge.store(fuel, Ordering::Relaxed);
         }
         if flag.load(Ordering::Relaxed) {
-            return Err(wasmtime::Error::msg("interrupted"));
+            return Err(RunLimit::Interrupted.into());
         }
         if Instant::now() > deadline {
-            return Err(wasmtime::Error::msg("timeout"));
+            return Err(RunLimit::Timeout.into());
         }
         Ok(UpdateDeadline::Continue(1))
     });
@@ -360,27 +436,7 @@ pub fn run_program(
         .get("error")
         .filter(|e| !e.is_null())
         .cloned()
-        .or_else(|| {
-            raw.as_ref().err().map(|e| {
-                // Out-of-fuel is deterministic (same cell + inputs =
-                // same trap): retrying unchanged can never succeed, so
-                // the message teaches the one recovery that works.
-                if matches!(
-                    e.downcast_ref::<wasmtime::Trap>(),
-                    Some(wasmtime::Trap::OutOfFuel)
-                ) {
-                    json!({"type": "FuelExhausted",
-                           "message": format!(
-                               "run exceeded its compute budget ({FUEL_PER_CELL} fuel). \
-                                Retrying the same work will hit the same wall — split it \
-                                into smaller chunks (fewer items per call/batch) and, in \
-                                long loops, check effect(\"fuel.state\") to checkpoint \
-                                and stop before the budget runs out.")})
-                } else {
-                    json!({"type": "Trap", "message": e.to_string()})
-                }
-            })
-        });
+        .or_else(|| raw.as_ref().err().map(|e| limit_error(e, timeout_s)));
     let mut host = store.into_data();
     host.broker.cell_done(
         "main",
@@ -409,6 +465,94 @@ pub fn run_program(
         error,
         broker: host.broker,
     })
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+    use crate::broker::Broker;
+    use crate::routes::Classifier;
+    use crate::trace::TraceWriter;
+    use std::collections::BTreeMap;
+
+    fn broker(dir: &std::path::Path) -> Broker {
+        Broker::new(
+            TraceWriter::new(json!({"id": "lim"})),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Some(dir.to_path_buf()),
+            Classifier::new(None),
+        )
+    }
+
+    /// ADR-005 §3 run limits: the wall deadline ends the run as a typed
+    /// `RunTimeout`, whatever guest instruction the trap landed on —
+    /// never the bare wasm backtrace (BOB-209).
+    #[test]
+    fn wall_deadline_is_a_typed_run_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("spin@v1.py"),
+            "def main(args):\n    while True:\n        pass\n",
+        )
+        .unwrap();
+        let cage = Cage::embedded().unwrap();
+        let out = run_program(
+            &cage,
+            broker(dir.path()),
+            "spin@v1",
+            &json!({}),
+            Default::default(),
+            Arc::new(AtomicBool::new(false)),
+            0.5,
+        )
+        .unwrap();
+        assert_eq!(out.status, "error");
+        let err = out.error.expect("typed error");
+        assert_eq!(err["type"], "RunTimeout", "{err}");
+        let msg = err["message"].as_str().unwrap();
+        assert!(msg.contains("wall-clock limit (0 min)"), "{msg}");
+        assert!(msg.contains("chain@v1"), "{msg}");
+        assert!(!msg.contains("wasm backtrace"), "{msg}");
+    }
+
+    /// The run budget rides a top-level span's end (ADR-005 §3): the
+    /// guest reads elapsed/remaining wall seconds and the fuel gauge
+    /// off the `span.end` reply, nothing else to call.
+    #[test]
+    fn top_level_span_end_carries_the_run_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("budget@v1.py"),
+            "def main(args):\n    effect(\"span.begin\", {\"name\": \"cell\", \"input\": {}})\n\
+             \x20   effect(\"span.begin\", {\"name\": \"inner\", \"input\": {}})\n\
+             \x20   inner = effect(\"span.end\", {\"ok\": True})\n\
+             \x20   outer = effect(\"span.end\", {\"ok\": True})\n\
+             \x20   return {\"inner\": inner, \"outer\": outer, \"fuel\": effect(\"fuel.state\", {})}\n",
+        )
+        .unwrap();
+        let cage = Cage::embedded().unwrap();
+        let out = run_program(
+            &cage,
+            broker(dir.path()),
+            "budget@v1",
+            &json!({}),
+            Default::default(),
+            Arc::new(AtomicBool::new(false)),
+            30.0,
+        )
+        .unwrap();
+        assert_eq!(out.status, "ok", "{:?}", out.error);
+        let v = out.value;
+        assert!(v["inner"].get("budget").is_none(), "{v}");
+        let b = &v["outer"]["budget"];
+        assert_eq!(b["wallBudgetS"], 30.0, "{v}");
+        assert!(b["elapsedS"].as_f64().unwrap() >= 0.0);
+        assert!(b["remainingS"].as_f64().unwrap() <= 30.0);
+        assert_eq!(b["fuelBudget"], FUEL_PER_CELL);
+        assert!(b["fuelLeft"].as_u64().unwrap() <= FUEL_PER_CELL);
+        assert_eq!(v["fuel"]["wallBudgetS"], 30.0, "{v}");
+    }
 }
 
 #[cfg(all(test, feature = "shell"))]

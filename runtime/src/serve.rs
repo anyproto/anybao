@@ -2494,7 +2494,15 @@ impl RunCtx {
                 activity,
             },
         );
-        let outcome = run_program(&self.cage, broker, spec, args, mailbox, interrupt, 1200.0);
+        let outcome = run_program(
+            &self.cage,
+            broker,
+            spec,
+            args,
+            mailbox,
+            interrupt,
+            crate::runner::RUN_WALL_BUDGET_S,
+        );
         self.live_runs.lock().unwrap().remove(&run_id);
         let mut outcome = outcome?;
         // ADR-005 §3: a failed trailing log append leaves the run ok
@@ -2568,7 +2576,15 @@ impl RunCtx {
                 activity,
             },
         );
-        let outcome = run_program(&self.cage, broker, spec, args, mailbox, interrupt, 1200.0);
+        let outcome = run_program(
+            &self.cage,
+            broker,
+            spec,
+            args,
+            mailbox,
+            interrupt,
+            crate::runner::RUN_WALL_BUDGET_S,
+        );
         self.live_runs.lock().unwrap().remove(&run_id);
         let mut outcome = outcome?;
         let summary = outcome
