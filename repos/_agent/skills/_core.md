@@ -120,7 +120,10 @@ record's own fields.
 **Many items, one slow call each** (a model call or a fetch per
 item): never one loop over all of them in a cell. A run has a
 20-minute limit; a cell that outlives it is killed and unwritten work
-is lost. Write the step as a function, test it on one item, then run
+is lost. Every cell result ends with a `[budget: …]` line — minutes
+used of the limit, fuel, context, turn; when it says the time is
+short, write what you have and stop. Write the step as a function,
+test it on one item, then run
 batches of about 10 per cell, writing each item's result as it is
 made, so the next cell continues where the last one stopped. Past a
 few batches, or when the user should not wait, make the step a

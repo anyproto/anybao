@@ -755,13 +755,76 @@ def _wrapup(messages, llm, system, tier, reason, stats, tools):
     return texts
 
 
-def _run_model_cells(parts, results, offered, effect_counts=None):
+# --- run budget line (ADR-005 §3 run limits) ---------------------------------
+# Every cell result ends with one line of budget: wall minutes used of
+# the run's limit (off the cell span's end reply, host-measured), fuel
+# left, the context in use, the turn. A run that outlives its wall
+# limit is killed with its unwritten work (BOB-209); the model can only
+# act on that between cells, so the number is on every cell, not only
+# when it is late. Past the thresholds the line adds the one move that
+# still helps.
+BUDGET_LOW_WALL_S = 300          # under 5 min: write and stop
+BUDGET_LOW_FUEL_SHARE = 0.2      # under a fifth of the fuel
+BUDGET_HIGH_CONTEXT_SHARE = 0.7  # the loop wraps up at 85% (CONTEXT_FULL_SHARE)
+
+
+def _k(n):
+    return f"{n / 1000:.0f}k" if n >= 1000 else str(n)
+
+
+def _budget_line(host, loop):
+    """`[budget: 12.4/20 min · fuel 63% left · context 48k/128k ·
+    turn 7/300]` + a nudge when a limit is near. `host` is the cell
+    span's `budget` (None without a runner, e.g. a mocked span end);
+    `loop` is the toolcaller's own ceilings."""
+    parts, nudges = [], []
+    if host:
+        used, left, wall = (host.get("elapsedS") or 0.0, host.get("remainingS") or 0.0,
+                            host.get("wallBudgetS") or 0.0)
+        parts.append(f"{used / 60:.1f}/{wall / 60:.0f} min")
+        if left < BUDGET_LOW_WALL_S:
+            nudges.append(f"under {max(1, int(left // 60) + 1)} min of run time left: write "
+                          "what you have now; the rest goes to a new run or chain@v1")
+        fuel_budget = host.get("fuelBudget") or 0
+        if fuel_budget:
+            share = (host.get("fuelLeft") or 0) / fuel_budget
+            parts.append(f"fuel {share:.0%} left")
+            if share < BUDGET_LOW_FUEL_SHARE:
+                nudges.append("fuel low: the next cell must be smaller")
+    if loop:
+        cw = loop.get("contextWindow") or 0
+        if cw:
+            parts.append(f"context {_k(loop.get('contextIn', 0))}/{_k(cw)}")
+            if loop.get("contextIn", 0) >= BUDGET_HIGH_CONTEXT_SHARE * cw:
+                nudges.append("context nearly full: wrap up soon")
+        if loop.get("maxTurns"):
+            parts.append(f"turn {loop.get('turn', 0)}/{loop['maxTurns']}")
+    if not parts:
+        return ""
+    line = "[budget: " + " · ".join(parts) + "]"
+    if nudges:
+        line += " — " + "; ".join(nudges)
+    return line
+
+
+def _with_budget(content, host, loop):
+    line = _budget_line(host, loop)
+    if not line:
+        return content
+    if content.endswith(MOCK_GUARD):
+        # the guard closes every mocked result (ADR-028 §5)
+        return content[:-len(MOCK_GUARD)] + line + "\n\n" + MOCK_GUARD
+    return f"{content}\n\n{line}"
+
+
+def _run_model_cells(parts, results, offered, effect_counts=None, budget=None):
     """Run each tool_call part as a cell; a call llm@v1 flagged as
     malformed (`error`: unparseable arguments) or naming a tool not in
     `offered` is answered with an is_error result instead of a cell —
     the model gets to retry. Returns the number of malformed calls.
     `effect_counts` (name → times) accumulates what the cells ran, for
-    the turn record's effect summary."""
+    the turn record's effect summary. `budget` is the loop's own
+    ceilings for the budget line each result ends with (ADR-005 §3)."""
     malformed = 0
     for part in parts:
         if part["type"] != "tool_call":
@@ -795,12 +858,13 @@ def _run_model_cells(parts, results, offered, effect_counts=None):
                                               "command": part["args"].get("command", "")}})
             cr = subcell(code, cid)  # noqa: F821
             err = cr["error"]
-            effect("span.end", {"ok": cr["ok"],  # noqa: F821
-                                "error": ({"type": err["type"], "message": err["message"]}
-                                          if err else None)})
+            end = effect("span.end", {"ok": cr["ok"],  # noqa: F821
+                                      "error": ({"type": err["type"], "message": err["message"]}
+                                                if err else None)}) or {}
             res = values.get(cid, "last") if cr["ok"] and cr["last"] is not None else None  # noqa: F821
             results.append({"type": "tool_result", "call_id": cid,
-                            "content": render_bash(cr, res, bound),
+                            "content": _with_budget(render_bash(cr, res, bound),
+                                                    end.get("budget"), budget),
                             "is_error": not cr["ok"]})
             continue
         code = part["args"].get("code", "")
@@ -844,8 +908,9 @@ def _run_model_cells(parts, results, offered, effect_counts=None):
         if effect_counts is not None:
             _count_effects(entries, effect_counts)
         results.append({"type": "tool_result", "call_id": cid,
-                        "content": render_digest(cid, cr, entries, mock,
-                                                 end.get("mockFilter"), full),
+                        "content": _with_budget(
+                            render_digest(cid, cr, entries, mock, end.get("mockFilter"), full),
+                            end.get("budget"), budget),
                         "is_error": not cr["ok"]})
     return malformed
 
@@ -1430,7 +1495,10 @@ def main(args):
             bubble(t, False)
         results = []
         malformed += _run_model_cells(reply["parts"], results,
-                                      [t["name"] for t in tools], effect_counts)
+                                      [t["name"] for t in tools], effect_counts,
+                                      budget={"turn": turn, "maxTurns": max_turns,
+                                              "contextIn": last_in,
+                                              "contextWindow": context_window})
         stats["cells"] += len(results)
         messages.append({"role": "user", "parts": results})
 

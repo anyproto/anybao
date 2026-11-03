@@ -22,6 +22,11 @@ def done_reply(text="done", usage=None):
             "usage": usage or {"in": 5, "out": 2}}
 
 
+def body(content):
+    """A tool result without its trailing budget line (ADR-005 §3)."""
+    return content.rsplit("\n\n[budget: ", 1)[0]
+
+
 class EffectError(Exception):
     """The kernel's typed effect failure, as `effect()` raises it."""
 
@@ -67,9 +72,12 @@ class World:
             self.spans.append(("end", payload["ok"]))
             self.span_ends.append(payload)
             # the end meta comes back; a World may script mockFilter
+            # and the run budget (ADR-005 §3)
             f = getattr(self, "mock_filter", None)
+            b = getattr(self, "budget", None)
             return {"durMs": 1, "effects": 0, "mutations": 0,
-                    **({"mockFilter": f} if f is not None else {})}
+                    **({"mockFilter": f} if f is not None else {}),
+                    **({"budget": b} if b is not None else {})}
         if name == "trace.effects_of":
             if getattr(self, "effect_rows", None) is not None:
                 return {"records": list(self.effect_rows)}
@@ -1196,7 +1204,7 @@ def test_bash_tool_runs_a_subcell_and_renders_raw():
     part = w.llm_calls[1]["messages"][-1]["parts"][0]
     assert part["type"] == "tool_result" and part["call_id"] == "b1"
     assert part["is_error"] is False
-    assert part["content"] == ("test a ... ok\ntest b ... FAILED\n"
+    assert body(part["content"]) == ("test a ... ok\ntest b ... FAILED\n"
                                "[stderr]\nwarning: unused\n"
                                "[exit 101]\n"
                                "→ sh.last (also `tests`)")
@@ -1210,7 +1218,7 @@ def test_bash_as_name_is_validated_and_footer_degrades():
     run(w)
     assert w.codes == [("b1", "sh('true')")]   # a kernel name is never rebound
     part = w.llm_calls[1]["messages"][-1]["parts"][0]
-    assert part["content"] == "(no output)\n→ sh.last"
+    assert body(part["content"]) == "(no output)\n→ sh.last"
 
 
 def test_bash_timeout_and_cell_error():
@@ -1226,7 +1234,8 @@ def test_bash_timeout_and_cell_error():
                                          duration_ms=1200)})
     run(w)
     p1 = w.llm_calls[1]["messages"][-1]["parts"][0]
-    assert p1["content"] == "partial\n[timed out after 1200 ms — partial output above]\n→ sh.last"
+    assert body(p1["content"]) == ("partial\n[timed out after 1200 ms — partial output above]"
+                                   "\n→ sh.last")
     p2 = w.llm_calls[2]["messages"][-1]["parts"][0]
     assert p2["is_error"] is True
     assert p2["content"].startswith("Error: EffectError: OSError: spawn")
@@ -1597,3 +1606,41 @@ def test_the_boot_window_end_is_flagged_as_a_cache_breakpoint():
     w = World([done_reply("ok")])
     run(w)
     assert all("cache" not in p for m in w.llm_calls[0]["messages"] for p in m["parts"])
+
+
+# --- run budget line on every cell result (ADR-005 §3 run limits) -----------
+
+def _cell():
+    return {"ok": True, "prints": [], "last": None, "error": None}
+
+
+def test_every_cell_result_ends_with_the_budget_line():
+    w = World([tool_reply(), done_reply("ok")], cells=[_cell()])
+    w.budget = {"elapsedS": 744.0, "remainingS": 456.0, "wallBudgetS": 1200.0,
+                "fuelLeft": 157_500_000_000, "fuelBudget": 250_000_000_000}
+    run(w)
+    content = w.llm_calls[1]["messages"][-1]["parts"][0]["content"]
+    assert content.endswith(
+        "[budget: 12.4/20 min · fuel 63% left · context 10/128k · turn 1/300]"), content
+    assert " — " not in content.splitlines()[-1]        # nothing is near: no nudge
+
+
+def test_budget_line_nudges_when_the_wall_limit_is_near():
+    w = World([tool_reply(), done_reply("ok")], cells=[_cell()])
+    w.budget = {"elapsedS": 1000.0, "remainingS": 200.0, "wallBudgetS": 1200.0,
+                "fuelLeft": 10_000_000_000, "fuelBudget": 250_000_000_000}
+    run(w)
+    line = w.llm_calls[1]["messages"][-1]["parts"][0]["content"].splitlines()[-1]
+    assert line.startswith("[budget: 16.7/20 min · fuel 4% left")
+    assert "under 4 min of run time left: write what you have now" in line
+    assert "chain@v1" in line and "fuel low" in line
+
+
+def test_budget_line_without_a_runner_keeps_the_loop_side_only():
+    # a mocked span end (no `budget` on the reply) still shows the
+    # context + turn; the context nudge fires past 70% of the window
+    cell = _cell()
+    w = World([tool_reply(usage={"in": 95000, "out": 5}), done_reply("ok")], cells=[cell])
+    run(w)
+    line = w.llm_calls[1]["messages"][-1]["parts"][0]["content"].splitlines()[-1]
+    assert line == "[budget: context 95k/128k · turn 1/300] — context nearly full: wrap up soon"

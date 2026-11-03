@@ -467,6 +467,16 @@ collapsing past the 1k inline budget. It rides the cell span as
 
 ### 4. Digest policy (guest-side, in the toolcaller)
 
+**Every tool result ends with the budget line (amendment 2026-11-03,
+§3 run limits):** `[budget: 12.4/20 min · fuel 63% left · context
+48k/128k · turn 7/300]` — the wall and fuel side off the cell span's
+end reply, the context and turn side the loop's own. Near a limit
+(under 5 min of wall time, under a fifth of the fuel, over 70% of the
+window) the line adds the one move that still helps: write what you
+have, a smaller next cell, wrap up. It is on every cell, not only when
+late: the model can act on the run clock only between cells, and the
+number it did not see is the run it loses (BOB-209).
+
 The digest is computed in the guest, per model cell: it renders the
 `subcell` result (prints + last value, ADR-003) together with that
 cell's effect records — read back with `trace.effects_of(span=…)` over
