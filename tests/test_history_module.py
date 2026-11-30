@@ -46,6 +46,19 @@ def _turn(seq, ut, replies):
     return {"seq": seq, "userText": ut, "replies": replies}
 
 
+def test_boot_window_keeps_a_failed_turn_before_its_follow_up():
+    # BOB-244: the host's row for a run that died (ADR-005 §3) reads as
+    # the chat does — the request, the failure line, then the follow-up
+    said = "Something broke mid-run: LlmError: Not signed in to Claude Code."
+    turns = [_turn(1, "hi", ["hello"]),
+             {"seq": 2, "userText": "make this text lowercase", "replies": [said],
+              "interrupted": False, "traceRef": "run_1",
+              "llm": {"stopReason": "error"}}]
+    msgs = H["render_boot_window"](turns, {}, total_tokens=10_000)
+    assert [(m["role"], m["parts"][0]["text"]) for m in msgs[-2:]] == [
+        ("user", "make this text lowercase"), ("assistant", said)]
+
+
 def _chunk(seq, level, frm, to, summary):
     return {"seq": seq, "level": level, "fromSeq": frm, "toSeq": to, "summary": summary}
 

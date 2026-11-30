@@ -461,6 +461,20 @@ collapsing past the 1k inline budget. It rides the cell span as
   data layer: the next boot window and the log-reading crons see the
   stopped exchange, and the model's view of the conversation matches
   the chat on screen (the trace has the full run).
+- **A run that died leaves its turn too.** A run that ends in an
+  error (the model call failed, the fuel ran out, a missing
+  credential) never reached the guest's `append_turn` either. The
+  boot window reads `agent_turns`, never the chat, so without a row
+  the request is gone from the next run: a follow-up like "done" or
+  "retry" arrives with nothing before it (BOB-244). The HOST writes
+  `{userText, replies: [<its terminal line>], interrupted: false,
+  traceRef, llm: {stopReason: "error"}}`. `replies` is what the user
+  saw (ADR-006 §1): the "Something broke mid-run: <type>: <msg>" line,
+  or, for a run that died on a missing credential, "Not answered: I
+  am waiting for the credential `<ref>`." — the request bubble itself
+  is a card, not text. The next window then reads as the chat does:
+  the request, the failure, the follow-up. A run deferred on a
+  program miss (ADR-009 §8) writes no turn: it runs again.
 - **The trailing log append is bookkeeping, never the verdict.** The
   guest writes its `agent_turns` row after the final bubble has
   landed. If that write fails (a tombstoned seq, an unreachable
