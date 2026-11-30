@@ -2953,38 +2953,67 @@ fn on_break(chat: &str, live: &crate::triggers::LiveRun, hard: bool) {
     });
 }
 
-/// The minimal `agent_turns` record for a hard-broken run — the guest
-/// skipped its own `append_turn`, so the host writes `{userText,
-/// replies: [], interrupted: true, traceRef}` at the data layer
-/// (ADR-005 §3): the next boot window and the log-reading crons see
-/// the stopped exchange. Mirrors the guest's `_append_log` (log child
-/// = the chat bundle's `bao/log/v1`, client-assigned seq). Skipped
-/// with a warning when the agent_log type was never provisioned —
-/// only possible when the chat's very first turn is the broken one.
-fn append_interrupted_turn(ctx: &RunCtx, user_text: &str, trace_ref: &str) -> Result<()> {
-    let bundles = ctx.client.list_bundles(&ctx.space)?;
+/// How a run the guest could not log ended — what the host puts in
+/// the turn it writes in the guest's place (ADR-005 §3).
+enum HostTurn<'a> {
+    /// A hard break: the "Stopped." bubble is not a reply.
+    Interrupted,
+    /// The run died: `said` is the host's terminal line, the reply
+    /// the user saw.
+    Failed { said: &'a str },
+}
+
+/// The minimal `agent_turns` record for a run that ended before the
+/// guest's own `append_turn` — a hard break or a death (ADR-005 §3).
+/// The host writes `{userText, replies, interrupted, traceRef}` at the
+/// data layer: the next boot window and the log-reading crons see the
+/// exchange, so a follow-up ("done", "retry") lands after the request
+/// it answers. Mirrors the guest's `_append_log` (log child = the chat
+/// bundle's `bao/log/v1`, client-assigned seq, `searchText` = the
+/// question then the replies). Skipped with a warning when the
+/// agent_log type was never provisioned — only possible when the
+/// chat's very first turn is the one that ended early.
+fn append_host_turn(ctx: &RunCtx, user_text: &str, trace_ref: &str, end: HostTurn) -> Result<()> {
+    write_host_turn(
+        &ctx.client,
+        &ctx.space,
+        &ctx.chat,
+        &ctx.cfg.agent_name,
+        user_text,
+        trace_ref,
+        end,
+    )
+}
+
+fn write_host_turn(
+    client: &Client,
+    space: &str,
+    chat: &str,
+    agent_name: &str,
+    user_text: &str,
+    trace_ref: &str,
+    end: HostTurn,
+) -> Result<()> {
+    let bundles = client.list_bundles(space)?;
     let root = bundles["bundles"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|b| b["rootId"] == json!(ctx.chat.as_str()))
+        .find(|b| b["rootId"] == json!(chat))
         .and_then(|b| b["id"].as_str())
         .context("chat is not a bundle root")?
         .to_string();
-    let tid = ctx
-        .client
-        .list_types(&ctx.space)?
+    let tid = client
+        .list_types(space)?
         .into_iter()
         .find(|t| t["xKey"] == json!("agent_log"))
         .and_then(|t| t["id"].as_str().map(str::to_string))
         .context("agent_log type not provisioned yet (no turn ever logged)")?;
     // the guest declares the log store (ADR-017 §1); its collection is
     // read off the declaration, never composed (ADR-027 §2)
-    let turns = dataset_collection(&ctx.client, &ctx.space, &tid, "agent_turns")?
+    let turns = dataset_collection(client, space, &tid, "agent_turns")?
         .context("agent_log type declares no agent_turns dataset")?;
-    let child = ctx
-        .client
-        .bundle_child(&ctx.space, &root, "bao/log/v1", &tid, &[])?;
+    let child = client.bundle_child(space, &root, "bao/log/v1", &tid, &[])?;
     let log = child["objectId"]
         .as_str()
         .context("bundle_child returned no objectId")?
@@ -2992,8 +3021,8 @@ fn append_interrupted_turn(ctx: &RunCtx, user_text: &str, trace_ref: &str) -> Re
     // ADR-017 §2: one past the highest id ever written, tombstones
     // included (a deleted id never reuses; tombstones carry no `seq`,
     // so the probe sorts on the record id = the zero-padded seq)
-    let rows = ctx.client.query(
-        &ctx.space,
+    let rows = client.query(
+        space,
         &log,
         &turns,
         &json!({"includeDeleted": true, "sort": ["-id"], "limit": 1}),
@@ -3004,16 +3033,25 @@ fn append_interrupted_turn(ctx: &RunCtx, user_text: &str, trace_ref: &str) -> Re
         .and_then(|id| id.parse::<i64>().ok())
         .unwrap_or(0)
         + 1;
-    ctx.client.upsert_record(
-        &ctx.space,
+    let (replies, interrupted, stop) = match end {
+        HostTurn::Interrupted => (vec![], true, "break_hard"),
+        HostTurn::Failed { said } => (vec![said], false, "error"),
+    };
+    let search_text = std::iter::once(user_text)
+        .chain(replies.iter().copied())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    client.upsert_record(
+        space,
         &log,
         &turns,
         &format!("{seq:08}"),
         &json!({
-            "seq": seq, "fromAgent": ctx.cfg.agent_name,
-            "userText": user_text, "replies": [], "interrupted": true,
-            "traceRef": trace_ref, "searchText": user_text,
-            "llm": {"stopReason": "break_hard"}}),
+            "seq": seq, "fromAgent": agent_name,
+            "userText": user_text, "replies": replies, "interrupted": interrupted,
+            "traceRef": trace_ref, "searchText": search_text,
+            "llm": {"stopReason": stop}}),
     )?;
     Ok(())
 }
@@ -3111,6 +3149,24 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
                     "agent": {"name": ctx.cfg.agent_name, "done": true}}),
                 );
             }
+            if died_on_miss {
+                // the request has no answer yet and nothing re-runs it
+                // when the credential lands: the turn keeps it in the
+                // next boot window (ADR-005 §3), so "done" after the
+                // credential prompt resumes it
+                let said = format!(
+                    "Not answered: I am waiting for the credential `{}`.",
+                    rr.missing_secrets.join("`, `")
+                );
+                if let Err(e) = append_host_turn(
+                    &ctx,
+                    &input.text,
+                    trace_ref,
+                    HostTurn::Failed { said: &said },
+                ) {
+                    warn!("failed turn not logged (trace {trace_ref}): {e}");
+                }
+            }
             // ADR-009 §8: a run that died asking for a program this
             // device hasn't synced yet is a WAIT, not a failure to
             // show: the miss joins the wait set, the message goes back
@@ -3162,15 +3218,18 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
                 // without it the next boot window has no trace of the
                 // stopped request and the model's view of the
                 // conversation diverges from the chat on screen
-                if let Err(e) = append_interrupted_turn(&ctx, &input.text, trace_ref) {
+                if let Err(e) =
+                    append_host_turn(&ctx, &input.text, trace_ref, HostTurn::Interrupted)
+                {
                     warn!("interrupted turn not logged (trace {trace_ref}): {e}");
                 }
             } else if rr.status != "ok" && !died_on_miss {
-                // The typed error goes INTO the chat: the next turn
-                // boots with this message in its window, so the model
-                // can act on it (FuelExhausted's text says to redo the
-                // work in smaller chunks — a bare "something broke"
-                // teaches nothing).
+                // The typed error goes INTO the chat and into the
+                // turn the host writes below: the next turn boots with
+                // the request and this line in its window, so the
+                // model can act on it (FuelExhausted's text says to
+                // redo the work in smaller chunks — a bare "something
+                // broke" teaches nothing).
                 let detail = rr.error.as_deref().map(|raw| {
                     serde_json::from_str::<Value>(raw)
                         .ok()
@@ -3198,6 +3257,16 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
                     "agent": {"name": ctx.cfg.agent_name, "done": true,
                               "outcome": "error", "debugLink": trace_ref}}),
                 );
+                // …and writes the turn the guest could not (ADR-005
+                // §3): the boot window reads agent_turns, not the chat
+                if let Err(e) = append_host_turn(
+                    &ctx,
+                    &input.text,
+                    trace_ref,
+                    HostTurn::Failed { said: &text },
+                ) {
+                    warn!("failed turn not logged (trace {trace_ref}): {e}");
+                }
             }
         }
         for item in leftovers {
@@ -4669,6 +4738,95 @@ mod tests {
             &mut st,
             1.0
         ));
+    }
+
+    /// The six replies a host-written turn reads and writes through:
+    /// bundles, types, the log type's datasets, the log child, the seq
+    /// probe, the upsert.
+    fn host_turn_replies(last_id: &str) -> Vec<(u16, Value)> {
+        vec![
+            (200, json!({"bundles": [{"id": "b1", "rootId": "chat1"}]})),
+            (
+                200,
+                json!({"types": [{"id": "t-log", "xKey": "agent_log"}]}),
+            ),
+            (
+                200,
+                json!({"datasets": [{"key": "agent_turns", "collection": "t-log_agent_turns"}]}),
+            ),
+            (200, json!({"objectId": "log1"})),
+            (200, json!({"records": [{"id": last_id}]})),
+            (200, json!({})),
+        ]
+    }
+
+    fn written_turn(log: &crate::testutil::CallLog) -> (String, Value) {
+        let calls = log.lock().unwrap();
+        let (method, path, body) = calls.last().unwrap().clone();
+        assert_eq!(
+            (method.as_str(), path.as_str()),
+            ("POST", "/v1/spaces/s1/modify")
+        );
+        let rec = body.unwrap()["records"][0].clone();
+        (
+            rec["id"].as_str().unwrap().to_string(),
+            rec["ops"][0]["value"].clone(),
+        )
+    }
+
+    #[test]
+    fn a_failed_run_leaves_its_request_and_the_error_line_in_the_log() {
+        // BOB-244: the boot window reads agent_turns, so a run that
+        // died keeps its request there — with the line the user saw
+        let (c, log) = scripted(&host_turn_replies("00000041"));
+        let said = "Something broke mid-run: LlmError: Not signed in to Claude Code.";
+        write_host_turn(
+            &c,
+            "s1",
+            "chat1",
+            "bao",
+            "make this text lowercase",
+            "run_1",
+            HostTurn::Failed { said },
+        )
+        .unwrap();
+        let (id, turn) = written_turn(&log);
+        assert_eq!(id, "00000042");
+        assert_eq!(
+            turn,
+            json!({
+                "seq": 42, "fromAgent": "bao",
+                "userText": "make this text lowercase", "replies": [said],
+                "interrupted": false, "traceRef": "run_1",
+                "searchText": format!("make this text lowercase {said}"),
+                "llm": {"stopReason": "error"}})
+        );
+    }
+
+    #[test]
+    fn a_hard_broken_run_leaves_its_request_with_no_reply() {
+        let (c, log) = scripted(&host_turn_replies("00000007"));
+        write_host_turn(
+            &c,
+            "s1",
+            "chat1",
+            "bao",
+            "count to a million",
+            "run_2",
+            HostTurn::Interrupted,
+        )
+        .unwrap();
+        let (id, turn) = written_turn(&log);
+        assert_eq!(id, "00000008");
+        assert_eq!(
+            turn,
+            json!({
+                "seq": 8, "fromAgent": "bao",
+                "userText": "count to a million", "replies": [],
+                "interrupted": true, "traceRef": "run_2",
+                "searchText": "count to a million",
+                "llm": {"stopReason": "break_hard"}})
+        );
     }
 
     #[test]
