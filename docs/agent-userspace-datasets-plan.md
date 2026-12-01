@@ -7,8 +7,9 @@ except the derived bao space itself (ADR-006 §0 amendment, SYN-164).
 ## Context
 
 - **Done**: the bao space is derived (any PR #170 / SYN-164 registry;
-  anyrt resolves it via `GET/POST /v1/spaces/derived` — ADR-006 §0
-  amended, no migration path, registry names never name-scan).
+  the registry routes are gone since any `ffbca972`; anyrt now picks
+  the row marked `anySpaceType: "bao"` — ADR-006 §0, amended
+  2026-12-02).
 - **Upcoming upstream (SYN-163)**: per-space `Bundles` system dataset in
   the space index registering installed bundles; the bao bundle gets
   **one non-derived root ("tsar") object** whose setup objects are

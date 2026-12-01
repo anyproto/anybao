@@ -296,10 +296,8 @@ since the C3 pin. `anyrt drift` is clean.
   delete_records; `POST /spaces/:id/upsert` →
   `upsert_records`; properties attach/detach → `attach_type` /
   `detach_type` (the C2 mapping, lost in C3 when the path parameter
-  was renamed); `POST /events` → `open_in_ui` (+ serve); derived
-  spaces GET / POST-by-name → host `list_derived_spaces` /
-  `create_derived_space`; devices GET / PUT me / activate → the host's
-  ADR-015 election client.
+  was renamed); `POST /events` → `open_in_ui` (+ serve); devices
+  GET / PUT me / activate → the host's ADR-015 election client.
 - **Excluded**: `/local/*` ×13 (the ADR-023 trace store — host anyapi
   only, no guest route); `DELETE /auth` (harness auth/boot); devices
   DELETE / query / query-subscribe (client device management);

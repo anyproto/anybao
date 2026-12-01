@@ -42,8 +42,38 @@ flag is gone (no configured chat name to pick). Requires an any server
 new enough to derive the field; anybao errors loudly if it's absent
 rather than silently minting a private chat.
 
-**Amended 2026-08-19 — resolve the bao space through the derived-space
-registry.** The any server (SYN-164) compiles in a registry of
+**Amended 2026-12-02 — the bao space is the row marked
+`anySpaceType: "bao"`; supersedes the 2026-08-19 amendment below.**
+The any server (`ffbca972`) dropped the derived-space registry routes
+(`GET /v1/spaces/derived`, `POST /v1/spaces/derived/{name}`) and
+creates no derived space; it only writes `anySpaceType: "bao"` on an
+account's existing derived `bao` row (any docs/03-api.md § Spaces,
+§ Derived spaces). For the configured name `bao` (the default), which
+now names the use and not a space name, `ensure_space`:
+
+1. `GET /v1/spaces`, keep the active rows with `anySpaceType == "bao"`.
+   With several, a regular space (`derived` not true) beats a derived
+   one, then the earliest `createdAt`, then the lower `id` — the
+   server's rule, the same `selectAgentSpaceId` any-ui applies, so the
+   runtime and the UI land on the same space.
+2. No such row: read `techSpaceId` (`GET /v1/account`) and its
+   `GET /v1/spaces/<techSpaceId>/sync-status`. While the state is not
+   `synced`, a row another device created may still arrive: re-list
+   every 2 s, and fail the boot after 120 s rather than create.
+3. Synced and still no row: `POST /v1/spaces {"name": "Bao",
+   "anySpaceType": "bao"}`. `409 space.derived_exists` means this
+   device holds the account's derived `bao` space and the server just
+   marked it: `details.spaceId` is the agent space.
+
+The server doc reserves the create for an explicit act (create-account,
+a user's "set up"), never a boot step. `anyrt serve` is that act for an
+account with no UI in front of it (staging and test rigs, a fresh
+headless account): it creates only under the same guard the doc gives a
+client — no marked row and a synced tech space. Any other configured
+name keeps the v1 rule: name scan, create on miss.
+
+**Amended 2026-08-19 (superseded 2026-12-02) — resolve the bao space
+through the derived-space registry.** The any server (SYN-164) compiles in a registry of
 well-known per-account spaces; `bao` derives deterministically from
 the account keys and the fixed seed `any/space/bao/v1`, so every
 client and device converges on the same space id with no

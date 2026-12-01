@@ -41,27 +41,25 @@ fn now_s() -> f64 {
         .as_secs_f64()
 }
 
-/// Resolve the agent space (ADR-006 §0, amended 2026-08-19). Registry
-/// names resolve through the server's derived-space registry (SYN-164)
-/// and NEVER name-scan: a well-known space (`bao`) is a pure function
-/// of the account keys, so every device converges on the same id —
-/// materialized rows resolve, unmaterialized ones derive on the spot
-/// (lazy + idempotent). No migration path: a legacy same-named space
-/// is simply not the agent space anymore (clean cut, no-backcompat —
-/// the registry route is required, servers without it are
-/// unsupported). Non-registry names keep the v1 rule: name scan,
+/// The `anySpaceType` the account's agent space carries (ADR-006 §0,
+/// amended 2026-12-02).
+pub const AGENT_ANY_SPACE_TYPE: &str = "bao";
+
+/// How long a boot that found no agent space waits for the tech space
+/// to read `synced` before it may create one.
+const AGENT_SPACE_SYNC_WAIT: Duration = Duration::from_secs(120);
+
+/// Resolve the agent space (ADR-006 §0, amended 2026-12-02). The
+/// configured name `bao` is the use, not a space name: the agent space
+/// is the account's active row with `anySpaceType: "bao"`
+/// (`select_agent_space`, the same rule any-ui applies). With no such
+/// row the space is created, but only once the tech space reads
+/// `synced`: before that a row another device created may still be on
+/// its way. Any other configured name keeps the v1 rule: name scan,
 /// create on miss.
 pub fn ensure_space(c: &Client, name: &str) -> Result<String> {
-    let rows = c
-        .list_derived_spaces()
-        .map_err(|e| anyhow::anyhow!(e))
-        .context("derived-space registry")?;
-    if let Some(row) = rows.iter().find(|r| r["name"] == name) {
-        if row["created"] == Value::Bool(true) {
-            return Ok(row["spaceId"].as_str().unwrap_or_default().to_string());
-        }
-        let created = c.create_derived_space(name)?;
-        return Ok(created["id"].as_str().unwrap_or_default().to_string());
+    if name == AGENT_ANY_SPACE_TYPE {
+        return ensure_agent_space(c, Duration::from_secs(2), AGENT_SPACE_SYNC_WAIT);
     }
     for sp in c.list_spaces(None)? {
         if sp["name"] == name && sp.get("status").map(|s| s == "active").unwrap_or(true) {
@@ -70,6 +68,68 @@ pub fn ensure_space(c: &Client, name: &str) -> Result<String> {
     }
     let created = c.create_space(name)?;
     Ok(created["id"].as_str().unwrap_or_default().to_string())
+}
+
+fn ensure_agent_space(c: &Client, poll: Duration, wait: Duration) -> Result<String> {
+    let started = Instant::now();
+    let mut tech: Option<String> = None;
+    loop {
+        if let Some(id) = select_agent_space(&c.list_spaces(None)?) {
+            return Ok(id);
+        }
+        let tech_id = match &tech {
+            Some(t) => t.clone(),
+            None => {
+                let acct = c.account().context("GET /v1/account")?;
+                let t = acct["techSpaceId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .context("GET /v1/account carries no techSpaceId")?
+                    .to_string();
+                tech = Some(t.clone());
+                t
+            }
+        };
+        let state = c.sync_status(&tech_id).context("tech space sync-status")?["state"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if state == "synced" {
+            let id = c.create_space_for_use("Bao", AGENT_ANY_SPACE_TYPE)?;
+            info!("boot: created the agent space {id}");
+            return Ok(id);
+        }
+        if started.elapsed() >= wait {
+            anyhow::bail!(
+                "no space with anySpaceType {AGENT_ANY_SPACE_TYPE:?} and the tech space \
+                 {tech_id} still reads {state:?} after {}s: not creating one while another \
+                 device's may still arrive",
+                wait.as_secs()
+            );
+        }
+        info!("boot: no agent space yet, tech space reads {state:?} — waiting");
+        std::thread::sleep(poll);
+    }
+}
+
+/// The agent space among the account's space rows: the active row with
+/// `anySpaceType: "bao"`. With several, a regular space beats a derived
+/// one, then the earliest `createdAt`, then the lower id — the server's
+/// rule (any docs/03-api.md § Spaces), so every client of the account
+/// lands on the same space.
+pub fn select_agent_space(rows: &[Value]) -> Option<String> {
+    let created = |r: &Value| {
+        r["createdAt"]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|t| t.timestamp_nanos_opt().unwrap_or(i64::MAX))
+            .unwrap_or(i64::MAX)
+    };
+    rows.iter()
+        .filter(|r| r["status"] == "active" && r["anySpaceType"] == AGENT_ANY_SPACE_TYPE)
+        .filter_map(|r| Some((r["derived"] == true, created(r), r["id"].as_str()?)))
+        .min()
+        .map(|(_, _, id)| id.to_string())
 }
 
 /// Strict lookup by name or id — `run --from-space` must not mint a
@@ -4941,53 +5001,119 @@ mod tests {
         );
     }
 
+    fn bao_row(id: &str, derived: bool, created_at: &str) -> Value {
+        json!({"id": id, "name": "Bao", "status": "active", "anySpaceType": "bao",
+               "derived": derived, "createdAt": created_at})
+    }
+
     #[test]
-    fn ensure_space_prefers_materialized_derived_row() {
-        // registry row created:true wins outright — no space-list scan,
-        // no ambiguity with a same-named legacy space
-        let (c, log) = scripted(&[spaces_reply(
-            json!([{"name": "bao", "spaceId": "derived-id", "created": true}]),
-        )]);
-        assert_eq!(ensure_space(&c, "bao").unwrap(), "derived-id");
+    fn select_agent_space_ranks_regular_then_age_then_id() {
+        let rows = [
+            bao_row("derived", true, "2026-01-01T00:00:00Z"),
+            bao_row("late", false, "2026-03-01T00:00:00Z"),
+            bao_row("early-b", false, "2026-02-01T00:00:00.5Z"),
+            bao_row("early-a", false, "2026-02-01T00:00:00.5Z"),
+            json!({"id": "gone", "status": "deleted", "anySpaceType": "bao",
+                   "createdAt": "2025-01-01T00:00:00Z"}),
+            json!({"id": "named", "name": "bao", "status": "active",
+                   "createdAt": "2025-01-01T00:00:00Z"}),
+        ];
+        assert_eq!(select_agent_space(&rows).as_deref(), Some("early-a"));
+        assert_eq!(select_agent_space(&rows[..1]).as_deref(), Some("derived"));
+        assert_eq!(select_agent_space(&rows[4..]), None);
+    }
+
+    #[test]
+    fn ensure_space_finds_the_marked_row() {
+        let (c, log) = scripted(&[spaces_reply(json!([
+            {"id": "other", "name": "bao", "status": "active"},
+            bao_row("agent", false, "2026-02-01T00:00:00Z"),
+        ]))]);
+        assert_eq!(ensure_space(&c, "bao").unwrap(), "agent");
         let calls = log.lock().unwrap();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].1, "/v1/spaces/derived");
+        assert_eq!(calls[0].1, "/v1/spaces");
     }
 
     #[test]
-    fn ensure_space_derives_unmaterialized_registry_name() {
-        // registry name, unmaterialized → derive on the spot; a legacy
-        // same-named space is never scanned for (clean cut) and
-        // POST /v1/spaces never happens
+    fn ensure_agent_space_creates_once_the_tech_space_is_synced() {
         let (c, log) = scripted(&[
-            spaces_reply(json!([{"name": "bao", "spaceId": "derived-id", "created": false}])),
-            (201, json!({"id": "derived-id", "derived": true})),
+            spaces_reply(json!([])),
+            (200, json!({"id": "acct", "techSpaceId": "tech"})),
+            (200, json!({"state": "syncing"})),
+            spaces_reply(json!([])),
+            (200, json!({"state": "synced"})),
+            (201, json!({"id": "new-bao", "anySpaceType": "bao"})),
         ]);
-        assert_eq!(ensure_space(&c, "bao").unwrap(), "derived-id");
+        let id = ensure_agent_space(&c, Duration::ZERO, Duration::from_secs(60)).unwrap();
+        assert_eq!(id, "new-bao");
         let calls = log.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[1].0, "POST");
-        assert_eq!(calls[1].1, "/v1/spaces/derived/bao");
+        let paths: Vec<_> = calls
+            .iter()
+            .map(|(m, p, _)| (m.as_str(), p.as_str()))
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                ("GET", "/v1/spaces"),
+                ("GET", "/v1/account"),
+                ("GET", "/v1/spaces/tech/sync-status"),
+                ("GET", "/v1/spaces"),
+                ("GET", "/v1/spaces/tech/sync-status"),
+                ("POST", "/v1/spaces"),
+            ]
+        );
+        assert_eq!(
+            calls[5].2,
+            Some(json!({"name": "Bao", "anySpaceType": "bao"}))
+        );
     }
 
     #[test]
-    fn ensure_space_requires_the_registry_route() {
-        // no-backcompat: a server without the derived registry is
-        // unsupported — error, never a name-scan fallback
-        let (c, _) = scripted(&[(
-            404,
-            json!({"error": {"code": "request.not_found", "message": "Not Found"}}),
-        )]);
-        assert!(ensure_space(&c, "bao").is_err());
-    }
-
-    #[test]
-    fn ensure_space_non_registry_name_scans_by_name() {
-        // registry exists but doesn't know this name → v1 rule
-        let (c, _) = scripted(&[
-            spaces_reply(json!([{"name": "bao", "spaceId": "derived-id", "created": true}])),
-            spaces_reply(json!([{"id": "mine", "name": "myspace", "status": "active"}])),
+    fn ensure_agent_space_takes_a_row_that_arrives_while_waiting() {
+        let (c, log) = scripted(&[
+            spaces_reply(json!([])),
+            (200, json!({"techSpaceId": "tech"})),
+            (200, json!({"state": "unknown"})),
+            spaces_reply(json!([bao_row("theirs", false, "2026-02-01T00:00:00Z")])),
         ]);
+        let id = ensure_agent_space(&c, Duration::ZERO, Duration::from_secs(60)).unwrap();
+        assert_eq!(id, "theirs");
+        assert!(log.lock().unwrap().iter().all(|(m, _, _)| m == "GET"));
+    }
+
+    #[test]
+    fn ensure_agent_space_adopts_the_derived_space_on_409() {
+        let (c, _) = scripted(&[
+            spaces_reply(json!([])),
+            (200, json!({"techSpaceId": "tech"})),
+            (200, json!({"state": "synced"})),
+            (
+                409,
+                json!({"error": {"code": "space.derived_exists", "message": "",
+                       "details": {"anySpaceType": "bao", "spaceId": "derived-id"}}}),
+            ),
+        ]);
+        let id = ensure_agent_space(&c, Duration::ZERO, Duration::from_secs(60)).unwrap();
+        assert_eq!(id, "derived-id");
+    }
+
+    #[test]
+    fn ensure_agent_space_never_creates_unsynced() {
+        let (c, log) = scripted(&[
+            spaces_reply(json!([])),
+            (200, json!({"techSpaceId": "tech"})),
+            (200, json!({"state": "offline"})),
+        ]);
+        assert!(ensure_agent_space(&c, Duration::ZERO, Duration::ZERO).is_err());
+        assert!(log.lock().unwrap().iter().all(|(m, _, _)| m == "GET"));
+    }
+
+    #[test]
+    fn ensure_space_other_name_scans_by_name() {
+        let (c, _) = scripted(&[spaces_reply(json!([
+            {"id": "mine", "name": "myspace", "status": "active"}
+        ]))]);
         assert_eq!(ensure_space(&c, "myspace").unwrap(), "mine");
     }
 

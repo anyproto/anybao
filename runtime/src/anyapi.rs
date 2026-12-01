@@ -469,8 +469,8 @@ impl Client {
         self.call("GET", &format!("/v1/spaces/{space_id}"), None)
     }
 
-    /// POST /v1/spaces — the `ensure_space` create half (ADR-006 §0),
-    /// non-registry names only. Reply carries the new space `id`.
+    /// POST /v1/spaces — the `ensure_space` create half (ADR-006 §0)
+    /// for a configured space name other than `bao`. Reply carries the new space `id`.
     /// Store provisioning is ADR-017's job (bundle children at serve
     /// boot) — there is no server-side flag. `spaceType` is
     /// deliberately OMITTED: empty means the server's canonical
@@ -487,25 +487,37 @@ impl Client {
         self.call("DELETE", &format!("/v1/spaces/{id}"), None)
     }
 
-    /// GET /v1/spaces/derived — the server's compiled-in derived-space
-    /// registry (SYN-164), boot-resolved: one row per well-known name,
-    /// `{name, spaceId, created, status?}`. Resolving never creates.
-    /// 404 on pre-registry servers — callers treat that as "no
-    /// registry", not a failure.
-    pub fn list_derived_spaces(&self) -> Result<Vec<Value>, AnyError> {
-        Ok(records_of(
-            self.call("GET", "/v1/spaces/derived", None)?,
-            "spaces",
-        ))
+    /// POST /v1/spaces `{name, anySpaceType}` — create the space the
+    /// account uses for `any_space_type` (ADR-006 §0). Returns its id.
+    /// While this device holds the account's derived space for that
+    /// use, the server creates nothing and answers 409
+    /// `space.derived_exists` with `details.spaceId` — that id is the
+    /// answer too.
+    pub fn create_space_for_use(
+        &self,
+        name: &str,
+        any_space_type: &str,
+    ) -> Result<String, AnyError> {
+        let body = json!({"name": name, "anySpaceType": any_space_type});
+        let (status, data) = self.transport.send("POST", "/v1/spaces", Some(&body))?;
+        if status == 409 && data["error"]["code"] == "space.derived_exists" {
+            if let Some(id) = data["error"]["details"]["spaceId"].as_str() {
+                return Ok(id.to_string());
+            }
+        }
+        let created = unwrap_envelope(status, data)?;
+        Ok(created["id"].as_str().unwrap_or_default().to_string())
     }
 
-    /// POST /v1/spaces/derived/{name} — materialize a registry space
-    /// (lazy + idempotent, 201 SpaceInfo). Only registry names exist
-    /// (404 `space.derived_unknown` otherwise); derived spaces are
-    /// permanent — DELETE refuses them. No `agent_space` flag needed:
-    /// the config object derives idempotently on every single-space GET.
-    pub fn create_derived_space(&self, name: &str) -> Result<Value, AnyError> {
-        self.call("POST", &format!("/v1/spaces/derived/{name}"), None)
+    /// GET /v1/account — `{id, techSpaceId, metadata?, deletion?}`.
+    pub fn account(&self) -> Result<Value, AnyError> {
+        self.call("GET", "/v1/account", None)
+    }
+
+    /// GET /v1/spaces/{spaceId}/sync-status — `{state, synced, total, …}`;
+    /// `state` is one of error|offline|syncing|synced|unknown.
+    pub fn sync_status(&self, space_id: &str) -> Result<Value, AnyError> {
+        self.call("GET", &format!("/v1/spaces/{space_id}/sync-status"), None)
     }
 
     // --- catalog (ADR-027 §1) ---
@@ -1675,8 +1687,8 @@ mod tests {
     fn memory_and_misc_paths() {
         let (c, log) = stub_client();
         c.create_space("bao").unwrap();
-        c.list_derived_spaces().unwrap();
-        c.create_derived_space("bao").unwrap();
+        c.account().unwrap();
+        c.sync_status("tech").unwrap();
         c.list_spaces(Some("active")).unwrap();
         c.search("sp", "q", &json!({"limit": 3})).unwrap();
         c.backlinks("sp", "o").unwrap();
@@ -1694,8 +1706,8 @@ mod tests {
             paths,
             [
                 ("POST", "/v1/spaces"),
-                ("GET", "/v1/spaces/derived"),
-                ("POST", "/v1/spaces/derived/bao"),
+                ("GET", "/v1/account"),
+                ("GET", "/v1/spaces/tech/sync-status"),
                 ("GET", "/v1/spaces?status=active"),
                 ("POST", "/v1/spaces/sp/search"),
                 ("GET", "/v1/spaces/sp/objects/o/backlinks"),

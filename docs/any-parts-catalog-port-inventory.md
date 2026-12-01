@@ -45,8 +45,9 @@ Full method list, `runtime/src/anyapi.rs`:
 | 387 | `get_space` | `GET /v1/spaces/{s}` |
 | 399 | `create_space` | `POST /v1/spaces {"name"}` |
 | 405 | `delete_space` | `DELETE /v1/spaces/{id}` |
-| 414 | `list_derived_spaces` | `GET /v1/spaces/derived` |
-| 426 | `create_derived_space` | `POST /v1/spaces/derived/{name}` |
+| — | `create_space_for_use` | `POST /v1/spaces {"name","anySpaceType"}` |
+| — | `account` | `GET /v1/account` |
+| — | `sync_status` | `GET /v1/spaces/{s}/sync-status` |
 | 446 | `ensure_bundle` | `POST /v1/spaces/{s}/bundles` |
 | 471 | `list_bundles` | `GET /v1/spaces/{s}/bundles` |
 | 481 | `bundle_child` | `POST /v1/spaces/{s}/bundles/{id}/children` |
@@ -728,7 +729,6 @@ DELETE /spaces/{spaceId}/types/{typeId}/datasets/{defId}/fields/{fieldId} helper
 GET  /devices                                                     helper.list_devices (+ ADR-015 election read)
 GET  /processes                                                   helper.list_processes
 GET  /spaces                                                      helper.list_spaces
-GET  /spaces/derived                                              anyclient.list_derived_spaces
 GET  /spaces/{spaceId}                                            anyclient.get_space
 GET  /spaces/{spaceId}/bundles                                    helper.list_bundles
 GET  /spaces/{spaceId}/bundles/{bundleId}                         helper.get_bundle
@@ -751,7 +751,6 @@ POST /processes                                                   helper._proces
 POST /processes/{id}/cancel                                       helper.cancel_process
 POST /processes/{id}/finish                                       helper._process_finish
 POST /processes/{id}/progress                                     helper._process_progress
-POST /spaces/derived/{name}                                       anyclient.create_derived_space
 POST /spaces/join                                                 join_space
 POST /spaces/{spaceId}/acl/accept                                 acl_accept
 POST /spaces/{spaceId}/bundles                                    helper.ensure_bundle
