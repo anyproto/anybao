@@ -5,9 +5,6 @@
 # The overlays are the published bao repos: the agent (programs + skills)
 # and the service connectors. The invite tokens are public read-only
 # guest keys: serve joins both spaces on first boot and imports from them.
-[agent]
-space = "bao"
-
 [overlays]
 agent = { space = "bafyreibpw22732c54hh6ut6ivikf22madleosimao6ba6pkjkg23do4xwm.3ba1m3rdoj9na", invite = "2gChBtaWg5EX1PSTQbuNi9thQ7FbviSWKoXcwtbdCHhqUxD2dfPzQpqaRQhwKdpNHDQC9cGa3ge4Ux6aMtL6kJcvwnRF17HywwUYwh54mGuRLehjp1bwNTeof4metpbFURXzQSYVephcXu2YoArN4VDCfzs6wtyt3zbiRtkiy1oemPC9NzC9tZ5fJUPzJCRgxY6" }   # _agentrepo
 connectors = { space = "bafyreihklpm77hvin2xpey3wvzfjpalmgxi3edcbaybittg3zljzrq5exy.3ba1m3rdoj9na", invite = "2gChBtaWg5EX2jTG62xAuGaEBQbL2tT7Q5mspKras2BtNkvjxJ4o3ja5qDsetLUWWF9Yh8RWQYN2h5QN46BYpqBgcoYjCAMadwCVe23msQiPDBNqSZwnR5gX6i4PbiVuUTySphkAYfzQ8Z7Gso5ZnwZkmHt9veuNihE2PNRrBy8YJidWRqT8b8aFwuaezLcoJC6" }   # _connectorsrepo

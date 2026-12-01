@@ -241,9 +241,9 @@
       "helper": "helper.list_spaces"
     },
     "GET /spaces/derived": {
-      "excluded": null,
+      "excluded": "removed upstream (any #369): the agent space is the row marked anySpaceType (ADR-006 §0); leaves with the next pin",
       "fingerprint": "sha256:378db190c536d090",
-      "helper": "anyclient.list_derived_spaces"
+      "helper": null
     },
     "GET /spaces/{spaceId}": {
       "excluded": null,
@@ -636,9 +636,9 @@
       "helper": "anyclient.create_space / helper.create_space"
     },
     "POST /spaces/derived/{name}": {
-      "excluded": null,
+      "excluded": "removed upstream (any #369): the agent space is the row marked anySpaceType (ADR-006 §0); leaves with the next pin",
       "fingerprint": "sha256:72dda28ba8287895",
-      "helper": "anyclient.create_derived_space"
+      "helper": null
     },
     "POST /spaces/join": {
       "excluded": null,

@@ -41,48 +41,90 @@ fn now_s() -> f64 {
         .as_secs_f64()
 }
 
-/// Resolve the agent space (ADR-006 §0, amended 2026-08-19). Registry
-/// names resolve through the server's derived-space registry (SYN-164)
-/// and NEVER name-scan: a well-known space (`bao`) is a pure function
-/// of the account keys, so every device converges on the same id —
-/// materialized rows resolve, unmaterialized ones derive on the spot
-/// (lazy + idempotent). No migration path: a legacy same-named space
-/// is simply not the agent space anymore (clean cut, no-backcompat —
-/// the registry route is required, servers without it are
-/// unsupported). Non-registry names keep the v1 rule: name scan,
-/// create on miss.
-pub fn ensure_space(c: &Client, name: &str) -> Result<String> {
-    let rows = c
-        .list_derived_spaces()
-        .map_err(|e| anyhow::anyhow!(e))
-        .context("derived-space registry")?;
-    if let Some(row) = rows.iter().find(|r| r["name"] == name) {
-        if row["created"] == Value::Bool(true) {
-            return Ok(row["spaceId"].as_str().unwrap_or_default().to_string());
-        }
-        let created = c.create_derived_space(name)?;
-        return Ok(created["id"].as_str().unwrap_or_default().to_string());
-    }
-    for sp in c.list_spaces(None)? {
-        if sp["name"] == name && sp.get("status").map(|s| s == "active").unwrap_or(true) {
-            return Ok(sp["id"].as_str().unwrap_or_default().to_string());
-        }
-    }
-    let created = c.create_space(name)?;
-    Ok(created["id"].as_str().unwrap_or_default().to_string())
+/// The value of `anySpaceType` that marks the account's agent space
+/// (ADR-006 §0).
+pub const AGENT_SPACE_TYPE: &str = "bao";
+/// The name `bootstrap` gives the agent space it creates.
+pub const AGENT_SPACE_NAME: &str = "Bao";
+
+fn space_active(sp: &Value) -> bool {
+    sp.get("status").map(|s| s == "active").unwrap_or(true)
 }
 
-/// Strict lookup by name or id — `run --from-space` must not mint a
-/// space on a typo; ensure_space's create is serve/deploy-only.
+/// The mark of a space row: `anySpaceType` on a `SpaceInfo`, or
+/// `settings.anySpaceType` on a raw row of the space-list query.
+fn space_mark(sp: &Value) -> Option<&str> {
+    sp["anySpaceType"]
+        .as_str()
+        .or_else(|| sp.pointer("/settings/anySpaceType").and_then(Value::as_str))
+}
+
+/// A `createdAt` value in milliseconds since the epoch: an RFC 3339
+/// instant (the server renders it in the device's zone, so the text
+/// does not sort by time across a clock change), a number of seconds,
+/// or a `{"$date": …}` wrapper. A row with none sorts last.
+fn created_ms(v: &Value) -> i64 {
+    match v {
+        Value::String(s) => chrono::DateTime::parse_from_rfc3339(s)
+            .map(|t| t.timestamp_millis())
+            .unwrap_or(i64::MAX),
+        Value::Number(n) => n.as_f64().map(|s| (s * 1000.0) as i64).unwrap_or(i64::MAX),
+        Value::Object(o) => o.get("$date").map(created_ms).unwrap_or(i64::MAX),
+        _ => i64::MAX,
+    }
+}
+
+/// The agent space of an account, from its space list (ADR-006 §0):
+/// the active row marked `anySpaceType: "bao"`. With more than one, a
+/// regular space comes before a derived one, then the earliest
+/// `createdAt`, then the lower `id`. Pure, so an embedder applies the
+/// same rule to the list it holds.
+pub fn pick_agent_space(rows: &[Value]) -> Option<String> {
+    rows.iter()
+        .filter(|sp| space_active(sp) && space_mark(sp) == Some(AGENT_SPACE_TYPE))
+        .filter_map(|sp| {
+            let id = sp["id"].as_str().filter(|s| !s.is_empty())?;
+            Some((
+                sp["derived"] == json!(true),
+                created_ms(&sp["createdAt"]),
+                id.to_string(),
+            ))
+        })
+        .min()
+        .map(|(_, _, id)| id)
+}
+
+/// Find the agent space; never create one (ADR-006 §0). `redefined`
+/// is `Config::agent_space`: a name or an id that replaces the mark
+/// with a strict lookup. `None` = this device holds no such space.
+pub fn resolve_agent_space(c: &Client, redefined: Option<&str>) -> Result<Option<String>> {
+    let rows = c.list_spaces(None)?;
+    Ok(match redefined {
+        Some(want) => rows
+            .iter()
+            .find(|sp| (sp["name"] == want || sp["id"] == want) && space_active(sp))
+            .and_then(|sp| sp["id"].as_str().map(str::to_string)),
+        None => pick_agent_space(&rows),
+    })
+}
+
+/// Strict lookup by name or id — `run --from-space` and `trace` must
+/// not mint a space on a typo. The name `bao` names the agent space:
+/// the marked row answers first (a bootstrapped space is named `Bao`,
+/// an old derived one `bao`), then the name scan.
 pub fn find_space(c: &Client, name_or_id: &str) -> Result<String> {
-    for sp in c.list_spaces(None)? {
-        if (sp["name"] == name_or_id || sp["id"] == name_or_id)
-            && sp.get("status").map(|s| s == "active").unwrap_or(true)
-        {
+    let rows = c.list_spaces(None)?;
+    if name_or_id == AGENT_SPACE_TYPE {
+        if let Some(id) = pick_agent_space(&rows) {
+            return Ok(id);
+        }
+    }
+    for sp in &rows {
+        if (sp["name"] == name_or_id || sp["id"] == name_or_id) && space_active(sp) {
             return Ok(sp["id"].as_str().unwrap_or_default().to_string());
         }
     }
-    anyhow::bail!("space not found: {name_or_id:?} (run --from-space never creates one)")
+    anyhow::bail!("space not found: {name_or_id:?} (nothing here creates one)")
 }
 
 /// The space's general chat — the catalog's `general-chat` usecase
@@ -91,12 +133,9 @@ pub fn find_space(c: &Client, name_or_id: &str) -> Result<String> {
 /// identical on every device and member, computed offline, so the
 /// chat can never fork (chat content cannot be merged across objects,
 /// so a fork must be impossible rather than resolvable). The server
-/// runs the registry-convergence wait itself; `409 bundle.not_ready`
-/// (a winner's tree still syncing to this device) is retried briefly.
-/// `503 catalog.setup_timeout` (the call ran past a server bound, up
-/// to ~3.5 min) is NOT retried here: it fails the start, and whoever
-/// runs serve restarts it — the miss is logged and shown at once
-/// instead of waited out in silence.
+/// answers `409 bundle.not_ready` until the space's registry has
+/// reached this device; that is retried briefly here, and for as long
+/// as it takes by the supervisor (ADR-006 §0).
 /// A non-derived root is a server this runtime does not support:
 /// serve stops naming the object. The catalog route is REQUIRED — a
 /// server without it is unsupported (no-backcompat).
@@ -148,23 +187,6 @@ pub struct AgentStores {
     pub runs_ds: String,
 }
 
-/// Find-or-create a harness type by xKey. Harness types are HIDDEN
-/// (ADR-027 §2): a client's type picker never offers them; the
-/// listing includes hidden rows, so the find never re-creates one.
-fn ensure_type(c: &Client, space: &str, name: &str, xkey: &str) -> Result<String> {
-    for t in c.list_types(space)? {
-        if t["xKey"] == xkey {
-            let tid = t["id"].as_str().unwrap_or_default().to_string();
-            if t["hidden"] != json!(true) {
-                c.patch_type(space, &tid, &json!({"hidden": true}))?;
-            }
-            return Ok(tid);
-        }
-    }
-    let created = c.create_type(space, &json!({"name": name, "xKey": xkey, "hidden": true}))?;
-    Ok(created["typeId"].as_str().unwrap_or_default().to_string())
-}
-
 /// The collection a type's dataset lives in, read off the datasets
 /// listing (`None` = the type declares no such key).
 pub fn dataset_collection(
@@ -198,30 +220,6 @@ pub fn store_collection(
         return Ok(None);
     };
     dataset_collection(c, space, &tid, key)
-}
-
-/// Declare one store as a part of its type — `{key, datasets: [draft]}`
-/// with the dataset under the same key — unless the key is already
-/// declared, and return the collection the records live in. No
-/// reconcile: the host stores declare no mutable search.* leaves.
-fn ensure_dataset(c: &Client, space: &str, type_id: &str, draft: &Value) -> Result<String> {
-    let key = draft["key"]
-        .as_str()
-        .context("store draft carries no key")?
-        .to_string();
-    if let Some(existing) = c
-        .list_datasets(space, type_id)?
-        .into_iter()
-        .find(|d| d["key"] == key)
-    {
-        reconcile_fields(c, space, type_id, &existing, draft);
-        if let Some(coll) = existing["collection"].as_str() {
-            return Ok(coll.to_string());
-        }
-    }
-    c.add_part(space, type_id, &json!({"key": key, "datasets": [draft]}))?;
-    dataset_collection(c, space, type_id, &key)?
-        .with_context(|| format!("store {key} declared but not listed"))
 }
 
 /// Additive field reconcile of a declared (non-dynamic) store (ADR-021
@@ -281,21 +279,16 @@ fn bundle_child_retry(
     Err(last_err.unwrap()).context(format!("bundle child {seed} never became ready"))
 }
 
-pub fn provision_agent_stores(c: &Client, space: &str) -> Result<AgentStores> {
-    // The bundle: adopt-or-install, brief not_ready retry (same class
-    // as the chat ensure).
+/// The `bao/v1` bundle: adopt-or-install, brief `bundle.not_ready`
+/// retry (same class as the chat ensure). A created root on purpose:
+/// the server's registry gate keeps a downloaded space from minting a
+/// second one, and a derived root could never be uninstalled. The
+/// root is a plain document: type `page` (ADR-029 §7), filed nowhere.
+fn ensure_harness_bundle(c: &Client, space: &str) -> Result<()> {
     let mut last_err = None;
-    let mut registered = false;
     for _ in 0..5 {
-        // Created root on purpose: the bao space is single-account
-        // (owner escape covers offline installs) and created stays the
-        // default — a derived root could never be uninstalled. The root
-        // is a plain document: type `page` (ADR-029 §7), filed nowhere.
         match c.ensure_bundle(space, "bao/v1", "bao", "page", &[], false) {
-            Ok(_) => {
-                registered = true;
-                break;
-            }
+            Ok(_) => return Ok(()),
             Err(e) if e.status == 409 => {
                 info!("boot: bao/v1 bundle not ready ({e}) — retrying in 2s");
                 last_err = Some(e);
@@ -304,95 +297,218 @@ pub fn provision_agent_stores(c: &Client, space: &str) -> Result<AgentStores> {
             Err(e) => return Err(e).context("bao/v1 bundle ensure"),
         }
     }
-    if !registered {
-        return Err(last_err.unwrap()).context("bao/v1 bundle never became ready");
-    }
+    Err(last_err.unwrap()).context("bao/v1 bundle never became ready")
+}
 
-    let cfg_t = ensure_type(c, space, "Agent Config", "agent_config")?;
-    let sec_t = ensure_type(c, space, "Agent Secrets", "agent_secrets")?;
-    let trg_t = ensure_type(c, space, "Agent Trigger", "agent_trigger")?;
-    // Declared fields carry behavior (a declared field needs a kind);
-    // everything free-form rides the `dynamic` keyspace — undeclared
-    // fields are any-typed and freely mutable. Config `value` is
-    // any-typed (tier objects, strings, lists) and the whole trigger
-    // record shape stays undeclared for exactly that reason.
-    // `agent_config` is `{key, value}` synced only (ADR-006 §3) — no
-    // device-local tier.
-    let config_ds = ensure_dataset(
-        c,
-        space,
-        &cfg_t,
-        &json!({
-        "key": CONFIG_KEY, "displayName": "Agent Config",
-        "idRule": "user", "deleteBy": "anyone", "skipHistory": true,
-        "dynamic": true,
-        "fields": [
-            {"key": "key", "kind": "string", "mutableBy": "any"},
-        ]}),
-    )?;
-    let secrets_ds = ensure_dataset(
-        c,
-        space,
-        &sec_t,
-        &json!({
-        "key": SECRETS_KEY, "displayName": "Agent Secrets",
-        "idRule": "user", "deleteBy": "anyone", "skipHistory": true,
-        // A system dataset: declared, not dynamic. The value is
-        // ACCOUNT-scoped (synced — ADR-021 §4: any-sync encrypts every
-        // change with the space's ACL read key, so a synced field is
-        // end-to-end encrypted and the owner-only bao space is the
-        // at-rest guarantee); a key entered on any device reaches the
-        // device running the agent.
-        "fields": [
-            {"key": "key", "kind": "string", "mutableBy": "any"},
-            {"key": "secret", "kind": "boolean", "mutableBy": "any"},
-            {"key": SECRETS_FIELD, "kind": "string", "mutableBy": "any"},
-            {"key": "status", "kind": "string", "mutableBy": "any"},
-            {"key": "updatedAt", "kind": "datetime", "mutableBy": "any"},
-            {"key": "label", "kind": "string", "mutableBy": "any"},
-            {"key": "hosts", "kind": "array", "mutableBy": "any"},
-            {"key": "help", "kind": "string", "mutableBy": "any"},
-            {"key": "note", "kind": "string", "mutableBy": "any"},
-            {"key": "requestedBy", "kind": "string", "mutableBy": "any"},
-            {"key": "requestedIn", "kind": "string", "mutableBy": "any"},
-            {"key": "requestedAt", "kind": "datetime", "mutableBy": "any"},
-            {"key": "rejectedAt", "kind": "datetime", "mutableBy": "any"},
-            {"key": "rejectedWith", "kind": "number", "mutableBy": "any"},
-            // ADR-021 §8.4: the audit stamp, once per run per ref
-            {"key": "lastUsedAt", "kind": "datetime", "mutableBy": "any"},
-            // non-secret OAuth metadata rows (`.granted_scopes`, `.account`,
-            // the bundled `.client_id`/`.client_secret`): `{value}`
-            {"key": "meta", "kind": "object", "mutableBy": "any"},
-        ]}),
-    )?;
-    let triggers_ds = ensure_dataset(
-        c,
-        space,
-        &trg_t,
-        &json!({
-            "key": TRIGGERS_KEY, "displayName": "Agent Triggers",
-            "idRule": "user", "deleteBy": "anyone", "skipHistory": true,
-            "dynamic": true, "fields": []}),
-    )?;
-    let runs_ds = ensure_dataset(
-        c,
-        space,
-        &trg_t,
-        &json!({
-            "key": RUNS_KEY, "displayName": "Agent Runs",
-            "idRule": "user", "deleteBy": "anyone", "skipHistory": true,
-            "dynamic": true, "fields": []}),
-    )?;
+/// The device-local collection of the bao space that holds one
+/// pending row per anchor between its set-type and the end of its
+/// copy (ADR-017 §0, "The rewire"): `{id: <anchor>, from, key}`.
+const REWIRE_COLL: &str = "anyrt_rewire";
+
+/// The one type an object carries.
+fn object_type(c: &Client, space: &str, object_id: &str) -> Result<String> {
+    c.get_properties(space, object_id)
+        .with_context(|| format!("read the type of {object_id}"))?
+        .pointer("/record/any/type")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .with_context(|| format!("{object_id} carries no type"))
+}
+
+/// Every live record a store object holds in one collection, paged.
+fn query_all(c: &Client, space: &str, object_id: &str, collection: &str) -> Result<Vec<Value>> {
+    const PAGE: usize = 500;
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let page = c.query(
+            space,
+            object_id,
+            collection,
+            &json!({"sort": ["id"], "limit": PAGE, "offset": out.len()}),
+        )?;
+        let got = page.len();
+        let mut fresh = 0;
+        for rec in page {
+            let Some(id) = rec["id"].as_str() else {
+                continue;
+            };
+            if seen.insert(id.to_string()) {
+                out.push(rec);
+                fresh += 1;
+            }
+        }
+        if got < PAGE || fresh == 0 {
+            return Ok(out);
+        }
+    }
+}
+
+/// A record as a copy sends it: the id and the server's `_…` meta are
+/// dropped, every other value goes as read — no conversion of dates
+/// or numbers. With `declared`, only those fields (a declared dataset
+/// refuses a whole call for one undeclared field).
+fn copy_value(rec: &Value, declared: Option<&[String]>) -> Value {
+    let mut out = Map::new();
+    for (k, v) in rec.as_object().into_iter().flatten() {
+        if k == "id" || k.starts_with('_') {
+            continue;
+        }
+        if declared.is_some_and(|d| !d.iter().any(|f| f == k)) {
+            continue;
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    Value::Object(out)
+}
+
+/// Copy the records an anchor holds under its old type into the store
+/// type's collection (ADR-017 §0, "The copy"): only ids the new
+/// collection does not hold, one call per record, rejections logged.
+fn copy_store(
+    c: &Client,
+    space: &str,
+    anchor: &str,
+    from_type: &str,
+    to_type: &str,
+    key: &str,
+) -> Result<()> {
+    let Some(src) = dataset_collection(c, space, from_type, key)? else {
+        info!("rewire {key}: the old type {from_type} declares no such dataset; nothing to copy");
+        return Ok(());
+    };
+    let to_defs = c.list_datasets(space, to_type)?;
+    let def = to_defs
+        .iter()
+        .find(|d| d["key"] == key)
+        .with_context(|| format!("store type {to_type} declares no {key}"))?;
+    let dst = def["collection"]
+        .as_str()
+        .with_context(|| format!("store {key} lists no collection"))?;
+    if src == dst {
+        return Ok(());
+    }
+    let declared: Option<Vec<String>> = (def["dynamic"] != json!(true)).then(|| {
+        def["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f["key"].as_str().map(str::to_string))
+            .collect()
+    });
+    let old = query_all(c, space, anchor, &src)?;
+    let have: BTreeSet<String> = query_all(c, space, anchor, dst)?
+        .iter()
+        .filter_map(|r| r["id"].as_str().map(str::to_string))
+        .collect();
+    let (mut copied, mut refused) = (0, 0);
+    for rec in &old {
+        let Some(id) = rec["id"].as_str() else {
+            continue;
+        };
+        if have.contains(id) {
+            continue;
+        }
+        let value = copy_value(rec, declared.as_deref());
+        let reply = c
+            .upsert_record(space, anchor, dst, id, &value)
+            .with_context(|| format!("rewire {key}: copying {id}"))?;
+        match reply["rejections"].as_array().filter(|r| !r.is_empty()) {
+            Some(rejections) => {
+                refused += 1;
+                warn!("rewire {key}: {id} was refused ({})", json!(rejections));
+            }
+            None => copied += 1,
+        }
+    }
+    info!(
+        "rewire {key}: {copied} of {} record(s) copied from {src} to {dst} \
+         ({} already there, {refused} refused)",
+        old.len(),
+        old.len() - copied - refused
+    );
+    Ok(())
+}
+
+/// Move one anchor to its store type (ADR-017 §0, "The rewire").
+/// `copy_key` = the dataset whose records move with it; `None` for
+/// the runs anchor, whose history is not copied. The pending row is
+/// written before the set-type — the point after which the anchor no
+/// longer names its old type — and deleted after the copy, so a stop
+/// in between is completed by the next start.
+fn rewire_anchor(
+    c: &Client,
+    space: &str,
+    anchor: &str,
+    store_type: &str,
+    copy_key: Option<&str>,
+) -> Result<()> {
+    let coll = Client::local_coll(space, REWIRE_COLL);
+    let pending = c
+        .local_get(&coll, anchor)
+        .ok()
+        .and_then(|row| row["from"].as_str().map(str::to_string));
+    let carried = object_type(c, space, anchor)?;
+    if pending.is_none() && carried == store_type {
+        return Ok(());
+    }
+    let from = match pending {
+        Some(from) => from,
+        None => {
+            c.local_ensure(&coll, &[])
+                .context("rewire: the pending collection")?;
+            c.local_upsert(
+                &coll,
+                &[json!({"id": anchor, "from": carried, "key": copy_key})],
+            )
+            .context("rewire: writing the pending row")?;
+            carried.clone()
+        }
+    };
+    if carried != store_type {
+        c.set_object_type(space, anchor, store_type)
+            .with_context(|| format!("rewire: set the type of {anchor}"))?;
+        info!("rewire: anchor {anchor} moved from type {from} to {store_type}");
+    }
+    if let Some(key) = copy_key {
+        copy_store(c, space, anchor, &from, store_type, key)?;
+    }
+    c.local_delete(&coll, Some(&[anchor.to_string()]), None)
+        .context("rewire: clearing the pending row")?;
+    Ok(())
+}
+
+/// A store's collection, read off its type's declaration.
+fn store_ds(c: &Client, space: &str, type_id: &str, key: &str) -> Result<String> {
+    dataset_collection(c, space, type_id, key)?
+        .with_context(|| format!("store {key} declared but not listed"))
+}
+
+/// Ensure everything the host writes in an agent space (ADR-017 §0):
+/// the `bao/v1` bundle, the three derived store types (old plain
+/// types retired), the four anchors (moved to the store types, their
+/// records copied) and their display names. Idempotent; serve runs it
+/// on every start and the bootstrap once. It writes no seed.
+pub fn provision_agent_stores(c: &Client, space: &str) -> Result<AgentStores> {
+    ensure_harness_bundle(c, space)?;
+    let cfg_t = ensure_store_type(c, space, &CONFIG_TYPE)?;
+    let sec_t = ensure_store_type(c, space, &SECRETS_TYPE)?;
+    let trg_t = ensure_store_type(c, space, &TRIGGER_TYPE)?;
     let stores = AgentStores {
         config: bundle_child_retry(c, space, "bao/v1", "bao/config/v1", &cfg_t)?,
         secrets: bundle_child_retry(c, space, "bao/v1", "bao/secrets/v1", &sec_t)?,
         triggers: bundle_child_retry(c, space, "bao/v1", "bao/triggers/v1", &trg_t)?,
         runs: bundle_child_retry(c, space, "bao/v1", "bao/runs/v1", &trg_t)?,
-        config_ds,
-        secrets_ds,
-        triggers_ds,
-        runs_ds,
+        config_ds: store_ds(c, space, &cfg_t, CONFIG_KEY)?,
+        secrets_ds: store_ds(c, space, &sec_t, SECRETS_KEY)?,
+        triggers_ds: store_ds(c, space, &trg_t, TRIGGERS_KEY)?,
+        runs_ds: store_ds(c, space, &trg_t, RUNS_KEY)?,
     };
+    rewire_anchor(c, space, &stores.config, &cfg_t, Some(CONFIG_KEY))?;
+    rewire_anchor(c, space, &stores.secrets, &sec_t, Some(SECRETS_KEY))?;
+    rewire_anchor(c, space, &stores.triggers, &trg_t, Some(TRIGGERS_KEY))?;
+    rewire_anchor(c, space, &stores.runs, &trg_t, None)?;
     // Display names only — every consumer resolves these anchors by
     // bundle seed, never by name (ADR-017 §0), but a derived object
     // materializes nameless and is illegible in the UI (and a nameless
@@ -407,6 +523,44 @@ pub fn provision_agent_stores(c: &Client, space: &str) -> Result<AgentStores> {
         ensure_child_name(c, space, id, name)?;
     }
     Ok(stores)
+}
+
+/// The config store of a space as a one-shot run reads it (ADR-017
+/// §0: `run --from-space` resolves only): the `bao/config/v1` anchor
+/// and the collection of the type that anchor CARRIES — the store
+/// type on a space a current serve has started on, an old plain type
+/// before that. Installs, renames and rewires nothing. `None` = no
+/// `bao/v1` bundle, or no config store type yet.
+pub fn resolve_config_store(c: &Client, space: &str) -> Result<Option<(String, String)>> {
+    let reg = c.list_bundles(space).context("bundles registry")?;
+    let root_of = |id: &str| {
+        reg["bundles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|b| b["id"] == json!(id))
+            .and_then(|b| b["rootId"].as_str())
+            .map(str::to_string)
+    };
+    if root_of("bao/v1").is_none() {
+        return Ok(None);
+    }
+    // the child route needs a type; it applies only to a child that
+    // does not exist yet
+    let type_hint = match root_of(CONFIG_TYPE.bundle) {
+        Some(t) => Some(t),
+        None => c
+            .list_types(space)?
+            .into_iter()
+            .find(|t| t["xKey"] == CONFIG_TYPE.xkey)
+            .and_then(|t| t["id"].as_str().map(str::to_string)),
+    };
+    let Some(type_hint) = type_hint else {
+        return Ok(None);
+    };
+    let anchor = bundle_child_retry(c, space, "bao/v1", "bao/config/v1", &type_hint)?;
+    let carried = object_type(c, space, &anchor)?;
+    Ok(dataset_collection(c, space, &carried, CONFIG_KEY)?.map(|ds| (anchor, ds)))
 }
 
 /// Idempotent display-name stamp: read first so a no-op boot appends
@@ -446,6 +600,199 @@ const SECRETS_FIELD: &str = "value";
 const TRIGGERS_KEY: &str = "agent_triggers";
 const RUNS_KEY: &str = "agent_runs";
 
+/// One host store type (ADR-017 §0): the root of a DERIVED type
+/// bundle, so every device of the account computes the same type id.
+pub struct StoreType {
+    /// the bundle id — new with this shape, never installed otherwise
+    pub bundle: &'static str,
+    pub xkey: &'static str,
+    pub name: &'static str,
+    /// the dataset drafts, one part each (the part key = the dataset key)
+    datasets: fn() -> Vec<Value>,
+}
+
+pub const CONFIG_TYPE: StoreType = StoreType {
+    bundle: "bao/type/config/v1",
+    xkey: "agent_config",
+    name: "Agent Config",
+    datasets: || vec![config_draft()],
+};
+pub const SECRETS_TYPE: StoreType = StoreType {
+    bundle: "bao/type/secrets/v1",
+    xkey: "agent_secrets",
+    name: "Agent Secrets",
+    datasets: || vec![secrets_draft()],
+};
+pub const TRIGGER_TYPE: StoreType = StoreType {
+    bundle: "bao/type/trigger/v1",
+    xkey: "agent_trigger",
+    name: "Agent Trigger",
+    datasets: || vec![triggers_draft(), runs_draft()],
+};
+/// The three host store types, in install order.
+pub const STORE_TYPES: [&StoreType; 3] = [&CONFIG_TYPE, &SECRETS_TYPE, &TRIGGER_TYPE];
+
+// Declared fields carry behavior (a declared field needs a kind);
+// everything free-form rides the `dynamic` keyspace — undeclared
+// fields are any-typed and freely mutable. Every declared field is
+// `mutableBy: any`: a write-once field does not converge when two
+// devices write one id while apart (ADR-017 §0).
+
+/// `agent_config`: `{key, value}` rows, synced only (ADR-006 §3).
+/// `deleteBy: none` — "unset" writes `value: null`, so no id burns.
+fn config_draft() -> Value {
+    json!({
+    "key": CONFIG_KEY, "displayName": "Agent Config",
+    "idRule": "user", "deleteBy": "none", "skipHistory": true,
+    "dynamic": true,
+    "fields": [
+        {"key": "key", "kind": "string", "mutableBy": "any"},
+    ]})
+}
+
+/// `agent_secrets`: a system dataset — declared, not dynamic. The
+/// value is ACCOUNT-scoped (synced — ADR-021 §4: any-sync encrypts
+/// every change with the space's ACL read key, so a synced field is
+/// end-to-end encrypted and the owner-only bao space is the at-rest
+/// guarantee); a key entered on any device reaches the device running
+/// the agent. `deleteBy: none` — a removed key is `status: "missing"`.
+fn secrets_draft() -> Value {
+    json!({
+    "key": SECRETS_KEY, "displayName": "Agent Secrets",
+    "idRule": "user", "deleteBy": "none", "skipHistory": true,
+    "fields": [
+        {"key": "key", "kind": "string", "mutableBy": "any"},
+        {"key": "secret", "kind": "boolean", "mutableBy": "any"},
+        {"key": SECRETS_FIELD, "kind": "string", "mutableBy": "any"},
+        {"key": "status", "kind": "string", "mutableBy": "any"},
+        {"key": "updatedAt", "kind": "datetime", "mutableBy": "any"},
+        {"key": "label", "kind": "string", "mutableBy": "any"},
+        {"key": "hosts", "kind": "array", "mutableBy": "any"},
+        {"key": "help", "kind": "string", "mutableBy": "any"},
+        {"key": "note", "kind": "string", "mutableBy": "any"},
+        {"key": "requestedBy", "kind": "string", "mutableBy": "any"},
+        {"key": "requestedIn", "kind": "string", "mutableBy": "any"},
+        {"key": "requestedAt", "kind": "datetime", "mutableBy": "any"},
+        {"key": "rejectedAt", "kind": "datetime", "mutableBy": "any"},
+        {"key": "rejectedWith", "kind": "number", "mutableBy": "any"},
+        // ADR-021 §8.4: the audit stamp, once per run per ref
+        {"key": "lastUsedAt", "kind": "datetime", "mutableBy": "any"},
+        // non-secret OAuth metadata rows (`.granted_scopes`, `.account`,
+        // the bundled `.client_id`/`.client_secret`): `{value}`
+        {"key": "meta", "kind": "object", "mutableBy": "any"},
+    ]})
+}
+
+fn triggers_draft() -> Value {
+    json!({
+        "key": TRIGGERS_KEY, "displayName": "Agent Triggers",
+        "idRule": "user", "deleteBy": "anyone", "skipHistory": true,
+        "dynamic": true, "fields": []})
+}
+
+fn runs_draft() -> Value {
+    json!({
+        "key": RUNS_KEY, "displayName": "Agent Runs",
+        "idRule": "user", "deleteBy": "anyone", "skipHistory": true,
+        "dynamic": true, "fields": []})
+}
+
+impl StoreType {
+    /// The install request — ONE constant per bundle: every device and
+    /// every version sends the same `name`, xKey and `hidden`, because
+    /// a later install can stamp the root again (ADR-017 §0).
+    pub fn install_body(&self) -> Value {
+        let parts: Vec<Value> = (self.datasets)()
+            .into_iter()
+            .map(|draft| json!({"key": draft["key"], "datasets": [draft]}))
+            .collect();
+        json!({"id": self.bundle, "name": self.name, "derived": true,
+               "hidden": true, "xKey": self.xkey, "parts": parts})
+    }
+
+    /// The xKey an old plain type gets — computed from its id, so
+    /// every device picks the same handle and no two collide.
+    pub fn retired_xkey(&self, old_type_id: &str) -> String {
+        format!("{}_old_{old_type_id}", self.xkey)
+    }
+}
+
+/// How many holders of one xKey the install renames before it gives
+/// up — the `409` names one holder per round.
+const XKEY_RENAME_ROUNDS: usize = 16;
+
+/// Install one store type and retire every plain type under its xKey
+/// (ADR-017 §0, "The rename"). Returns the type id — the bundle's
+/// derived root. Runs on every start: an adopt writes nothing, and a
+/// device on an older runtime can mint a plain type at any time.
+fn ensure_store_type(c: &Client, space: &str, spec: &StoreType) -> Result<String> {
+    let body = spec.install_body();
+    let mut root = None;
+    for _ in 0..XKEY_RENAME_ROUNDS {
+        match c.ensure_bundle_body(space, &body) {
+            Ok(reply) => {
+                root = reply["bundle"]["rootId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                break;
+            }
+            Err((e, details)) if e.status == 409 && e.code == "type.xkey_conflict" => {
+                let holder = details["existingTypeId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .with_context(|| format!("{}: {e} names no type to rename", spec.bundle))?;
+                retire_type(c, space, spec, holder)?;
+            }
+            Err((e, _)) => return Err(e).context(format!("{} install", spec.bundle)),
+        }
+    }
+    let root = root.with_context(|| {
+        format!(
+            "{}: the xKey {:?} is still held after {XKEY_RENAME_ROUNDS} renames",
+            spec.bundle, spec.xkey
+        )
+    })?;
+    // cleanup: an adopt gets no xKey check, and plain types can arrive
+    // (or be minted by an older runtime) after the install
+    for t in c.list_types(space)? {
+        let Some(tid) = t["id"].as_str() else {
+            continue;
+        };
+        if t["xKey"] == spec.xkey && tid != root {
+            retire_type(c, space, spec, tid)?;
+        }
+    }
+    // the install declares every dataset itself; the runtime never
+    // posts a part to a store type (a part that lands before the
+    // bundle's own would keep them out for good). An adopt heals
+    // absent parts, so a missing one fails this start and the next
+    // ensure repairs it.
+    let declared = c.list_datasets(space, &root)?;
+    for draft in (spec.datasets)() {
+        let key = draft["key"].as_str().unwrap_or_default();
+        match declared.iter().find(|d| d["key"] == key) {
+            Some(existing) => reconcile_fields(c, space, &root, existing, &draft),
+            None => anyhow::bail!(
+                "{}: the type {root} does not list the dataset {key:?} yet",
+                spec.bundle
+            ),
+        }
+    }
+    Ok(root)
+}
+
+fn retire_type(c: &Client, space: &str, spec: &StoreType, type_id: &str) -> Result<()> {
+    let to = spec.retired_xkey(type_id);
+    c.rename_type_xkey(space, type_id, &to)
+        .with_context(|| format!("renaming the old {} type {type_id}", spec.xkey))?;
+    info!(
+        "store type: old {} type {type_id} renamed to {to}",
+        spec.xkey
+    );
+    Ok(())
+}
+
 /// Config seeding (ADR-006 §3) — the seed passes of
 /// [`bootstrap_secrets`], over the `agent_config` store (one `{key,
 /// value}` row per dotted key). Nothing is loaded into the host: the
@@ -453,18 +800,22 @@ const RUNS_KEY: &str = "agent_runs";
 ///
 /// 1. HARD seeds (`Config::config_overrides` — the config file's
 ///    `[config]` table / serve's `--config`): write-through — a stored
-///    value that differs is overwritten. The per-rig lever.
+///    value that differs is overwritten. The per-rig lever. Every
+///    start writes them.
 /// 2. SOFT seeds (`config_defaults.json`): persisted only for keys with
-///    no row — fresh-space defaults, never rewriting an existing space.
+///    no row. Only the bootstrap writes them (`soft`): a start on a
+///    device that has not received the store yet must not write "if
+///    missing". A key with no row reads its default at `config.get`.
 ///
 /// Best-effort: a failed query or write warns and serve goes on (a
 /// missing row then fails its `config.get` loudly, per key).
-fn bootstrap_config(
+fn seed_config(
     c: &Client,
     space: &str,
     obj: &str,
     dataset: &str,
     hard: &BTreeMap<String, Value>,
+    soft: bool,
 ) {
     let rows = match c.query(space, obj, dataset, &json!({})) {
         Ok(rows) => rows,
@@ -489,6 +840,9 @@ fn bootstrap_config(
             Ok(()) => info!("config: {key} bootstrapped to store (hard seed)"),
             Err(e) => warn!("config: could not persist {key} ({e})"),
         }
+    }
+    if !soft {
+        return;
     }
     for (key, value) in crate::config::config_defaults() {
         if hard.contains_key(&key) || stored.contains_key(&key) {
@@ -555,10 +909,15 @@ impl crate::broker::ConfigStore for ServeConfigStore {
                 &json!({"filter": {"key": key}}),
             )
             .map_err(|e| e.to_string())?;
-        Ok(rows
+        // a row decides, `value: null` included (an explicit unset);
+        // a key with no row reads its default (ADR-006 §3)
+        match rows
             .iter()
             .find(|r| r.get("key").and_then(|v| v.as_str()) == Some(key))
-            .and_then(|r| r.get("value").cloned()))
+        {
+            Some(row) => Ok(row.get("value").cloned()),
+            None => Ok(crate::config::config_defaults().remove(key)),
+        }
     }
 
     fn set(&self, key: &str, value: &Value) -> Result<(), String> {
@@ -581,30 +940,22 @@ impl crate::broker::ConfigStore for ServeConfigStore {
 /// `--config` keys shadow READS only — an explicit per-run override
 /// never rewrites the space's rows (a scratch run is not a serve).
 ///
-/// `None` = the space carries no `bao/v1` bundle (locked registry
-/// read: not a bao space, or one never served) — nothing is
-/// provisioned from a run; the broker's seeds map stands in and
-/// `config.set` is refused. With the row present, store resolution is
-/// serve's own `provision_agent_stores` (adopt-or-install is a local
-/// read on a provisioned space).
+/// `None` = the space carries no `bao/v1` bundle, or no config store
+/// type yet (not a bao space, or one never served) — the broker's
+/// seeds map stands in and `config.set` is refused. A run resolves
+/// only (`resolve_config_store`): it installs and rewires nothing.
 pub fn run_config_store(
     client: &Arc<Client>,
     space: &str,
     overrides: BTreeMap<String, Value>,
 ) -> Result<Option<Arc<dyn crate::broker::ConfigStore>>> {
-    let reg = client
-        .list_bundles(space)
-        .context("bundles registry (run --from-space config store)")?;
-    let has_bao = reg["bundles"]
-        .as_array()
-        .map(|rows| rows.iter().any(|b| b["id"] == json!("bao/v1")))
-        .unwrap_or(false);
-    if !has_bao {
+    let Some((obj, dataset)) =
+        resolve_config_store(client, space).context("config store (run --from-space)")?
+    else {
         return Ok(None);
-    }
-    let stores = provision_agent_stores(client, space)?;
+    };
     Ok(Some(Arc::new(ShadowedConfigStore {
-        inner: ServeConfigStore::new(client.clone(), space, &stores.config, &stores.config_ds),
+        inner: ServeConfigStore::new(client.clone(), space, &obj, &dataset),
         overrides,
     })))
 }
@@ -644,13 +995,14 @@ impl crate::broker::ConfigStore for ShadowedConfigStore {
 ///    into `secrets`; stored wins over embedder-fed soft seeds.
 /// 3. Soft seeds (whatever the embedder put in `Config::secrets`, e.g.
 ///    bundled demo keys — env vars are NOT read, removed 2026-07-28):
-///    persisted only when nothing is stored, so later starts need no
-///    seed. No anthropic key anywhere → warn (serve still starts; the
+///    persisted only when nothing is stored, and only by the bootstrap
+///    (`persist_soft`); on a start they stay in the map for the run. No anthropic key anywhere → warn (serve still starts; the
 ///    llm effect fails on first use until one is imported); silent for
 ///    other refs.
 ///
 /// Best-effort: a read/write hiccup never fails serve — it falls back to
 /// whatever seeds/overrides supplied this run.
+#[allow(clippy::too_many_arguments)]
 fn bootstrap_secrets(
     c: &Client,
     space: &str,
@@ -659,6 +1011,7 @@ fn bootstrap_secrets(
     field: &str,
     secrets: &mut BTreeMap<String, String>,
     overrides: &BTreeMap<String, String>,
+    persist_soft: bool,
 ) -> Vec<String> {
     let rows = c.query(space, obj, dataset, &json!({})).unwrap_or_default();
     // refs whose value could NOT be written to the store: they must
@@ -731,6 +1084,12 @@ fn bootstrap_secrets(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     for (secret_ref, key) in soft {
+        if !persist_soft {
+            // only the bootstrap persists a soft seed (ADR-006 §3);
+            // on a start it powers this run from the map
+            unpersisted.push(secret_ref);
+            continue;
+        }
         match persist_local_secret(c, space, obj, dataset, field, &secret_ref, &key) {
             Ok(()) => info!("config: {secret_ref} bootstrapped to store"),
             Err(e) => {
@@ -1633,29 +1992,136 @@ fn run_stamp(run_id: &str, spec: &str, args: &Value) -> Value {
     json!({"id": run_id, "title": title, "startedAt": now_s()})
 }
 
-/// The embedder's handle on a running agent (ADR-009 §6): `ctx` is the
-/// per-turn API (`RunCtx::run`); `stop()` flips the shutdown flag and
-/// joins the watch/ticker/control threads. In-flight conversation
-/// threads are not joined — a running turn finishes on its own.
+/// What the agent is doing (ADR-006 §0). `start` returns before the
+/// agent space exists, so an embedder follows the boot through this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentState {
+    /// no agent space; the tech space is not synced yet, or the server
+    /// is not open
+    Checking,
+    /// no agent space; the tech space is offline
+    Offline,
+    /// no agent space, and the tech space is synced: the account has
+    /// none until a `bootstrap`
+    NoSpace,
+    /// an agent space is found; its registry, stores or chat-responder
+    /// record are not here yet, or a boot step failed and is retried
+    Waiting,
+    /// the serve loop runs
+    Running,
+}
+
+impl AgentState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentState::Checking => "checking",
+            AgentState::Offline => "offline",
+            AgentState::NoSpace => "no_space",
+            AgentState::Waiting => "waiting",
+            AgentState::Running => "running",
+        }
+    }
+}
+
+/// Lib-mode state delivery (`Config::state_hook`): called on the
+/// supervisor thread with each new state.
+#[derive(Clone)]
+pub struct StateHook(pub Arc<dyn Fn(AgentState) + Send + Sync>);
+
+impl std::fmt::Debug for StateHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StateHook(..)")
+    }
+}
+
+/// What outlives one serve loop: the config, the state, and the loop
+/// that runs now (None in every state but `running`).
+struct Supervisor {
+    cfg: Config,
+    client: Arc<Client>,
+    state: Mutex<AgentState>,
+    last_error: Mutex<Option<String>>,
+    running: Mutex<Option<(Arc<Shared>, Arc<RunCtx>)>>,
+}
+
+impl Supervisor {
+    fn state(&self) -> AgentState {
+        *self.state.lock().unwrap()
+    }
+
+    fn set_state(&self, next: AgentState) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if *state == next {
+                return;
+            }
+            info!("agent state: {} -> {}", state.as_str(), next.as_str());
+            *state = next;
+        }
+        if let Some(hook) = &self.cfg.state_hook {
+            (hook.0)(next);
+        }
+    }
+
+    fn running(&self) -> Option<(Arc<Shared>, Arc<RunCtx>)> {
+        self.running.lock().unwrap().clone()
+    }
+}
+
+/// One serve loop on one agent space: what `boot_on_space` hands the
+/// supervisor.
+struct Running {
+    ctx: Arc<RunCtx>,
+    shared: Arc<Shared>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+/// The embedder's handle on the agent (ADR-009 §6). It exists before
+/// the agent space does: `state()` says where the boot is, `ctx()` is
+/// the per-turn API (`RunCtx::run`) once the loop runs. `stop()` flips
+/// the shutdown flag and joins the supervisor, the control API and
+/// the loop's threads. In-flight conversation threads are not joined
+/// — a running turn finishes on its own.
 pub struct AgentHandle {
-    pub ctx: Arc<RunCtx>,
+    sup: Arc<Supervisor>,
     shutdown: Arc<AtomicBool>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl AgentHandle {
+    /// Where the agent is (ADR-006 §0).
+    pub fn state(&self) -> AgentState {
+        self.sup.state()
+    }
+
+    /// The failure of the last boot attempt, while the state is
+    /// `waiting`; None once a boot succeeded.
+    pub fn last_error(&self) -> Option<String> {
+        self.sup.last_error.lock().unwrap().clone()
+    }
+
+    /// The running loop's context; None in every state but `running`.
+    pub fn ctx(&self) -> Option<Arc<RunCtx>> {
+        self.sup.running().map(|(_, ctx)| ctx)
+    }
+
     /// The lib embedder's secret write (ADR-021 §4): the same two-step
     /// row write the boot seeds use — no restart, the next credentialed
-    /// effect reads the row. Empty `value` deletes. Errors on a server
-    /// without the secrets object (seeds-only mode has nothing to
-    /// write to) and for managed OAuth sub-refs, which have their own
-    /// custody (ADR-011).
+    /// effect reads the row. Empty `value` deletes. Errors while the
+    /// agent is not running, on a server without the secrets object
+    /// (seeds-only mode has nothing to write to) and for managed OAuth
+    /// sub-refs, which have their own custody (ADR-011).
     pub fn set_secret(&self, key: &str, value: &str) -> Result<()> {
         if key.starts_with(crate::oauth::OAUTH_REF_PREFIX) && key.ends_with(".refresh") {
             anyhow::bail!("{key} is a managed OAuth token — use the provider's connect()");
         }
-        let store = self
-            .ctx
+        let ctx = self.ctx().with_context(|| {
+            format!(
+                "the agent is not running (state: {})",
+                self.state().as_str()
+            )
+        })?;
+        let store = ctx
             .secret_store
             .as_ref()
             .context("no secrets store (server without the agent secrets object)")?;
@@ -1881,18 +2347,241 @@ fn load_cage(cfg: &Config) -> Result<Arc<Cage>> {
     }
 }
 
-/// Everything serve does up to the watch loop, which is spawned —
-/// returns immediately with the handle (the lib-mode surface).
-pub fn start(mut cfg: Config) -> Result<AgentHandle> {
+/// How often the supervisor reads the space list: while it looks for
+/// an agent space, and while a loop runs (the choice can move).
+const SPACE_POLL: Duration = Duration::from_secs(3);
+/// The boot retry delay in `waiting`: it starts here and doubles up
+/// to `BOOT_RETRY_MAX`. The wait itself has no limit (ADR-006 §0).
+const BOOT_RETRY_MIN: Duration = Duration::from_secs(2);
+const BOOT_RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// The state of an account whose space list names no agent space
+/// (ADR-006 §0): "none" is definitive only once the tech space has
+/// synced. Any read that fails (the server still closed for a login,
+/// not up yet) is `checking`.
+fn no_space_state(c: &Client) -> AgentState {
+    let tech = c
+        .account()
+        .ok()
+        .and_then(|a| a["techSpaceId"].as_str().map(str::to_string));
+    let state = tech
+        .and_then(|t| c.sync_status(&t).ok())
+        .and_then(|s| s["state"].as_str().map(str::to_string));
+    match state.as_deref() {
+        Some("synced") => AgentState::NoSpace,
+        Some("offline") => AgentState::Offline,
+        _ => AgentState::Checking,
+    }
+}
+
+/// Start the agent (the lib-mode surface, ADR-009 §6): compile the
+/// kernel, bind the control API and return the handle at once. A
+/// supervisor thread finds the agent space and runs the serve loop on
+/// it; it creates nothing (ADR-006 §0) — `bootstrap` is the create.
+pub fn start(cfg: Config) -> Result<AgentHandle> {
+    if let Some(name) = &cfg.agent_space {
+        warn!(
+            "the agent space is redefined by the config: {name:?} (a strict lookup by name \
+             or id; the account's marked space is not used)"
+        );
+    }
+    let cage = load_cage(&cfg)?;
+    info!("kernel compiled");
+    let control = tiny_http::Server::http(("127.0.0.1", cfg.control_port))
+        .map_err(|e| anyhow::anyhow!("control API bind failed on {}: {e}", cfg.control_port))?;
+    let client = Arc::new(Client::new(&cfg.addr));
+    let sup = Arc::new(Supervisor {
+        cfg,
+        client,
+        state: Mutex::new(AgentState::Checking),
+        last_error: Mutex::new(None),
+        running: Mutex::new(None),
+    });
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let threads = vec![control_api(control, sup.clone(), shutdown.clone()), {
+        let (sup, stop) = (sup.clone(), shutdown.clone());
+        std::thread::spawn(move || supervise(sup, cage, stop))
+    }];
+    Ok(AgentHandle {
+        sup,
+        shutdown,
+        threads,
+    })
+}
+
+/// The supervisor loop: find the agent space, boot the serve loop on
+/// it, watch the space list while it runs, and start over when the
+/// choice moves or the space goes away.
+fn supervise(sup: Arc<Supervisor>, cage: Arc<Cage>, stop: Arc<AtomicBool>) {
+    let redefined = sup.cfg.agent_space.clone();
+    let mut retry = BOOT_RETRY_MIN;
+    while !stop.load(Ordering::Relaxed) {
+        let space = match resolve_agent_space(&sup.client, redefined.as_deref()) {
+            Ok(Some(space)) => space,
+            found => {
+                sup.set_state(match found {
+                    Ok(_) => no_space_state(&sup.client),
+                    Err(_) => AgentState::Checking,
+                });
+                sliced_sleep(SPACE_POLL, &stop);
+                continue;
+            }
+        };
+        sup.set_state(AgentState::Waiting);
+        let run_stop = Arc::new(AtomicBool::new(false));
+        let run = match boot_on_space(
+            sup.cfg.clone(),
+            sup.client.clone(),
+            cage.clone(),
+            space.clone(),
+            run_stop.clone(),
+        ) {
+            Ok(run) => run,
+            Err(e) => {
+                let text = format!("{e:#}");
+                // a registry or a store that has not arrived is the
+                // expected wait on a downloaded space, not a fault
+                if text.contains("bundle.not_ready") || text.contains(NOT_HERE_YET) {
+                    info!("boot: waiting ({text}) — retrying in {}s", retry.as_secs());
+                } else {
+                    warn!("boot failed: {text} — retrying in {}s", retry.as_secs());
+                }
+                *sup.last_error.lock().unwrap() = Some(text);
+                sliced_sleep(retry, &stop);
+                retry = (retry * 2).min(BOOT_RETRY_MAX);
+                continue;
+            }
+        };
+        retry = BOOT_RETRY_MIN;
+        *sup.last_error.lock().unwrap() = None;
+        *sup.running.lock().unwrap() = Some((run.shared.clone(), run.ctx.clone()));
+        sup.set_state(AgentState::Running);
+        // two reads in a row must agree before the loop stops: one odd
+        // list (a server that restarts under the loop) changes nothing
+        let mut elsewhere = 0;
+        while !stop.load(Ordering::Relaxed) {
+            sliced_sleep(SPACE_POLL, &stop);
+            match resolve_agent_space(&sup.client, redefined.as_deref()) {
+                Ok(now) if now.as_deref() != Some(space.as_str()) => {
+                    elsewhere += 1;
+                    if elsewhere < 2 {
+                        continue;
+                    }
+                    match now {
+                        Some(next) => info!(
+                            "the agent space moved from {space} to {next} — restarting the loop"
+                        ),
+                        None => info!("the agent space {space} is gone — stopping the loop"),
+                    }
+                    break;
+                }
+                Ok(_) => elsewhere = 0,
+                // a failed read says nothing about the choice
+                Err(_) => {}
+            }
+        }
+        *sup.running.lock().unwrap() = None;
+        run_stop.store(true, Ordering::Relaxed);
+        for t in run.threads {
+            let _ = t.join();
+        }
+        if !stop.load(Ordering::Relaxed) {
+            sup.set_state(AgentState::Checking);
+        }
+    }
+}
+
+/// Create the account's agent space and everything in it (ADR-006
+/// §0) — the ONE create path; `start` never creates. Steps: the marked
+/// space, the general chat, the `bao/v1` bundle with the store types
+/// and anchors, the soft config and secret seeds, the chat-responder
+/// record (last: its presence marks a finished bootstrap). Returns
+/// the space id.
+///
+/// - `409 space.derived_exists`: the account already has an agent
+///   space (an older derived one) — its id is returned, no seed is
+///   written.
+/// - An agent space that holds a chat-responder record is set up: an
+///   error. One that holds none is completed, so a bootstrap that
+///   stopped half way can run again.
+pub fn bootstrap(cfg: &Config) -> Result<String> {
+    bootstrap_with(&Client::new(&cfg.addr), cfg)
+}
+
+fn bootstrap_with(c: &Client, cfg: &Config) -> Result<String> {
+    let space = match resolve_agent_space(c, cfg.agent_space.as_deref())? {
+        Some(space) => space,
+        None => {
+            let name = cfg.agent_space.as_deref().unwrap_or(AGENT_SPACE_NAME);
+            match c.create_agent_space(name) {
+                Ok(created) => created["id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .context("the space create returned no id")?,
+                Err((e, details)) if e.status == 409 && e.code == "space.derived_exists" => {
+                    let space = details["spaceId"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .with_context(|| format!("{e} names no space"))?;
+                    info!("bootstrap: the account has an agent space ({space}); nothing to create");
+                    return Ok(space.to_string());
+                }
+                Err((e, _)) => return Err(e).context("creating the agent space"),
+            }
+        }
+    };
+    info!("bootstrap: agent space {space}");
+    let chat = general_chat(c, &space)?;
+    let stores = provision_agent_stores(c, &space)?;
+    if find_chat_watch(c, &space, &stores.triggers, &stores.triggers_ds)?.is_some() {
+        anyhow::bail!("agent space {space} is already set up");
+    }
+    seed_config(
+        c,
+        &space,
+        &stores.config,
+        &stores.config_ds,
+        &cfg.config_overrides,
+        true,
+    );
+    let mut secrets = cfg.secrets.clone();
+    bootstrap_secrets(
+        c,
+        &space,
+        &stores.secrets,
+        &stores.secrets_ds,
+        SECRETS_FIELD,
+        &mut secrets,
+        &cfg.secret_overrides,
+        true,
+    );
+    // ownerless: the device that serves claims it (ADR-018 §3)
+    seed_chat_watch(c, &space, &stores.triggers, &stores.triggers_ds, &chat, "")?;
+    info!("bootstrap: agent space {space} is set up");
+    Ok(space)
+}
+
+/// The marker of a boot failure that only means "the store has not
+/// arrived on this device yet" — logged at info, never as a fault.
+const NOT_HERE_YET: &str = "is not here yet";
+
+/// Everything serve does on one agent space up to the watch loop,
+/// which is spawned. It writes the hard seeds and no soft seed, and
+/// it never creates the space (ADR-006 §0/§3).
+fn boot_on_space(
+    mut cfg: Config,
+    client: Arc<Client>,
+    cage: Arc<Cage>,
+    space: String,
+    shutdown: Arc<AtomicBool>,
+) -> Result<Running> {
     // Boot is serial, every step below can wait on the server (a
-    // registry convergence, a space still syncing), and nothing shows
-    // — no control port, no presence beat — until all of it is done.
-    // Each step logs its elapsed time so `agent.log` says where a slow
-    // boot went (BOB-113).
+    // registry still arriving, a space still syncing). Each step logs
+    // its elapsed time so `agent.log` says where a slow boot went
+    // (BOB-113).
     let boot = std::time::Instant::now();
     let step = |what: &str| info!("boot: {what} (+{:.1}s)", boot.elapsed().as_secs_f64());
-    let client = Arc::new(Client::new(&cfg.addr));
-    let space = ensure_space(&client, &cfg.agent_space)?;
     step(&format!("bao space {space}"));
     let chat = general_chat(&client, &space)?;
     step("general chat ready");
@@ -1901,6 +2590,18 @@ pub fn start(mut cfg: Config) -> Result<AgentHandle> {
     // child — deterministic, no name-scan.
     let stores = provision_agent_stores(&client, &space)?;
     step("agent stores provisioned");
+    // The chat responder (ADR-018 §3) is a soft seed: only the
+    // bootstrap writes it. No record = the triggers store has not
+    // reached this device (a login), or the space was never set up —
+    // nothing below writes into a store that is still arriving.
+    let chat_watch_id =
+        find_chat_watch(&client, &space, &stores.triggers, &stores.triggers_ds)?.with_context(
+            || {
+                format!(
+                    "the chat responder record {NOT_HERE_YET}: a login waits for the                      triggers store to sync, a new account needs the bootstrap"
+                )
+            },
+        )?;
     let anchor = stores.triggers.clone();
     let runs_anchor = stores.runs.clone();
 
@@ -1912,7 +2613,7 @@ pub fn start(mut cfg: Config) -> Result<AgentHandle> {
     // the open refs they name re-bind to the seeded hosts further down
     let hard = std::mem::take(&mut cfg.config_overrides);
     let config_store: Option<Arc<ServeConfigStore>> = config_obj.as_ref().map(|obj| {
-        bootstrap_config(&client, &space, obj, &stores.config_ds, &hard);
+        seed_config(&client, &space, obj, &stores.config_ds, &hard, false);
         info!("config obj={obj} collection={}", stores.config_ds);
         Arc::new(ServeConfigStore {
             client: client.clone(),
@@ -1937,6 +2638,7 @@ pub fn start(mut cfg: Config) -> Result<AgentHandle> {
                 SECRETS_FIELD,
                 &mut cfg.secrets,
                 &overrides,
+                false,
             );
             Some(sobj.clone())
         }
@@ -2004,7 +2706,6 @@ pub fn start(mut cfg: Config) -> Result<AgentHandle> {
             dataset: stores.secrets_ds.clone(),
         }) as Box<dyn crate::oauth::SecretPersist>
     });
-    let shutdown = Arc::new(AtomicBool::new(false));
     let mut oauth_state = crate::oauth::OauthState::new(crate::oauth::builtin_providers(), persist);
     oauth_state.consent = cfg.consent_hook.clone();
     oauth_state.shutdown = shutdown.clone();
@@ -2086,8 +2787,6 @@ pub fn start(mut cfg: Config) -> Result<AgentHandle> {
 
     // kernel is embedded (ADR-009 §4) — the cage always boots eagerly;
     // the wait set (§8) only gates program runs
-    let cage = load_cage(&cfg)?;
-    step("kernel compiled");
     if !pending.is_empty() {
         info!(
             "overlays still joining/syncing: {:?} — will answer with status until synced",
@@ -2150,23 +2849,6 @@ pub fn start(mut cfg: Config) -> Result<AgentHandle> {
         }
         registry.insert(t.id.clone(), t);
     }
-    // The chat responder (ADR-018 §3): a record like any other — seeded
-    // once, then claimed/repinned/paused through the dataset. A fresh
-    // seed on an active boot is stamped right away so the watch
-    // connects without waiting for the first reconcile tick.
-    let (chat_watch_id, seeded) = seed_chat_watch(
-        &client,
-        &space,
-        &anchor,
-        &stores.triggers_ds,
-        &chat,
-        standing_owner,
-    )?;
-    if let Some(t) = seeded {
-        if boot_active {
-            registry.insert(t.id.clone(), t);
-        }
-    }
     let shared = Arc::new(Shared {
         triggers: Mutex::new(registry),
         scheduler: Mutex::new(sched),
@@ -2206,7 +2888,6 @@ pub fn start(mut cfg: Config) -> Result<AgentHandle> {
     });
 
     let mut threads = vec![
-        control_api(shared.clone(), ctx.clone(), shutdown.clone()),
         trigger_ticker(shared.clone(), ctx.clone(), shutdown.clone()),
         retention_thread(ctx.clone(), shutdown.clone()),
         presence_thread(shared.clone(), ctx.clone(), shutdown.clone()),
@@ -2248,9 +2929,9 @@ pub fn start(mut cfg: Config) -> Result<AgentHandle> {
         }));
     }
 
-    Ok(AgentHandle {
+    Ok(Running {
         ctx,
-        shutdown,
+        shared,
         threads,
     })
 }
@@ -4049,11 +4730,27 @@ fn note_chat_start(shared: &Shared, ctx: &RunCtx) {
     );
 }
 
+/// The id of the chat-responder record, when the store holds one.
+fn find_chat_watch(
+    client: &Client,
+    space: &str,
+    anchor: &str,
+    dataset: &str,
+) -> Result<Option<String>> {
+    Ok(query_all(client, space, anchor, dataset)
+        .context("reading agent_triggers for the chat responder")?
+        .iter()
+        .filter_map(|r| r.get("id").and_then(|v| v.as_str()))
+        .find(|id| is_chat_watch(id))
+        .map(str::to_string))
+}
+
 /// Seed the chat-responder record once (ADR-018 §3): an existing
 /// `chat-watch*` record is left untouched (its owner/enabled are user
 /// state); otherwise write `chat-watch`, falling through generation
 /// suffixes when the bare id was tombstoned by a delete. Returns the
-/// live id and the trigger when this boot created it.
+/// live id and the trigger when this call created it. Only the
+/// bootstrap calls this (ADR-006 §0).
 fn seed_chat_watch(
     client: &Client,
     space: &str,
@@ -4102,19 +4799,15 @@ fn reply_tombstoned(reply: &Value) -> bool {
 
 // --- the localhost control API -------------------------------------------------
 
+/// The loopback control API — one listener for the life of the
+/// handle (ADR-009 §6). `GET /state` and `POST /bootstrap` answer in
+/// every state; every other route needs the running loop.
 fn control_api(
-    shared: Arc<Shared>,
-    ctx: Arc<RunCtx>,
+    server: tiny_http::Server,
+    sup: Arc<Supervisor>,
     stop: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        let server = match tiny_http::Server::http(("127.0.0.1", ctx.cfg.control_port)) {
-            Ok(s) => s,
-            Err(e) => {
-                error!("control API bind failed: {e}");
-                return;
-            }
-        };
         // recv_timeout instead of incoming_requests: the accept loop
         // must observe the shutdown flag (ADR-009 §6)
         while !stop.load(Ordering::Relaxed) {
@@ -4130,10 +4823,10 @@ fn control_api(
             let method = req.method().as_str().to_string();
             let mut body = String::new();
             let _ = std::io::Read::read_to_string(req.as_reader(), &mut body);
-            let reply = handle_control(&shared, &ctx, &method, &path, &body);
+            let reply = supervisor_control(&sup, &method, &path, &body);
             let (status, payload) = match reply {
                 Ok(v) => (200, v),
-                Err(e) => (400, json!({"error": e.to_string()})),
+                Err(e) => (400, json!({"error": format!("{e:#}")})),
             };
             let data = payload.to_string();
             let _ = req.respond(
@@ -4147,6 +4840,23 @@ fn control_api(
             );
         }
     })
+}
+
+/// The routes that need no running loop, then the loop's own.
+fn supervisor_control(sup: &Supervisor, method: &str, path: &str, body: &str) -> Result<Value> {
+    let route = path.split('?').next().unwrap_or("").trim_matches('/');
+    match (method, route) {
+        ("GET", "state") => Ok(json!({
+            "state": sup.state().as_str(),
+            "space": sup.running().map(|(_, ctx)| ctx.space.clone()),
+            "error": *sup.last_error.lock().unwrap(),
+        })),
+        ("POST", "bootstrap") => Ok(json!({"space": bootstrap(&sup.cfg)?})),
+        _ => match sup.running() {
+            Some((shared, ctx)) => handle_control(&shared, &ctx, method, path, body),
+            None => anyhow::bail!("the agent is not running (state: {})", sup.state().as_str()),
+        },
+    }
 }
 
 fn handle_control(
@@ -4829,31 +5539,600 @@ mod tests {
         );
     }
 
+    // --- the agent space by its mark (ADR-006 §0) ---
+
     #[test]
-    fn ensure_type_hides_a_listed_type_that_is_not_hidden_yet() {
-        // harness types are hidden (ADR-027 §2): a row found by xKey
-        // without the flag gets one PATCH, no create
-        let (c, log) = scripted(&[
-            (
-                200,
-                json!({"types": [{"id": "t-cfg", "xKey": "agent_config", "name": "Agent Config"}]}),
-            ),
-            (204, json!({})),
-        ]);
-        assert_eq!(
-            ensure_type(&c, "s1", "Agent Config", "agent_config").unwrap(),
-            "t-cfg"
+    fn pick_agent_space_applies_the_order_rule() {
+        let row = |id: &str, extra: Value| {
+            let mut r = json!({"id": id, "name": id, "status": "active"});
+            for (k, v) in extra.as_object().unwrap() {
+                r[k] = v.clone();
+            }
+            r
+        };
+        let bao = json!({"anySpaceType": "bao"});
+        // no marked row
+        assert_eq!(pick_agent_space(&[row("a", json!({}))]), None);
+        assert_eq!(pick_agent_space(&[]), None);
+        // a row named bao with no mark is not the agent space
+        assert_eq!(pick_agent_space(&[row("bao", json!({}))]), None);
+        // one marked row — derived or regular
+        let derived = row(
+            "d",
+            json!({"anySpaceType": "bao", "derived": true, "createdAt": "2026-01-01T00:00:00Z"}),
         );
-        let calls = log.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].1, "/v1/spaces/s1/types?includeHidden=true");
         assert_eq!(
-            (calls[1].0.as_str(), calls[1].1.as_str(), calls[1].2.clone()),
+            pick_agent_space(std::slice::from_ref(&derived)),
+            Some("d".into())
+        );
+        assert_eq!(pick_agent_space(&[row("r", bao.clone())]), Some("r".into()));
+        // a regular space comes before a derived one, even a later one
+        let regular = row(
+            "r",
+            json!({"anySpaceType": "bao", "createdAt": "2026-11-30T00:00:00Z"}),
+        );
+        assert_eq!(
+            pick_agent_space(&[derived.clone(), regular.clone()]),
+            Some("r".into())
+        );
+        // among regular spaces the earliest createdAt wins
+        let early = row(
+            "z",
+            json!({"anySpaceType": "bao", "createdAt": "2026-11-01T00:00:00Z"}),
+        );
+        assert_eq!(
+            pick_agent_space(&[regular.clone(), early.clone()]),
+            Some("z".into())
+        );
+        // on a tie, the lower id
+        let tie = row(
+            "a",
+            json!({"anySpaceType": "bao", "createdAt": "2026-11-01T00:00:00Z"}),
+        );
+        assert_eq!(pick_agent_space(&[early.clone(), tie]), Some("a".into()));
+        // the instant decides, not its text: 02:30+02:00 is before 02:10+01:00
+        let summer = row(
+            "s",
+            json!({"anySpaceType": "bao", "createdAt": "2026-10-25T02:30:00+02:00"}),
+        );
+        let winter = row(
+            "w",
+            json!({"anySpaceType": "bao", "createdAt": "2026-10-25T02:10:00+01:00"}),
+        );
+        assert_eq!(pick_agent_space(&[winter, summer]), Some("s".into()));
+        // a deleted marked row does not count
+        let mut gone = early.clone();
+        gone["status"] = json!("deleted");
+        assert_eq!(pick_agent_space(&[gone, regular]), Some("r".into()));
+        // the raw rows of the space-list query carry the mark in settings
+        let raw = json!({"id": "q", "settings": {"anySpaceType": "bao"}});
+        assert_eq!(pick_agent_space(&[raw]), Some("q".into()));
+    }
+
+    #[test]
+    fn resolve_agent_space_reads_the_mark_or_the_redefined_name() {
+        let fake = crate::testutil::FakeSpace::new();
+        fake.seed_space(json!({"id": "s-other", "name": "bao", "status": "active"}));
+        fake.seed_space(
+            json!({"id": "s-bao", "name": "Bao", "status": "active", "anySpaceType": "bao"}),
+        );
+        let c = Client::with_transport(Box::new(fake));
+        assert_eq!(resolve_agent_space(&c, None).unwrap(), Some("s-bao".into()));
+        // redefined: a strict lookup by name or id, the mark is not used
+        assert_eq!(
+            resolve_agent_space(&c, Some("bao")).unwrap(),
+            Some("s-other".into())
+        );
+        assert_eq!(
+            resolve_agent_space(&c, Some("s-other")).unwrap(),
+            Some("s-other".into())
+        );
+        assert_eq!(resolve_agent_space(&c, Some("nope")).unwrap(), None);
+        // `find_space("bao")` names the agent space: the mark first
+        assert_eq!(find_space(&c, "bao").unwrap(), "s-bao");
+        assert_eq!(find_space(&c, "s-other").unwrap(), "s-other");
+        assert!(find_space(&c, "nope").is_err());
+    }
+
+    // --- derived store types, the rename, the rewire (ADR-017 §0) ---
+
+    /// An agent space as a runtime with PLAIN store types left it:
+    /// `bao/v1`, `copies` plain types per store xKey (the last one is
+    /// the one the anchors carry), the four anchors, and one record in
+    /// each store. Returns the type ids per xKey, in create order.
+    fn plain_account(c: &Client, sp: &str, copies: usize) -> BTreeMap<&'static str, Vec<String>> {
+        general_chat(c, sp).unwrap();
+        c.ensure_bundle(sp, "bao/v1", "bao", "page", &[], false)
+            .unwrap();
+        let mut ids: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+        for spec in STORE_TYPES {
+            for n in 0..copies {
+                // a second create of one xKey is refused on one device;
+                // the handle of the first is parked while the next is made
+                for (i, old) in ids.entry(spec.xkey).or_default().iter().enumerate() {
+                    c.rename_type_xkey(sp, old, &format!("parked_{i}_{n}"))
+                        .unwrap();
+                }
+                let tid = c
+                    .create_type(
+                        sp,
+                        &json!({"name": spec.name, "xKey": spec.xkey, "hidden": true}),
+                    )
+                    .unwrap()["typeId"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                for draft in (spec.datasets)() {
+                    c.add_part(sp, &tid, &json!({"key": draft["key"], "datasets": [draft]}))
+                        .unwrap();
+                }
+                let known = ids.get_mut(spec.xkey).unwrap();
+                for old in known.iter() {
+                    c.rename_type_xkey(sp, old, spec.xkey).unwrap();
+                }
+                known.push(tid);
+            }
+        }
+        let last = |xkey: &str| ids[xkey].last().unwrap().clone();
+        for (seed, xkey, key, rec) in [
             (
-                "PATCH",
-                "/v1/spaces/s1/types/t-cfg",
-                Some(json!({"hidden": true}))
+                "bao/config/v1",
+                "agent_config",
+                CONFIG_KEY,
+                json!({"key": "llm.tier.chat", "value": {"model": "m"}}),
+            ),
+            (
+                "bao/secrets/v1",
+                "agent_secrets",
+                SECRETS_KEY,
+                json!({"key": "llm.key.x", "secret": true, "value": "sk", "status": "set"}),
+            ),
+            (
+                "bao/triggers/v1",
+                "agent_trigger",
+                TRIGGERS_KEY,
+                json!({"kind": "chat", "enabled": true}),
+            ),
+            (
+                "bao/runs/v1",
+                "agent_trigger",
+                RUNS_KEY,
+                json!({"status": "ok"}),
+            ),
+        ] {
+            let tid = last(xkey);
+            let anchor = c.bundle_child(sp, "bao/v1", seed, &tid, &[]).unwrap()["objectId"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let coll = dataset_collection(c, sp, &tid, key).unwrap().unwrap();
+            let id = match key {
+                CONFIG_KEY => "llm.tier.chat",
+                SECRETS_KEY => "llm.key.x",
+                TRIGGERS_KEY => CHAT_WATCH_ID,
+                _ => "run_1",
+            };
+            c.upsert_record(sp, &anchor, &coll, id, &rec).unwrap();
+        }
+        ids
+    }
+
+    fn fake_client() -> Client {
+        Client::with_transport(Box::new(crate::testutil::FakeSpace::new()))
+    }
+
+    fn types_by_xkey(c: &Client, sp: &str, xkey: &str) -> Vec<String> {
+        c.list_types(sp)
+            .unwrap()
+            .into_iter()
+            .filter(|t| t["xKey"] == xkey)
+            .filter_map(|t| t["id"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    #[test]
+    fn store_types_are_derived_type_bundles_on_a_new_space() {
+        let c = fake_client();
+        let stores = provision_agent_stores(&c, "sp").unwrap();
+        for spec in STORE_TYPES {
+            let row = c.get_bundle("sp", spec.bundle).unwrap();
+            assert_eq!(row["bundle"]["derived"], json!(true), "{}", spec.bundle);
+            let root = row["bundle"]["rootId"].as_str().unwrap().to_string();
+            // one type per xKey, hidden, and it IS the bundle root
+            assert_eq!(types_by_xkey(&c, "sp", spec.xkey), vec![root]);
+        }
+        // every anchor carries its store type; triggers and runs share one
+        let cfg_t = object_type(&c, "sp", &stores.config).unwrap();
+        assert_eq!(stores.config_ds, format!("{cfg_t}_agent_config"));
+        assert_eq!(
+            object_type(&c, "sp", &stores.triggers).unwrap(),
+            object_type(&c, "sp", &stores.runs).unwrap()
+        );
+        // nothing was seeded: provisioning writes no record
+        for (obj, ds) in [
+            (&stores.config, &stores.config_ds),
+            (&stores.secrets, &stores.secrets_ds),
+            (&stores.triggers, &stores.triggers_ds),
+        ] {
+            assert!(c.query("sp", obj, ds, &json!({})).unwrap().is_empty());
+        }
+        // a second start adopts: the same ids, no new type
+        let again = provision_agent_stores(&c, "sp").unwrap();
+        assert_eq!(again.config, stores.config);
+        assert_eq!(again.secrets_ds, stores.secrets_ds);
+        assert_eq!(types_by_xkey(&c, "sp", "agent_trigger").len(), 1);
+    }
+
+    #[test]
+    fn config_and_secrets_refuse_no_field_and_never_delete() {
+        // deleteBy none on config and secrets; triggers and runs keep
+        // deleteBy anyone; no declared field is write-once
+        for spec in STORE_TYPES {
+            for draft in (spec.datasets)() {
+                let want = match draft["key"].as_str().unwrap() {
+                    CONFIG_KEY | SECRETS_KEY => "none",
+                    _ => "anyone",
+                };
+                assert_eq!(draft["deleteBy"], json!(want), "{draft}");
+                for f in draft["fields"].as_array().unwrap() {
+                    assert_eq!(f["mutableBy"], json!("any"), "{f}");
+                }
+            }
+            let body = spec.install_body();
+            assert_eq!(body["derived"], json!(true));
+            assert_eq!(body["hidden"], json!(true));
+            assert_eq!(body["xKey"], json!(spec.xkey));
+            assert!(body.get("rootType").is_none());
+        }
+    }
+
+    #[test]
+    fn a_plain_account_is_renamed_rewired_and_copied() {
+        let c = fake_client();
+        let old = plain_account(&c, "sp", 1);
+        let stores = provision_agent_stores(&c, "sp").unwrap();
+        for spec in STORE_TYPES {
+            // the store type holds the xKey alone; the old type is retired
+            let root = c.get_bundle("sp", spec.bundle).unwrap()["bundle"]["rootId"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            assert_eq!(types_by_xkey(&c, "sp", spec.xkey), vec![root]);
+            let old_id = &old[spec.xkey][0];
+            assert_eq!(
+                types_by_xkey(&c, "sp", &spec.retired_xkey(old_id)),
+                vec![old_id.clone()]
+            );
+        }
+        // the records moved with their anchors
+        let cfg = c
+            .query("sp", &stores.config, &stores.config_ds, &json!({}))
+            .unwrap();
+        assert_eq!(cfg.len(), 1);
+        assert_eq!(cfg[0]["id"], json!("llm.tier.chat"));
+        assert_eq!(cfg[0]["value"], json!({"model": "m"}));
+        // the fake's `_addSeq` meta did not ride the copy as a field
+        let sec = c
+            .query("sp", &stores.secrets, &stores.secrets_ds, &json!({}))
+            .unwrap();
+        assert_eq!(sec[0]["value"], json!("sk"));
+        assert_eq!(
+            find_chat_watch(&c, "sp", &stores.triggers, &stores.triggers_ds).unwrap(),
+            Some(CHAT_WATCH_ID.to_string())
+        );
+        // the runs history is not copied
+        assert!(c
+            .query("sp", &stores.runs, &stores.runs_ds, &json!({}))
+            .unwrap()
+            .is_empty());
+        // a write lands in the new collection; a later start keeps it
+        // (the copy never overwrites a row the new collection holds)
+        c.upsert_record(
+            "sp",
+            &stores.config,
+            &stores.config_ds,
+            "llm.tier.chat",
+            &json!({"key": "llm.tier.chat", "value": {"model": "newer"}}),
+        )
+        .unwrap();
+        let again = provision_agent_stores(&c, "sp").unwrap();
+        assert_eq!(again.config_ds, stores.config_ds);
+        let cfg = c
+            .query("sp", &stores.config, &stores.config_ds, &json!({}))
+            .unwrap();
+        assert_eq!(cfg[0]["value"], json!({"model": "newer"}));
+    }
+
+    #[test]
+    fn duplicate_plain_types_are_all_retired_and_the_carried_one_is_the_source() {
+        // three types per xKey; the anchors carry the LAST one, which
+        // holds the live rows (the first-listed type would be stale)
+        let c = fake_client();
+        let old = plain_account(&c, "sp", 3);
+        for spec in STORE_TYPES {
+            assert_eq!(types_by_xkey(&c, "sp", spec.xkey).len(), 3);
+        }
+        let stores = provision_agent_stores(&c, "sp").unwrap();
+        for spec in STORE_TYPES {
+            assert_eq!(types_by_xkey(&c, "sp", spec.xkey).len(), 1, "{}", spec.xkey);
+            for old_id in &old[spec.xkey] {
+                assert_eq!(types_by_xkey(&c, "sp", &spec.retired_xkey(old_id)).len(), 1);
+            }
+        }
+        let cfg = c
+            .query("sp", &stores.config, &stores.config_ds, &json!({}))
+            .unwrap();
+        assert_eq!(cfg.len(), 1);
+    }
+
+    #[test]
+    fn the_triggers_and_runs_anchors_on_different_duplicates_both_rewire() {
+        let c = fake_client();
+        let old = plain_account(&c, "sp", 2);
+        // move the runs anchor to the FIRST trigger type: the two
+        // anchors now carry different duplicates of one xKey
+        let first = old["agent_trigger"][0].clone();
+        let runs = c
+            .bundle_child("sp", "bao/v1", "bao/runs/v1", &first, &[])
+            .unwrap()["objectId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        c.set_object_type("sp", &runs, &first).unwrap();
+        let stores = provision_agent_stores(&c, "sp").unwrap();
+        let trg_t = object_type(&c, "sp", &stores.triggers).unwrap();
+        assert_eq!(object_type(&c, "sp", &stores.runs).unwrap(), trg_t);
+        // the triggers copy came from the type the triggers anchor carried
+        assert_eq!(
+            find_chat_watch(&c, "sp", &stores.triggers, &stores.triggers_ds).unwrap(),
+            Some(CHAT_WATCH_ID.to_string())
+        );
+        // a run summary writes through the rewired runs anchor
+        c.upsert_record(
+            "sp",
+            &stores.runs,
+            &stores.runs_ds,
+            "run_2",
+            &json!({"status": "ok"}),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_stop_between_the_set_type_and_the_copy_is_completed_by_the_next_start() {
+        let c = fake_client();
+        let old = plain_account(&c, "sp", 1);
+        let old_cfg = old["agent_config"][0].clone();
+        // the state a stop leaves: the store type installed, the anchor
+        // already on it, the pending row written, nothing copied
+        let cfg_t = ensure_store_type(&c, "sp", &CONFIG_TYPE).unwrap();
+        let anchor = c
+            .bundle_child("sp", "bao/v1", "bao/config/v1", &cfg_t, &[])
+            .unwrap()["objectId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let coll = Client::local_coll("sp", REWIRE_COLL);
+        c.local_ensure(&coll, &[]).unwrap();
+        c.local_upsert(
+            &coll,
+            &[json!({"id": anchor, "from": old_cfg, "key": CONFIG_KEY})],
+        )
+        .unwrap();
+        c.set_object_type("sp", &anchor, &cfg_t).unwrap();
+        let stores = provision_agent_stores(&c, "sp").unwrap();
+        let cfg = c
+            .query("sp", &stores.config, &stores.config_ds, &json!({}))
+            .unwrap();
+        assert_eq!(cfg.len(), 1, "the pending copy ran");
+        // and the pending row is gone
+        assert!(c.local_get(&coll, &anchor).is_err());
+    }
+
+    #[test]
+    fn a_plain_type_minted_after_the_install_is_retired_on_the_next_start() {
+        let c = fake_client();
+        let stores = provision_agent_stores(&c, "sp").unwrap();
+        let root = types_by_xkey(&c, "sp", "agent_config").remove(0);
+        // a device on an older runtime mints a plain type: park the
+        // store type's handle, create, put the handle back
+        c.rename_type_xkey("sp", &root, "parked").unwrap();
+        let late = c
+            .create_type(
+                "sp",
+                &json!({"name": "Agent Config", "xKey": "agent_config", "hidden": true}),
             )
+            .unwrap()["typeId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        c.rename_type_xkey("sp", &root, "agent_config").unwrap();
+        assert_eq!(types_by_xkey(&c, "sp", "agent_config").len(), 2);
+        let again = provision_agent_stores(&c, "sp").unwrap();
+        assert_eq!(again.config_ds, stores.config_ds);
+        assert_eq!(types_by_xkey(&c, "sp", "agent_config"), vec![root]);
+        assert_eq!(
+            types_by_xkey(&c, "sp", &CONFIG_TYPE.retired_xkey(&late)),
+            vec![late]
+        );
+    }
+
+    #[test]
+    fn copy_value_drops_meta_and_undeclared_fields_and_converts_nothing() {
+        let rec = json!({"id": "k", "_ver": {"id": "v"}, "_addSeq": 3,
+                         "key": "k", "at": {"$date": "2026-01-01T00:00:00Z"},
+                         "n": 1.8e9, "extra": true});
+        assert_eq!(
+            copy_value(&rec, None),
+            json!({"key": "k", "at": {"$date": "2026-01-01T00:00:00Z"}, "n": 1.8e9, "extra": true})
+        );
+        let declared = vec!["key".to_string(), "at".to_string()];
+        assert_eq!(
+            copy_value(&rec, Some(&declared)),
+            json!({"key": "k", "at": {"$date": "2026-01-01T00:00:00Z"}})
+        );
+    }
+
+    #[test]
+    fn a_run_resolves_the_config_store_and_installs_nothing() {
+        let c = fake_client();
+        // no bao/v1: not an agent space
+        assert_eq!(resolve_config_store(&c, "sp").unwrap(), None);
+        // a plain account no current serve has started on: the run
+        // reads the collection of the type the anchor carries
+        let old = plain_account(&c, "sp", 1);
+        let (anchor, ds) = resolve_config_store(&c, "sp").unwrap().unwrap();
+        assert_eq!(ds, format!("{}_agent_config", old["agent_config"][0]));
+        assert_eq!(c.query("sp", &anchor, &ds, &json!({})).unwrap().len(), 1);
+        assert!(
+            c.get_bundle("sp", CONFIG_TYPE.bundle).is_err(),
+            "nothing installed"
+        );
+        assert_eq!(types_by_xkey(&c, "sp", "agent_config"), old["agent_config"]);
+        // after a serve start it reads the store type's collection
+        let stores = provision_agent_stores(&c, "sp").unwrap();
+        assert_eq!(
+            resolve_config_store(&c, "sp").unwrap(),
+            Some((stores.config.clone(), stores.config_ds.clone()))
+        );
+    }
+
+    // --- the bootstrap (ADR-006 §0) ---
+
+    #[test]
+    fn bootstrap_creates_the_marked_space_and_seeds_it_once() {
+        let c = fake_client();
+        let cfg = Config::default();
+        assert_eq!(resolve_agent_space(&c, None).unwrap(), None);
+        let space = bootstrap_with(&c, &cfg).unwrap();
+        assert_eq!(resolve_agent_space(&c, None).unwrap(), Some(space.clone()));
+        let row = &c.list_spaces(None).unwrap()[0];
+        assert_eq!(row["name"], json!(AGENT_SPACE_NAME));
+        assert_eq!(row["anySpaceType"], json!(AGENT_SPACE_TYPE));
+        // the soft config seeds and the chat responder are there
+        let stores = provision_agent_stores(&c, &space).unwrap();
+        let rows = c
+            .query(&space, &stores.config, &stores.config_ds, &json!({}))
+            .unwrap();
+        assert_eq!(rows.len(), crate::config::config_defaults().len());
+        assert_eq!(
+            find_chat_watch(&c, &space, &stores.triggers, &stores.triggers_ds).unwrap(),
+            Some(CHAT_WATCH_ID.to_string())
+        );
+        // a second bootstrap creates nothing and says so
+        let err = bootstrap_with(&c, &cfg).unwrap_err();
+        assert!(format!("{err:#}").contains("already set up"), "{err:#}");
+        assert_eq!(c.list_spaces(None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn bootstrap_completes_a_space_that_holds_no_chat_responder() {
+        // a bootstrap that stopped after the create: the space is
+        // marked, nothing else is there
+        let c = fake_client();
+        let space = c.create_agent_space(AGENT_SPACE_NAME).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(bootstrap_with(&c, &Config::default()).unwrap(), space);
+        let stores = provision_agent_stores(&c, &space).unwrap();
+        assert!(
+            find_chat_watch(&c, &space, &stores.triggers, &stores.triggers_ds)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn bootstrap_on_an_account_with_the_derived_space_creates_nothing() {
+        // the list shows the derived row without its mark for a
+        // moment; the create is refused and names the space
+        let fake = crate::testutil::FakeSpace::new();
+        fake.seed_space(
+            json!({"id": "derived-bao", "name": "bao", "status": "active",
+                               "derived": true}),
+        );
+        fake.hold_derived_bao("derived-bao");
+        let c = Client::with_transport(Box::new(fake));
+        assert_eq!(
+            bootstrap_with(&c, &Config::default()).unwrap(),
+            "derived-bao"
+        );
+        assert_eq!(c.list_spaces(None).unwrap().len(), 1);
+        // no seed was written: the space holds no bao/v1 bundle
+        assert!(c.get_bundle("derived-bao", "bao/v1").is_err());
+    }
+
+    #[test]
+    fn a_start_writes_hard_seeds_only_and_a_missing_key_reads_its_default() {
+        let c = Arc::new(fake_client());
+        let stores = provision_agent_stores(&c, "sp").unwrap();
+        let mut hard = BTreeMap::new();
+        hard.insert("search.provider.websearch".to_string(), json!("rig"));
+        seed_config(&c, "sp", &stores.config, &stores.config_ds, &hard, false);
+        let rows = c
+            .query("sp", &stores.config, &stores.config_ds, &json!({}))
+            .unwrap();
+        assert_eq!(rows.len(), 1, "no soft seed on a start");
+        let store = ServeConfigStore::new(c.clone(), "sp", &stores.config, &stores.config_ds);
+        use crate::broker::ConfigStore as _;
+        assert_eq!(
+            store.read("search.provider.websearch").unwrap(),
+            Some(json!("rig"))
+        );
+        // a key with no row reads the built-in default
+        let defaults = crate::config::config_defaults();
+        let (key, value) = defaults
+            .iter()
+            .find(|(k, _)| *k != "search.provider.websearch")
+            .unwrap();
+        assert_eq!(store.read(key).unwrap(), Some(value.clone()));
+        assert_eq!(store.read("no.such.key").unwrap(), None);
+        // an explicit unset (value null) stays an unset
+        store.set(key, &Value::Null).unwrap();
+        assert_eq!(store.read(key).unwrap(), Some(Value::Null));
+    }
+
+    #[test]
+    fn the_supervisor_control_answers_state_before_any_loop_runs() {
+        let sup = Supervisor {
+            cfg: Config::default(),
+            client: Arc::new(fake_client()),
+            state: Mutex::new(AgentState::Checking),
+            last_error: Mutex::new(None),
+            running: Mutex::new(None),
+        };
+        sup.set_state(AgentState::NoSpace);
+        let reply = supervisor_control(&sup, "GET", "/state", "").unwrap();
+        assert_eq!(reply["state"], json!("no_space"));
+        assert_eq!(reply["space"], Value::Null);
+        // every other route needs the loop
+        let err = supervisor_control(&sup, "GET", "/status", "").unwrap_err();
+        assert!(err.to_string().contains("no_space"), "{err}");
+    }
+
+    #[test]
+    fn the_state_hook_gets_each_change_once() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let cfg = Config {
+            state_hook: Some(StateHook(Arc::new(move |s| sink.lock().unwrap().push(s)))),
+            ..Default::default()
+        };
+        let sup = Supervisor {
+            cfg,
+            client: Arc::new(fake_client()),
+            state: Mutex::new(AgentState::Checking),
+            last_error: Mutex::new(None),
+            running: Mutex::new(None),
+        };
+        sup.set_state(AgentState::Checking);
+        sup.set_state(AgentState::Waiting);
+        sup.set_state(AgentState::Waiting);
+        sup.set_state(AgentState::Running);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![AgentState::Waiting, AgentState::Running]
         );
     }
 
@@ -4916,81 +6195,6 @@ mod tests {
         assert!(child["objectId"].as_str().is_some_and(|s| !s.is_empty()));
     }
 
-    #[test]
-    fn ensure_type_creates_when_nothing_matches() {
-        // the meta-type catalog row (id == xKey == "type") is not a
-        // name-match candidate — a fresh space still creates
-        let (c, log) = scripted(&[
-            (
-                200,
-                json!({"types": [{"id": "type", "xKey": "type", "name": "Type"}]}),
-            ),
-            (201, json!({"typeId": "t-new"})),
-        ]);
-        assert_eq!(
-            ensure_type(&c, "s1", "Agent Config", "agent_config").unwrap(),
-            "t-new"
-        );
-        let calls = log.lock().unwrap();
-        assert_eq!(calls[0].1, "/v1/spaces/s1/types?includeHidden=true");
-        assert_eq!(calls[1].1, "/v1/spaces/s1/types");
-        // created hidden from the first change (ADR-027 §2)
-        assert_eq!(
-            calls[1].2,
-            Some(json!({"name": "Agent Config", "xKey": "agent_config", "hidden": true}))
-        );
-    }
-
-    #[test]
-    fn ensure_space_prefers_materialized_derived_row() {
-        // registry row created:true wins outright — no space-list scan,
-        // no ambiguity with a same-named legacy space
-        let (c, log) = scripted(&[spaces_reply(
-            json!([{"name": "bao", "spaceId": "derived-id", "created": true}]),
-        )]);
-        assert_eq!(ensure_space(&c, "bao").unwrap(), "derived-id");
-        let calls = log.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].1, "/v1/spaces/derived");
-    }
-
-    #[test]
-    fn ensure_space_derives_unmaterialized_registry_name() {
-        // registry name, unmaterialized → derive on the spot; a legacy
-        // same-named space is never scanned for (clean cut) and
-        // POST /v1/spaces never happens
-        let (c, log) = scripted(&[
-            spaces_reply(json!([{"name": "bao", "spaceId": "derived-id", "created": false}])),
-            (201, json!({"id": "derived-id", "derived": true})),
-        ]);
-        assert_eq!(ensure_space(&c, "bao").unwrap(), "derived-id");
-        let calls = log.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[1].0, "POST");
-        assert_eq!(calls[1].1, "/v1/spaces/derived/bao");
-    }
-
-    #[test]
-    fn ensure_space_requires_the_registry_route() {
-        // no-backcompat: a server without the derived registry is
-        // unsupported — error, never a name-scan fallback
-        let (c, _) = scripted(&[(
-            404,
-            json!({"error": {"code": "request.not_found", "message": "Not Found"}}),
-        )]);
-        assert!(ensure_space(&c, "bao").is_err());
-    }
-
-    #[test]
-    fn ensure_space_non_registry_name_scans_by_name() {
-        // registry exists but doesn't know this name → v1 rule
-        let (c, _) = scripted(&[
-            spaces_reply(json!([{"name": "bao", "spaceId": "derived-id", "created": true}])),
-            spaces_reply(json!([{"id": "mine", "name": "myspace", "status": "active"}])),
-        ]);
-        assert_eq!(ensure_space(&c, "myspace").unwrap(), "mine");
-    }
-
     fn chat_setup_reply(installed: bool) -> (u16, Value) {
         (
             200,
@@ -5035,27 +6239,6 @@ mod tests {
         ]);
         assert_eq!(general_chat(&c, "sp").unwrap(), "chat-root");
         assert_eq!(log.lock().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn general_chat_fails_the_start_on_a_setup_timeout() {
-        // the call already ran past a server bound: one call, the
-        // error names the step's code, the caller restarts serve
-        let (c, log) = scripted(&[
-            (
-                503,
-                json!({"error": {"code": "catalog.setup_timeout",
-                    "message": "the setup did not finish in time; retry",
-                    "details": {"spaceId": "sp", "usecaseId": "general-chat", "step": "space"}}}),
-            ),
-            chat_setup_reply(false),
-        ]);
-        let err = format!("{:#}", general_chat(&c, "sp").unwrap_err());
-        assert!(
-            err.starts_with("general-chat catalog setup: 503 catalog.setup_timeout"),
-            "{err}"
-        );
-        assert_eq!(log.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -5474,7 +6657,14 @@ mod tests {
             replies.push((200, json!({})));
         }
         let (c, log) = scripted(&replies);
-        bootstrap_config(&c, "s1", "cfgobj", "t1_agent_config", &BTreeMap::new());
+        seed_config(
+            &c,
+            "s1",
+            "cfgobj",
+            "t1_agent_config",
+            &BTreeMap::new(),
+            true,
+        );
         let calls = log.lock().unwrap();
         // one query + one upsert per missing default (the stored key skipped)
         assert_eq!(calls.len(), n);
@@ -5600,7 +6790,7 @@ mod tests {
         let mut hard = BTreeMap::new();
         let forced = json!({"provider": "gemini", "model": "rig-model"});
         hard.insert("search.provider.deepresearch".to_string(), forced.clone());
-        bootstrap_config(&c, "s1", "cfgobj", "t1_agent_config", &hard);
+        seed_config(&c, "s1", "cfgobj", "t1_agent_config", &hard, true);
         let calls = log.lock().unwrap();
         assert_eq!(calls.len(), 2);
         let rec = &calls[1].2.as_ref().unwrap()["records"][0];
@@ -5615,7 +6805,14 @@ mod tests {
     #[test]
     fn bootstrap_config_store_unreachable_writes_nothing() {
         let (c, log) = scripted(&[(500, json!({"error": "boom"}))]);
-        bootstrap_config(&c, "s1", "cfgobj", "t1_agent_config", &BTreeMap::new());
+        seed_config(
+            &c,
+            "s1",
+            "cfgobj",
+            "t1_agent_config",
+            &BTreeMap::new(),
+            true,
+        );
         assert_eq!(log.lock().unwrap().len(), 1);
     }
 

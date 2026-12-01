@@ -19,7 +19,7 @@ place.
 
 **Amended 2026-12-01 (the agent space is found by its mark; `start` never creates).** The derived-space routes are gone from the server. The agent space is the active row of the space list with `anySpaceType: "bao"`; with more than one, a regular space comes before a derived one, then the earliest `createdAt`, then the lower `id` (`serve::pick_agent_space`, one pure function, public for embedders). The server writes the mark on the derived `bao` space of an account that has one, so an old account keeps its space.
 
-- **`agent_space` is optional.** With no value the mark decides. With a value (a name or an id) the runtime logs a warning that the agent space is redefined and does a strict lookup that never creates; this is for tests and rigs.
+- **`agent_space` is optional.** With no value the mark decides. With a value (a name or an id) the runtime logs a warning that the agent space is redefined and does a strict lookup that never creates; this is for tests and rigs. A bootstrap under a redefined name creates the marked space with that name. On the CLI the name `bao` (the default of `trace --space` and `run --from-space bao`) names the agent space: `find_space` answers the marked row first, then scans by name.
 - **`start` creates nothing.** It returns its handle at once and reports one of five states (`AgentState`, readable through `AgentHandle::state()`, each change delivered to `Config::state_hook`, and served on the control API as `GET /state`):
 
 | state | condition |
@@ -31,7 +31,7 @@ place.
 | `running` | the serve loop runs |
 
 - **The wait has no limit.** In `waiting` the boot is retried (2 s, growing to 30 s) for as long as it takes; a `409 bundle.not_ready` is logged at info, any other failure at warn, and the last failure is readable through `AgentHandle::last_error()`.
-- **The choice can move.** The space list is read again every few seconds while the loop runs. When the rule names another space, the loop stops and starts on that space. The content of the space that lost stays there.
+- **The choice can move.** The space list is read again every few seconds while the loop runs. When two reads in a row name another space (or none), the loop stops and starts on that space. The content of the space that lost stays there.
 - **The bootstrap creates.** `serve::bootstrap(cfg) -> space id` is the one create path: create the marked space (`POST /v1/spaces {"name": "Bao", "anySpaceType": "bao"}`), set up the general chat, install `bao/v1` and the store types, derive and name the anchors, write the soft config seeds and the chat-responder record. A `409 space.derived_exists` means the account has an agent space: the bootstrap returns `details.spaceId` and writes no seed. On an agent space that already holds a chat-responder record the bootstrap fails (`agent space already set up`); on one that holds none it completes the steps, so a bootstrap that stopped half way can be run again. Three entries: the library call, `POST /bootstrap` on the control API, and `anyrt bootstrap`. Nothing calls it at start.
 - **`anyrt deploy` with no target** resolves the agent space and fails when there is none.
 
@@ -286,7 +286,7 @@ failure. v2 chunk record:
 
 ### 3. Config object (`agent_config` dataset on a derived object)
 
-**Amended 2026-12-01 (soft seeds belong to the bootstrap).** A start on a device that has not received the store yet must not write "if missing". So the soft seeds (`config_defaults.json`) are written once, by `serve::bootstrap`, on the device that creates the agent space. `start` writes the hard seeds only. A key with no row reads its default from `config_defaults.json` at `config.get` time, so a key added in a later version reaches every account with no write; a row whose value is `null` is an explicit unset and reads as `null`. The dataset declares `deleteBy: none` (ADR-017 §0).
+**Amended 2026-12-01 (soft seeds belong to the bootstrap).** A start on a device that has not received the store yet must not write "if missing". So the soft seeds (`config_defaults.json`, and the embedder's soft secret seeds in `Config::secrets`) are written once, by `serve::bootstrap`, on the device that creates the agent space. `start` writes the hard seeds only; a soft secret seed it did not find in the store powers that run from memory. A key with no row reads its default from `config_defaults.json` at `config.get` time, so a key added in a later version reaches every account with no write; a row whose value is `null` is an explicit unset and reads as `null`. The dataset declares `deleteBy: none` (ADR-017 §0).
 
 The agent's non-secret configuration — the LLM tiers and the search
 providers — lives in the bao space, not in the binary. Secrets live

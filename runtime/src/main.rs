@@ -94,7 +94,9 @@ enum Cmd {
         /// any server base url [default: config addr]
         #[arg(long)]
         addr: Option<String>,
-        /// working space name [default: config agent.space]
+        /// REDEFINE the agent space: a name or an id, strict lookup
+        /// [default: config agent.space, else the account's marked
+        /// agent space]
         #[arg(long)]
         space: Option<String>,
         #[arg(long)]
@@ -120,6 +122,28 @@ enum Cmd {
         #[arg(long)]
         secrets_file: Option<PathBuf>,
     },
+    /// create the account's agent space and set it up: the general
+    /// chat, the stores, the default config, the chat responder
+    /// (ADR-006 §0). The one create path — `serve` never creates.
+    /// Prints the space id. On an account that already has an agent
+    /// space it creates nothing.
+    Bootstrap {
+        /// any server base url [default: config addr]
+        #[arg(long)]
+        addr: Option<String>,
+        /// name the new space, and find it by that name afterwards
+        /// [default: config agent.space, else `Bao` with the mark]
+        #[arg(long)]
+        space: Option<String>,
+        /// anybao.toml host config [default: ./anybao.toml when present]
+        #[arg(long)]
+        config_file: Option<PathBuf>,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// dotenv-style seeds, `ref=value` lines keyed by secret ref
+        #[arg(long)]
+        secrets_file: Option<PathBuf>,
+    },
     /// publish a repo folder (programs/, skills/, README.md) to a
     /// space (hash-gated), so a running serve picks changes up on its
     /// next run — no restart (ADR-009 §2)
@@ -134,8 +158,9 @@ enum Cmd {
         /// any server base url [default: config addr]
         #[arg(long)]
         addr: Option<String>,
-        /// working space name for the no-target default [default:
-        /// config agent.space]
+        /// REDEFINE the agent space for the no-target default: a name
+        /// or an id [default: config agent.space, else the account's
+        /// marked agent space]
         #[arg(long)]
         space: Option<String>,
         /// anybao.toml host config [default: ./anybao.toml when present]
@@ -633,6 +658,29 @@ fn main() -> Result<()> {
             config::bootstrap(&mut cfg);
             serve::serve(cfg)
         }
+        Cmd::Bootstrap {
+            addr,
+            space,
+            config_file,
+            config,
+            secrets_file,
+        } => {
+            let mut cfg = config::Config::load(config_file.as_deref())?;
+            cfg.apply(config::CliOverrides {
+                addr,
+                space,
+                ..Default::default()
+            });
+            for (k, v) in load_map(&config)? {
+                cfg.config.insert(k.clone(), v.clone());
+                cfg.config_overrides.insert(k, v);
+            }
+            cfg.secret_overrides
+                .append(&mut load_secrets_file(&secrets_file)?);
+            config::bootstrap(&mut cfg);
+            println!("{}", serve::bootstrap(&cfg)?);
+            Ok(())
+        }
         Cmd::Deploy {
             source,
             target,
@@ -657,7 +705,11 @@ fn main() -> Result<()> {
                         .unwrap_or_else(|| t.clone());
                     serve::find_space(&client, &id)?
                 }
-                None => serve::ensure_space(&client, &cfg.agent_space)?,
+                // the agent space, resolved only (ADR-006 §0)
+                None => serve::resolve_agent_space(&client, cfg.agent_space.as_deref())?.context(
+                    "deploy: this account has no agent space — pass --target, or run \
+                         `anyrt bootstrap` first",
+                )?,
             };
             let repo = deploy::deploy_repo(&client, &space_id, &source)?;
             println!("deploy → {:?}", repo.programs);

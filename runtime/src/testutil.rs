@@ -162,6 +162,14 @@ struct State {
     bundles: BTreeMap<String, BTreeMap<String, Value>>,
     /// (space, bundle id, seed) → the derived child's object id
     children: BTreeMap<(String, String, String), String>,
+    /// the account's space list (`GET /v1/spaces`), in create order
+    spaces: Vec<Value>,
+    /// the derived `bao` space of an older account: with it set, a
+    /// marked create answers `409 space.derived_exists`
+    derived_bao: Option<String>,
+    /// (space, local collection name) → id → document
+    local: BTreeMap<(String, String), BTreeMap<String, Value>>,
+    next_space: u64,
     next_obj: u64,
     next_type: u64,
     next_coll: u64,
@@ -174,6 +182,17 @@ struct State {
 impl FakeSpace {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Add one row to the account's space list verbatim.
+    pub fn seed_space(&self, row: Value) {
+        self.state.lock().expect("fake lock").spaces.push(row);
+    }
+
+    /// Make the account one that holds the derived `bao` space: a
+    /// marked create is refused and names this id.
+    pub fn hold_derived_bao(&self, space_id: &str) {
+        self.state.lock().expect("fake lock").derived_bao = Some(space_id.to_string());
     }
 
     /// Seed one object row verbatim (property groups + top-level keys such
@@ -501,8 +520,11 @@ impl State {
         for rec in body["records"].as_array().cloned().unwrap_or_default() {
             let rid = rec["id"].as_str().unwrap_or("").to_string();
             for op in rec["ops"].as_array().cloned().unwrap_or_default() {
-                match op["type"].as_str() {
-                    Some("$set") => {
+                // a per-path op (`path` non-empty) touches one field
+                // of the record; a whole-value op replaces or removes it
+                let path = op["path"].as_str().unwrap_or("");
+                match (op["type"].as_str(), path) {
+                    (Some("$set"), "") => {
                         let seq = self.addseq.entry(key.clone()).or_insert(0);
                         *seq += 1;
                         let mut stored = op["value"].clone();
@@ -512,9 +534,28 @@ impl State {
                             .or_default()
                             .insert(rid.clone(), stored);
                     }
-                    Some("$unset") => {
+                    (Some("$set"), field) => {
+                        let seq = self.addseq.entry(key.clone()).or_insert(0);
+                        let records = self.datasets.entry(key.clone()).or_default();
+                        let stored = records.entry(rid.clone()).or_insert_with(|| {
+                            *seq += 1;
+                            json!({"_addSeq": *seq})
+                        });
+                        stored[field] = op["value"].clone();
+                    }
+                    (Some("$unset"), "") => {
                         if let Some(d) = self.datasets.get_mut(&key) {
                             d.remove(&rid);
+                        }
+                    }
+                    (Some("$unset"), field) => {
+                        if let Some(o) = self
+                            .datasets
+                            .get_mut(&key)
+                            .and_then(|d| d.get_mut(&rid))
+                            .and_then(Value::as_object_mut)
+                        {
+                            o.remove(field);
                         }
                     }
                     _ => {}
@@ -870,6 +911,9 @@ impl State {
         if body.get("rootTypes").is_some() {
             return err(400, "request.unknown_field", "rootTypes: use rootType");
         }
+        if body.get("xKey").is_some() || body.get("parts").is_some() {
+            return self.install_type_bundle(space, &id, body, derived);
+        }
         // the runtime declares nothing on its roots, so `rootType` is
         // required here as on the wire (ADR-029 §7)
         let (status, created) = self.create_object(
@@ -891,6 +935,107 @@ impl State {
             .or_default()
             .insert(id, row.clone());
         (200, json!({"bundle": row, "installed": true}))
+    }
+
+    /// A bundle whose root IS a type (`xKey` / `parts`): the root's
+    /// type slot holds the `__type__` marker and it hosts its own
+    /// datasets. The xKey check runs on the install path only and
+    /// names ONE holder; a derived root has a deterministic id.
+    fn install_type_bundle(
+        &mut self,
+        space: &str,
+        id: &str,
+        body: &Value,
+        derived: bool,
+    ) -> (u16, Value) {
+        if body.get("rootType").is_some() {
+            return err(
+                400,
+                "request.invalid_field",
+                "rootType next to a declaration",
+            );
+        }
+        let xkey = body["xKey"].as_str().unwrap_or("").to_string();
+        if let Some((which, holder)) = self.handle_holder(space, &xkey) {
+            return (
+                409,
+                json!({"error": {"code": "type.xkey_conflict",
+                                 "message": format!("xKey {xkey:?} is held"),
+                                 "details": {"xKey": xkey, which: holder, "bundleId": id}}}),
+            );
+        }
+        let root = if derived {
+            format!("root-{}", id.replace('/', "-"))
+        } else {
+            self.next_obj += 1;
+            format!("obj{}", self.next_obj)
+        };
+        let mut row = json!({"id": root, "xKey": xkey, "name": body["name"]});
+        if body["hidden"] == json!(true) {
+            row["hidden"] = json!(true);
+        }
+        self.types.entry(space.to_string()).or_default().push(row);
+        self.objects.insert(
+            (space.to_string(), root.clone()),
+            json!({"any": {"name": body["name"], "type": "__type__"},
+                   "type": {"xkey": xkey, "hidden": body["hidden"]}}),
+        );
+        for part in body["parts"].as_array().cloned().unwrap_or_default() {
+            let (status, reply) = self.add_part(space, &root, &part);
+            if status >= 400 {
+                return (status, reply);
+            }
+        }
+        let mut reg = json!({"id": id, "name": body["name"], "rootId": root,
+                             "roots": [root], "losers": []});
+        if derived {
+            reg["derived"] = json!(true);
+        }
+        self.bundles
+            .entry(space.to_string())
+            .or_default()
+            .insert(id.to_string(), reg.clone());
+        (200, json!({"bundle": reg, "installed": true}))
+    }
+
+    /// `…/properties/:typeId/set/type {patch: {xkey}}` — the rename of
+    /// a type's handle. No uniqueness check, as on the server.
+    fn rename_type(&mut self, space: &str, tid: &str, patch: &Value) -> bool {
+        let Some(xkey) = patch["xkey"].as_str() else {
+            return false;
+        };
+        let Some(row) = self
+            .types
+            .get_mut(space)
+            .and_then(|rows| rows.iter_mut().find(|t| t["id"] == tid))
+        else {
+            return false;
+        };
+        row["xKey"] = json!(xkey);
+        true
+    }
+
+    fn create_space(&mut self, body: &Value) -> (u16, Value) {
+        let marked = body["anySpaceType"].as_str();
+        if marked == Some("bao") {
+            if let Some(held) = &self.derived_bao {
+                return (
+                    409,
+                    json!({"error": {"code": "space.derived_exists",
+                                     "message": "the account holds the derived bao space",
+                                     "details": {"anySpaceType": "bao", "spaceId": held}}}),
+                );
+            }
+        }
+        self.next_space += 1;
+        let id = format!("space{}", self.next_space);
+        let mut row = json!({"id": id, "name": body["name"], "status": "active",
+                             "createdAt": format!("2026-12-01T00:00:{:02}Z", self.next_space)});
+        if let Some(m) = marked {
+            row["anySpaceType"] = json!(m);
+        }
+        self.spaces.push(row.clone());
+        (201, row)
     }
 
     fn bundle_child(&mut self, space: &str, bundle: &str, body: &Value) -> (u16, Value) {
@@ -952,8 +1097,54 @@ impl Transport for FakeSpace {
             ("POST", ["v1", "spaces", sp, "objects"]) => return Ok(s.create_object(sp, &body)),
             ("POST", ["v1", "spaces", sp, "query"]) => s.query(sp, &body),
             ("POST", ["v1", "spaces", sp, "modify"]) => return Ok(s.modify(sp, &body)),
+            ("GET", ["v1", "spaces"]) => json!({"spaces": s.spaces}),
+            ("POST", ["v1", "spaces"]) => return Ok(s.create_space(&body)),
+            ("PUT", ["v1", "local", "collections"]) => {
+                let key = (
+                    body["spaceId"].as_str().unwrap_or("").to_string(),
+                    body["name"].as_str().unwrap_or("").to_string(),
+                );
+                s.local.entry(key).or_default();
+                json!({})
+            }
+            ("POST", ["v1", "local", verb @ ("upsert" | "get" | "delete")]) => {
+                let key = (
+                    body["coll"]["spaceId"].as_str().unwrap_or("").to_string(),
+                    body["coll"]["name"].as_str().unwrap_or("").to_string(),
+                );
+                let Some(docs) = s.local.get_mut(&key) else {
+                    return Ok(err(404, "local.collection_not_found", "no such collection"));
+                };
+                match *verb {
+                    "upsert" => {
+                        let mut ids = Vec::new();
+                        for doc in body["docs"].as_array().cloned().unwrap_or_default() {
+                            let id = doc["id"].as_str().unwrap_or("").to_string();
+                            docs.insert(id.clone(), doc);
+                            ids.push(id);
+                        }
+                        json!({"ids": ids})
+                    }
+                    "get" => match docs.get(body["id"].as_str().unwrap_or("")) {
+                        Some(doc) => json!({"record": doc}),
+                        None => return Ok(err(404, "local.doc_not_found", "no such document")),
+                    },
+                    _ => {
+                        let mut deleted = 0;
+                        for id in body["ids"].as_array().cloned().unwrap_or_default() {
+                            if docs.remove(id.as_str().unwrap_or("")).is_some() {
+                                deleted += 1;
+                            }
+                        }
+                        json!({"deleted": deleted})
+                    }
+                }
+            }
             ("POST", ["v1", "spaces", sp, "properties", oid, "set", tid]) => {
                 let (sp, oid, tid) = (sp.to_string(), oid.to_string(), tid.to_string());
+                if tid == "type" && s.rename_type(&sp, &oid, &body["patch"]) {
+                    return Ok((200, json!({"ok": true})));
+                }
                 s.set_properties(&sp, &oid, &tid, &body["patch"])
             }
             ("POST", ["v1", "spaces", sp, "properties", oid, "type", tid]) => {
@@ -1074,6 +1265,13 @@ impl Transport for FakeSpace {
                     .map(|r| r.values().cloned().collect())
                     .unwrap_or_default();
                 json!({"bundles": rows, "synced": true})
+            }
+            ("GET", ["v1", "spaces", sp, "bundles", enc]) => {
+                let bundle = enc.replace("%2F", "/").replace("%3A", ":");
+                match s.bundles.get(*sp).and_then(|r| r.get(&bundle)) {
+                    Some(row) => json!({"bundle": row, "synced": true}),
+                    None => return Ok(err(404, "bundle.not_found", format!("no bundle {bundle}"))),
+                }
             }
             ("POST", ["v1", "spaces", sp, "bundles", enc, "children"]) => {
                 let bundle = enc.replace("%2F", "/").replace("%3A", ":");

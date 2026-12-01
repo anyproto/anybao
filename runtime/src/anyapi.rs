@@ -154,8 +154,7 @@ fn transport_err(e: impl fmt::Display) -> AnyError {
 /// local, so a connect that does not land in 10s is a port nobody
 /// serves, and 5 min per request sits past every wait the server
 /// itself keeps (the 30s registry convergence, the 2-min bundle
-/// create, the ~3.5 min a catalog setup takes to answer `503
-/// catalog.setup_timeout`: 90s of waits, then a 2-min install): a
+/// create): a
 /// hung call fails the boot step it belongs to instead of
 /// hanging serve with nothing in the log (BOB-113). The SSE stream
 /// keeps NO read bound — the server heartbeats, a dead peer FINs.
@@ -452,6 +451,27 @@ impl Client {
         unwrap_envelope(status, data)
     }
 
+    /// `call`, keeping the error envelope's `details` object beside
+    /// the error — for the two refusals whose details name what to do
+    /// next (`space.derived_exists`, `type.xkey_conflict`).
+    fn call_detailed(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, (AnyError, Value)> {
+        let sanitized = body.map(sanitize_nuls);
+        let (status, data) = self
+            .transport
+            .send(method, path, sanitized.as_ref())
+            .map_err(|e| (e, Value::Null))?;
+        let details = data
+            .pointer("/error/details")
+            .cloned()
+            .unwrap_or(Value::Null);
+        unwrap_envelope(status, data).map_err(|e| (e, details))
+    }
+
     // --- spaces ---
     pub fn list_spaces(&self, status: Option<&str>) -> Result<Vec<Value>, AnyError> {
         let path = match status {
@@ -469,8 +489,7 @@ impl Client {
         self.call("GET", &format!("/v1/spaces/{space_id}"), None)
     }
 
-    /// POST /v1/spaces — the `ensure_space` create half (ADR-006 §0),
-    /// non-registry names only. Reply carries the new space `id`.
+    /// POST /v1/spaces — a plain space by name (tests, repo spaces). Reply carries the new space `id`.
     /// Store provisioning is ADR-017's job (bundle children at serve
     /// boot) — there is no server-side flag. `spaceType` is
     /// deliberately OMITTED: empty means the server's canonical
@@ -487,25 +506,30 @@ impl Client {
         self.call("DELETE", &format!("/v1/spaces/{id}"), None)
     }
 
-    /// GET /v1/spaces/derived — the server's compiled-in derived-space
-    /// registry (SYN-164), boot-resolved: one row per well-known name,
-    /// `{name, spaceId, created, status?}`. Resolving never creates.
-    /// 404 on pre-registry servers — callers treat that as "no
-    /// registry", not a failure.
-    pub fn list_derived_spaces(&self) -> Result<Vec<Value>, AnyError> {
-        Ok(records_of(
-            self.call("GET", "/v1/spaces/derived", None)?,
-            "spaces",
-        ))
+    /// POST /v1/spaces `{name, anySpaceType: "bao"}` — create the
+    /// account's agent space (ADR-006 §0): a regular space with the
+    /// mark every client finds it by. Works with no network. On an
+    /// account that holds the derived `bao` space the server creates
+    /// nothing and answers 409 `space.derived_exists` with
+    /// `details.spaceId` (the error's second half). Only
+    /// `serve::bootstrap` calls this.
+    pub fn create_agent_space(&self, name: &str) -> Result<Value, (AnyError, Value)> {
+        self.call_detailed(
+            "POST",
+            "/v1/spaces",
+            Some(&json!({"name": name, "anySpaceType": "bao"})),
+        )
     }
 
-    /// POST /v1/spaces/derived/{name} — materialize a registry space
-    /// (lazy + idempotent, 201 SpaceInfo). Only registry names exist
-    /// (404 `space.derived_unknown` otherwise); derived spaces are
-    /// permanent — DELETE refuses them. No `agent_space` flag needed:
-    /// the config object derives idempotently on every single-space GET.
-    pub fn create_derived_space(&self, name: &str) -> Result<Value, AnyError> {
-        self.call("POST", &format!("/v1/spaces/derived/{name}"), None)
+    /// GET /v1/account — `{accountId, techSpaceId, …}`.
+    pub fn account(&self) -> Result<Value, AnyError> {
+        self.call("GET", "/v1/account", None)
+    }
+
+    /// GET /v1/spaces/{s}/sync-status — `{state, …}`; `state` is
+    /// `synced | syncing | offline | unknown | error`.
+    pub fn sync_status(&self, space_id: &str) -> Result<Value, AnyError> {
+        self.call("GET", &format!("/v1/spaces/{space_id}/sync-status"), None)
     }
 
     // --- catalog (ADR-027 §1) ---
@@ -515,10 +539,8 @@ impl Client {
     /// roots, losers?, derived?}, installed, typeId?, properties?,
     /// miniapp?}]}`. Idempotent on every member and device; the
     /// server runs the registry-convergence wait itself. Two answers
-    /// are retryable: 409 `bundle.not_ready`, and 503
-    /// `catalog.setup_timeout` — the call ran past a server bound (90s
-    /// of waits, 2 min inside the install); what it landed stays and
-    /// the next call resumes.
+    /// 409 `bundle.not_ready` is retryable: the space's registry has
+    /// not reached this device yet.
     pub fn catalog_setup(&self, usecase: &str, space_id: &str) -> Result<Value, AnyError> {
         self.call(
             "POST",
@@ -566,6 +588,31 @@ impl Client {
             &format!("/v1/spaces/{space_id}/bundles"),
             Some(&body),
         )
+    }
+
+    /// POST /v1/spaces/{s}/bundles with a caller-built body — the
+    /// declaring shapes `ensure_bundle` does not cover: a bundle whose
+    /// root IS a type (`xKey` / `parts` / `hidden`, `typeId = rootId`;
+    /// ADR-017 §0). 409 `type.xkey_conflict` names one holder of the
+    /// xKey in `details.existingTypeId` (the error's second half).
+    pub fn ensure_bundle_body(
+        &self,
+        space_id: &str,
+        body: &Value,
+    ) -> Result<Value, (AnyError, Value)> {
+        self.call_detailed(
+            "POST",
+            &format!("/v1/spaces/{space_id}/bundles"),
+            Some(body),
+        )
+    }
+
+    /// GET /v1/spaces/{s}/bundles/{id} — one registry row, a locked
+    /// read like the list: 404 `bundle.not_found` is definitive, 409
+    /// `bundle.not_ready` means the registry is not here yet.
+    pub fn get_bundle(&self, space_id: &str, bundle_id: &str) -> Result<Value, AnyError> {
+        let enc = bundle_id.replace('/', "%2F");
+        self.call("GET", &format!("/v1/spaces/{space_id}/bundles/{enc}"), None)
     }
 
     /// GET /v1/spaces/{s}/bundles — the space's bundles registry, a
@@ -1149,6 +1196,34 @@ impl Client {
         )
     }
 
+    /// POST /v1/spaces/{s}/properties/{o}/type/{t} — replace the
+    /// object's one type (ADR-029 §4). Records the object hosts in the
+    /// old type's collections stay readable and refuse writes.
+    pub fn set_object_type(
+        &self,
+        space_id: &str,
+        object_id: &str,
+        type_id: &str,
+    ) -> Result<Value, AnyError> {
+        self.call(
+            "POST",
+            &format!("/v1/spaces/{space_id}/properties/{object_id}/type/{type_id}"),
+            None,
+        )
+    }
+
+    /// Give a type a new xKey (`…/properties/{t}/set/type`, patch
+    /// `{xkey}`). The route has no uniqueness check: the caller picks
+    /// a handle nothing else holds (ADR-017 §0, the rename).
+    pub fn rename_type_xkey(
+        &self,
+        space_id: &str,
+        type_id: &str,
+        xkey: &str,
+    ) -> Result<Value, AnyError> {
+        self.set_properties(space_id, type_id, "type", &json!({"xkey": xkey}))
+    }
+
     // --- chat messages ---
     pub fn chat_send(
         &self,
@@ -1675,8 +1750,11 @@ mod tests {
     fn memory_and_misc_paths() {
         let (c, log) = stub_client();
         c.create_space("bao").unwrap();
-        c.list_derived_spaces().unwrap();
-        c.create_derived_space("bao").unwrap();
+        c.create_agent_space("Bao").unwrap();
+        c.get_bundle("sp", "bao/type/config/v1").unwrap();
+        c.set_object_type("sp", "o", "t1").unwrap();
+        c.rename_type_xkey("sp", "t1", "agent_config_old_t1")
+            .unwrap();
         c.list_spaces(Some("active")).unwrap();
         c.search("sp", "q", &json!({"limit": 3})).unwrap();
         c.backlinks("sp", "o").unwrap();
@@ -1694,8 +1772,10 @@ mod tests {
             paths,
             [
                 ("POST", "/v1/spaces"),
-                ("GET", "/v1/spaces/derived"),
-                ("POST", "/v1/spaces/derived/bao"),
+                ("POST", "/v1/spaces"),
+                ("GET", "/v1/spaces/sp/bundles/bao%2Ftype%2Fconfig%2Fv1"),
+                ("POST", "/v1/spaces/sp/properties/o/type/t1"),
+                ("POST", "/v1/spaces/sp/properties/t1/set/type"),
                 ("GET", "/v1/spaces?status=active"),
                 ("POST", "/v1/spaces/sp/search"),
                 ("GET", "/v1/spaces/sp/objects/o/backlinks"),
@@ -1711,11 +1791,20 @@ mod tests {
             // agent flag — provisioning is ADR-017's bundle children
             Some(json!({"name": "bao"}))
         );
-        assert_eq!(calls[4].2, Some(json!({"query": "q", "limit": 3})));
+        // the agent space is a regular space with the mark (ADR-006 §0)
+        assert_eq!(
+            calls[1].2,
+            Some(json!({"name": "Bao", "anySpaceType": "bao"}))
+        );
+        assert_eq!(
+            calls[4].2,
+            Some(json!({"patch": {"xkey": "agent_config_old_t1"}}))
+        );
+        assert_eq!(calls[6].2, Some(json!({"query": "q", "limit": 3})));
         // one type per child, always named; no collections key when
         // it is filed under none
         assert_eq!(
-            calls[6].2,
+            calls[8].2,
             Some(json!({"seed": "bao/config/v1", "type": "t1"}))
         );
     }
