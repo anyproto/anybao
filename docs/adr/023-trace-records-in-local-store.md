@@ -262,6 +262,38 @@ without the ensure (`AnyTraceStore::attach`; the server's space
 pre-flight is write-only). Raw blobs travel beside it as files
 (ADR-026), never inside. docs/debugging.md § A reporter's export.
 
+**Off-box, one run (amendment 2026-12-01, BOB-136).** A tester sends
+one run, not the store: `agent:sendDebug@v1` builds a zip in the guest
+and posts it as a file message into a chat.
+
+- **Surface.** `send(spaceConfig, chat_id, run=None, note=None)` for
+  the agent, `main({space, chatId, run?, note?})` for a client action
+  (the any-ui "send traces" item in the bao chat runs the same
+  program with that chat as the target; planned, not built). `run` is
+  an id or up to 5; `None` is the newest `trace_runs` summary of a
+  toolcaller run — the current run has no summary yet, so that is the
+  last finished conversation.
+- **Package.** Per run `records.jsonl` (the ADR-001 records in seq
+  order), `summary.json` (`trace.stats`), `TIMELINE.md` (mutations,
+  failures, spans, cells), plus `manifest.json` (`schema:
+  "bao-debug/1"`). It is the readable form: it does not load into a
+  store (that stays the export above). Text spills are re-hydrated
+  through `trace.effect_get` up to 16 MiB per package; past it the
+  ref stays and the manifest counts it (`unresolvedSpills`). Raw
+  blobs stay refs.
+- **Reads.** Only the guest trace views (`trace.query` in pages of
+  200 by document id, `trace.effect_get`, `trace.stats`, `trace.runs`)
+  — §9 is untouched, no new syscall. Cost: each re-hydrated body is
+  recorded once more as an output of the sending run.
+- **Delivery.** `attach_file` on the chat object, then one
+  `chat_send` whose text and attachment link the file. The chat a run
+  is answering in refuses `chat_send`; there the program returns
+  `sent: false` and the reply links the file.
+- **Destination and consent.** The program has no default chat. The
+  agent asks the user where the traces go and passes that chat
+  (`_core` skill); it offers a send after a failed run or a reported
+  bad reply.
+
 ### 8. Trigger audit fields become a view (ADR-006 §4 amendment)
 
 `lastStatus / lastRunAt / lastRunRef / consecutiveFailures` on a
