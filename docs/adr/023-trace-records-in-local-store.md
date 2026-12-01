@@ -293,10 +293,6 @@ and posts it as a file message into a chat.
   agent asks the user where the traces go and passes that chat
   (`_core` skill); it offers a send after a failed run or a reported
   bad reply.
-- **The switch.** Config `debug.send` (ADR-006 §3 row, boolean):
-  `false` refuses every send before any trace read (`DebugSendOff`);
-  absent or anything else is on; an unreadable config store refuses.
-  No seed row.
 
 ### 8. Trigger audit fields become a view (ADR-006 §4 amendment)
 

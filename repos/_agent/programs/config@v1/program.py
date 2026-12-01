@@ -7,9 +7,8 @@ device, live for the next cell — never a restart or a file edit.
 `cfg.set_model("search.provider.websearch", "gemini-3.7-flash")` swaps
 only the model. Provider values are `{provider, model, base_url,
 api_key_ref, timeout?}` (+ `backend`/`profile`/`traits`/`stream`/
-`options` on LLM tiers — fields in `set`). `debug.send: false` blocks
-sendDebug@v1. API keys are NOT config (the Credentials flow); no
-unset — set null."""
+`options` on LLM tiers — fields in `set`). API keys are NOT config
+(the Credentials flow); no unset — set null."""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 

@@ -4,7 +4,7 @@
 zips the last finished conversation run (or `run="run_<id>"`, or a
 list) and posts it into THAT chat as a file. The zip holds everything
 the run read and wrote, private content included: the user names the
-chat first, every time. Config `debug.send: false` blocks every send.
+chat first, every time.
 """
 
 # ADR-023 §7 (Off-box, one run). The package is built in the guest from
@@ -18,26 +18,10 @@ import zipfile
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
-_KEY = "debug.send"
 _PAGE = 200                        # records per trace.query page
 _MAX_RUNS = 5                      # runs per package
 _RESOLVE_CAP = 16 * 1024 * 1024    # spilled bodies re-hydrated per package
 _AGENT = "bao"
-
-
-class DebugSendOff(Exception):
-    """`debug.send` is false in the agent config: nothing is sent."""
-
-
-def _enabled():
-    # absent = on; an unreadable store refuses (the switch must hold)
-    try:
-        value = effect("config.get", {"key": _KEY})["value"]  # noqa: F821 - guest global
-    except EffectError as e:  # noqa: F821 - guest global
-        if "no config value" in str(e):
-            return True
-        raise
-    return value is not False
 
 
 def _run_ids(run):
@@ -153,10 +137,6 @@ def _package(ids, note):
 
 
 def _send(space, chat_id, run, note):
-    if not _enabled():
-        raise DebugSendOff(
-            f"sending debug traces is turned off (config `{_KEY}` is false): "
-            "nothing was sent. Tell the user; do not work around it.")
     if not space or not chat_id:
         raise ValueError("name the chat: send(spaceConfig, chat_id) — ask the user "
                          "where the traces go")
@@ -199,8 +179,7 @@ def send(spaceConfig, chat_id, run=None, note=None):
     `records.jsonl` (every trace record: prompts, replies, tool inputs
     and outputs), `summary.json` and `TIMELINE.md`. `sent: false` +
     `next` = the target is the chat you are answering in: link `file`
-    in your reply. Raises `DebugSendOff` when config `debug.send` is
-    false: say so and stop."""
+    in your reply."""
     return _send(spaceConfig, chat_id, run, note)
 
 

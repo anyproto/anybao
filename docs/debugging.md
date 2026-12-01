@@ -145,8 +145,7 @@ which chat and `agent:sendDebug@v1` posts `run_<id>_trace.zip` there
 (ADR-023 §7, Off-box, one run). Unzip it: `TIMELINE.md` is the short
 story, `summary.json` the per-turn cost, `records.jsonl` every record
 (`jq -c 'select(.error)' records.jsonl`). It is not importable; ask
-for the full export when `anyrt trace show` is necessary. Config
-`debug.send: false` on the tester's bao turns the program off.
+for the full export when `anyrt trace show` is necessary.
 
 ## Record kinds (ADR-001)
 

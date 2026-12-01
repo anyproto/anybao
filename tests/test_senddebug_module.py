@@ -2,7 +2,7 @@
 Off-box, one run) under the real guest kernel. Pinned: the zip is built
 from the trace views only, a spilled body is re-hydrated through
 `trace.effect_get`, the file lands on the named chat and one message
-links it, and config `debug.send: false` refuses before any read."""
+links it."""
 
 import base64
 import io
@@ -29,9 +29,8 @@ def _docs(run=RUN, n=3, spill_at=None):
 
 
 class World:
-    def __init__(self, docs=None, config=None, answering=False):
+    def __init__(self, docs=None, answering=False):
         self.docs = docs if docs is not None else _docs()
-        self.config = config or {}
         self.answering = answering
         self.effects, self.files, self.posts, self.zips = [], [], [], []
 
@@ -48,10 +47,6 @@ class World:
 
     def effect(self, name, p):
         self.effects.append(name)
-        if name == "config.get":
-            if p["key"] not in self.config:
-                raise type("ConfigError", (Exception,), {})(f"no config value for {p['key']!r}")
-            return {"value": self.config[p["key"]]}
         if name == "trace.runs":
             return {"runs": [{"id": RUN, "program": "agent:toolcaller@v1"}]}
         if name == "trace.query":
@@ -83,27 +78,6 @@ def _load(w):
 
 def _zip(w):
     return zipfile.ZipFile(io.BytesIO(w.zips[-1]))
-
-
-def test_off_refuses_before_any_read():
-    w = World(config={"debug.send": False})
-    _, dbg = _load(w)
-    with pytest.raises(Exception, match="turned off"):
-        dbg.send("sp1", "chat1")
-    assert w.effects == ["config.get"] and not w.files and not w.posts
-
-
-def test_unreadable_config_refuses():
-    w = World()
-    boom = type("ConfigError", (Exception,), {})("config store unreachable")
-
-    def effect(name, p):
-        raise boom
-    w.effect = effect
-    _, dbg = _load(w)
-    with pytest.raises(Exception, match="unreachable"):
-        dbg.send("sp1", "chat1")
-    assert not w.files
 
 
 def test_no_chat_named_is_refused():
