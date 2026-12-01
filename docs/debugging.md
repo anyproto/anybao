@@ -138,6 +138,16 @@ no-op; a newer export of the same bao overlays the older. The CLI
 export for your own rig is `any local export --space <id> --names
 trace_runs,trace_records,trace_blobs --out traces.anyenc.gz`.
 
+### One run from a tester: sendDebug
+
+A tester asks bao "send the debug traces of that reply"; bao asks
+which chat and `agent:sendDebug@v1` posts `run_<id>_trace.zip` there
+(ADR-023 §7, Off-box, one run). Unzip it: `TIMELINE.md` is the short
+story, `summary.json` the per-turn cost, `records.jsonl` every record
+(`jq -c 'select(.error)' records.jsonl`). It is not importable; ask
+for the full export when `anyrt trace show` is necessary. Config
+`debug.send: false` on the tester's bao turns the program off.
+
 ## Record kinds (ADR-001)
 
 - `header` — run id, program, schema.
