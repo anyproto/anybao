@@ -168,8 +168,14 @@ jobs:
         run: |
           set -euo pipefail
           want=$(tr -d '[:space:]' < deploy/${{ steps.target.outputs.target }}.account)
-          for _ in $(seq 120); do
-            h=$(curl -fsS "$ADDR/v1/health" 2>/dev/null) && [ "$(jq -r .bootstrapping <<<"$h")" = false ] && break
+          # `any init --mnemonic-stdin` on a fresh data dir is a LOGIN:
+          # the server stays closed (health carries `login`, `account`
+          # is empty) until the account's first sync. Wait for the
+          # account, with a limit.
+          for _ in $(seq 300); do
+            h=$(curl -fsS "$ADDR/v1/health" 2>/dev/null) \
+              && [ "$(jq -r .bootstrapping <<<"$h")" = false ] \
+              && [ -n "$(jq -r '.account // empty' <<<"$h")" ] && break
             sleep 1
           done
           echo "$h" | jq .
