@@ -114,6 +114,8 @@ Consequences that follow, and are intended:
 
 ### 3. The chat responder is a trigger record
 
+**Amended 2026-12-01 (the record is a soft seed).** Only `serve::bootstrap` writes the `chat-watch` record (ADR-006 §0). `start` reads it; with no record the state stays `waiting`, because on a device that logged in the record arrives with the store. The copy of the triggers store to its derived type (ADR-017 §0) carries the record, its owner and its `enabled` flag as they are.
+
 Serve boot seeds one reserved record `chat-watch` (display name "Chat
 responder") on the trigger anchor: `kind: "event"`, `spec: {dataset:
 "chat_messages", objectId: <general chat>}`, `enabled: true`, owner

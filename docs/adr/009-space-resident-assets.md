@@ -197,6 +197,8 @@ serve drops `--programs`/`--skills` and its startup auto-deploy.
 
 ### 6. Lib mode: lib+bin split
 
+**Amended 2026-12-01 (the handle exists before the agent space).** `start(cfg)` compiles the kernel, binds the control API and returns; a supervisor thread finds the agent space and boots the serve loop on it (ADR-006 §0). So `AgentHandle` no longer exposes a `ctx` field: `AgentHandle::ctx()` returns `Some(Arc<RunCtx>)` only in the `running` state. `AgentHandle::state()` and `last_error()` read the supervisor; `Config::state_hook` receives each state change. The public surface gains `serve::{bootstrap, pick_agent_space, AgentState}`. The control API answers `GET /state` and `POST /bootstrap` in every state; every other route answers an error that names the state until the loop runs.
+
 The crate becomes `[lib]` + `[[bin]]`; `main.rs` is a thin CLI (clap,
 env-var bootstrap, `process::exit`, log subscriber — all bin-only).
 Public surface: `Config`/`ConfigBuilder`; `serve::{start, AgentHandle,
