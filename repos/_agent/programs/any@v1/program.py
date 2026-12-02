@@ -1902,7 +1902,10 @@ class _Client:
         `{"picture": "<any://f/… link of an image>"}` (attach_file
         returns the link); without one the object wears its type's
         glyph. `markdown` (alias
-        `body`) becomes the editor body, PUT after the create — the
+        `body`) becomes the editor body, PUT after the create. The
+        editor shows the name above the body, so do not open the
+        body with it (a leading `#` / `##` heading that repeats the
+        name is dropped, `strippedTitle: true`). The
         object's TYPE must declare a body (`page` does; every type
         `create_type` mints does; a type without one errors here with
         the fix, nothing is retyped). `parent=` puts the object in the
@@ -2181,6 +2184,10 @@ class _Client:
                 self._call("post",
                           f"/v1/spaces/{space}/properties/{object_id}/set/{tid}",
                           {"patch": scoped})
+        new_name = (groups.get("any") or {}).get("name")
+        owners = self._object_owners.get((space, object_id))
+        if owners is not None and isinstance(new_name, str):
+            owners["name"] = new_name   # the title strip compares with it
         return self._write_result(object_id, ctx)
 
     def _split_by_scope(self, space, tid, patch):

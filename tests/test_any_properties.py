@@ -655,3 +655,23 @@ def test_append_markdown_reads_no_body_for_other_content():
     client(fx).append_markdown("s1", "o1", "## Goals\n\nline")
     assert _appends(fx) == ["## Goals\n\nline"]
     assert not [1 for v, p, b in fx.calls if v == "GET" and p.endswith("/markdown")]
+
+
+def test_append_markdown_of_the_title_alone_appends_nothing():
+    # the server answers an empty append with an empty write result
+    fx = _append_rig("")
+    r = client(fx).append_markdown("s1", "o1", "# Notes\n")
+    assert _appends(fx) == [""]
+    assert r["strippedTitle"] is True
+
+
+def test_a_rename_is_the_name_the_strip_compares_with():
+    fx = _append_rig("")
+    c = client(fx)
+    c.put_markdown("s1", "o1", "# Notes\nline")          # caches the name
+    c.update_object("s1", "o1", {"name": "Plan"})
+    c.put_markdown("s1", "o1", "# Plan\nline")
+    c.put_markdown("s1", "o1", "# Notes\nline")
+    assert _puts(fx) == ["line", "line", "# Notes\nline"]
+    assert len([1 for v, p, b in fx.calls if p.endswith("/objects/query")
+                and (b or {}).get("filter") == {"id": "o1"}]) == 1
