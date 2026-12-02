@@ -612,3 +612,66 @@ def test_put_markdown_strips_against_the_objects_name():
     c.put_markdown("s1", "o1", "# Notes\nline")
     assert _puts(fx) == ["line"]
     assert len([1 for v, p, b in fx.calls if p.endswith("/objects/query")]) == 1
+
+
+def test_create_object_strips_against_a_name_given_in_its_group():
+    fx = rig()
+    r = client(fx).create_object("s1", {
+        "initialProperties": {"any": {"name": "Weekly Plan"}},
+        "markdown": "# Weekly plan\n\n- [ ] ship\n"})
+    assert _puts(fx) == ["- [ ] ship\n"]
+    assert r["strippedTitle"] is True
+
+
+def _append_rig(current):
+    return rig(by_name={}, extra=lambda v, p, b, reply: (
+        {"records": [{"id": "o1", "any": {"name": "Notes", "type": "page"}}]}
+        if p.endswith("/objects/query") and (b or {}).get("filter") == {"id": "o1"}
+        else {"content": current} if v == "GET" and p.endswith("/markdown")
+        else reply))
+
+
+def _appends(fx):
+    return [b["content"] for v, p, b in fx.calls
+            if v == "POST" and p.endswith("/markdown/append")]
+
+
+def test_append_markdown_strips_the_title_on_an_empty_body():
+    fx = _append_rig("\n")
+    r = client(fx).append_markdown("s1", "o1", "# Notes\n\nline")
+    assert _appends(fx) == ["line"]
+    assert r["strippedTitle"] is True
+
+
+def test_append_markdown_keeps_the_heading_on_a_body_with_text():
+    fx = _append_rig("intro\n")
+    r = client(fx).append_markdown("s1", "o1", "# Notes\n\nline")
+    assert _appends(fx) == ["# Notes\n\nline"]
+    assert "strippedTitle" not in r
+
+
+def test_append_markdown_reads_no_body_for_other_content():
+    fx = _append_rig("intro\n")
+    client(fx).append_markdown("s1", "o1", "## Goals\n\nline")
+    assert _appends(fx) == ["## Goals\n\nline"]
+    assert not [1 for v, p, b in fx.calls if v == "GET" and p.endswith("/markdown")]
+
+
+def test_append_markdown_of_the_title_alone_appends_nothing():
+    # the server answers an empty append with an empty write result
+    fx = _append_rig("")
+    r = client(fx).append_markdown("s1", "o1", "# Notes\n")
+    assert _appends(fx) == [""]
+    assert r["strippedTitle"] is True
+
+
+def test_a_rename_is_the_name_the_strip_compares_with():
+    fx = _append_rig("")
+    c = client(fx)
+    c.put_markdown("s1", "o1", "# Notes\nline")          # caches the name
+    c.update_object("s1", "o1", {"name": "Plan"})
+    c.put_markdown("s1", "o1", "# Plan\nline")
+    c.put_markdown("s1", "o1", "# Notes\nline")
+    assert _puts(fx) == ["line", "line", "# Notes\nline"]
+    assert len([1 for v, p, b in fx.calls if p.endswith("/objects/query")
+                and (b or {}).get("filter") == {"id": "o1"}]) == 1

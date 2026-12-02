@@ -88,6 +88,8 @@ c.update_object(s, obj_id, {"book": {"rating": 9}})
   "Favourite", "star" or "pin X" means these calls; a record link
   (a chat message, an email) can be starred too.
 - Add to a body with c.append_markdown, never a get+put round-trip.
+- The editor shows an object's name above its body: never open a body
+  with the name as a heading.
 - Write bodies in Any's spelling; anything else is rewritten on the
   first human edit: `**bold**` `*italic*` `~~strike~~`, `-` bullets,
   `#` headings, backtick fences with a language, display math as a

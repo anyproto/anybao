@@ -1902,7 +1902,10 @@ class _Client:
         `{"picture": "<any://f/… link of an image>"}` (attach_file
         returns the link); without one the object wears its type's
         glyph. `markdown` (alias
-        `body`) becomes the editor body, PUT after the create — the
+        `body`) becomes the editor body, PUT after the create. The
+        editor shows the name above the body, so do not open the
+        body with it (a leading `#` / `##` heading that repeats the
+        name is dropped, `strippedTitle: true`). The
         object's TYPE must declare a body (`page` does; every type
         `create_type` mints does; a type without one errors here with
         the fix, nothing is retyped). `parent=` puts the object in the
@@ -1958,6 +1961,12 @@ class _Client:
                 grp.setdefault("description", description)
             if icon is not None:
                 grp.setdefault("icon", icon)
+        if name is None:
+            # the name given in its group — the title strip compares
+            # the body with it all the same
+            grp = (body.get("initialProperties") or {}).get("any")
+            nm = grp.get("name") if isinstance(grp, dict) else None
+            name = nm if isinstance(nm, str) else None
         tkey = body.pop("type", None)
         if tkey is None:
             tkey = _PAGE_TYPE   # the default type: a plain document (ADR-029 §3)
@@ -2175,6 +2184,10 @@ class _Client:
                 self._call("post",
                           f"/v1/spaces/{space}/properties/{object_id}/set/{tid}",
                           {"patch": scoped})
+        new_name = (groups.get("any") or {}).get("name")
+        owners = self._object_owners.get((space, object_id))
+        if owners is not None and isinstance(new_name, str):
+            owners["name"] = new_name   # the title strip compares with it
         return self._write_result(object_id, ctx)
 
     def _split_by_scope(self, space, tid, patch):
@@ -3324,10 +3337,24 @@ class _Client:
         No read-modify-write, so it can't clobber the body the way a
         get+put race can. Returns the api.MarkdownSetResponse dict, plus
         `warnings` for a mis-shaped `any://` link (see put_markdown,
-        which also states the body spelling)."""
+        which also states the body spelling). On an EMPTY body a
+        leading `#` / `##` heading that repeats the object's name is
+        dropped, as in put_markdown (`strippedTitle: true`)."""
         self._check_body(space, object_id)
+        # the first write of a body may open with the title too; a
+        # body is read only when the content does open with it
+        title = self._object_owners.get((space, object_id), {}).get("name")
+        rest, stripped = _strip_title_heading(content, title)
+        if stripped and self.get_markdown(space, object_id).strip():
+            stripped = False
+        if stripped:
+            content = rest
         r = self._call("post", self._md_path(space, object_id, "/append"),
                        {"content": content})
+        if stripped:
+            if not isinstance(r, dict):
+                r = {"result": r}
+            r["strippedTitle"] = True
         return self._warned(r, self._link_warnings(content))
 
 
