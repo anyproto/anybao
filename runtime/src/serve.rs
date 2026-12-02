@@ -108,6 +108,40 @@ pub fn resolve_agent_space(c: &Client, redefined: Option<&str>) -> Result<Option
     })
 }
 
+/// The warning for a config that names the agent space itself
+/// (ADR-006 §0). Every path that reads `Config::agent_space` logs it
+/// once: the setting is for tests, and a line left over from an older
+/// config silently replaces the lookup by the mark.
+pub fn warn_redefined(cfg: &Config) {
+    if let Some(name) = &cfg.agent_space {
+        warn!(
+            "[agent] space = {name:?} REDEFINES the agent space: the runtime looks this name \
+             or id up and ignores the space that the account marks as its agent space. This \
+             is for tests. Remove the line unless you need another space on purpose."
+        );
+    }
+}
+
+/// What a redefined lookup did, against the space the account marks —
+/// `None` when the two agree (or the read failed: it says nothing).
+fn redefined_note(c: &Client, want: &str, found: Option<&str>) -> Option<String> {
+    let marked = pick_agent_space(&c.list_spaces(None).ok()?);
+    match (found, marked.as_deref()) {
+        (Some(f), Some(m)) if f != m => Some(format!(
+            "the redefined agent space {want:?} is {f}; the account's marked agent space \
+             {m} is NOT used"
+        )),
+        (None, Some(m)) => Some(format!(
+            "no active space answers the redefined name {want:?}, and the account's marked \
+             agent space {m} is ignored — remove `[agent] space` from the config to use it"
+        )),
+        (None, None) => Some(format!(
+            "no active space answers the redefined name {want:?}"
+        )),
+        _ => None,
+    }
+}
+
 /// Strict lookup by name or id — `run --from-space` and `trace` must
 /// not mint a space on a typo. The name `bao` names the agent space:
 /// the marked row answers first (a bootstrapped space is named `Bao`,
@@ -2379,12 +2413,7 @@ fn no_space_state(c: &Client) -> AgentState {
 /// supervisor thread finds the agent space and runs the serve loop on
 /// it; it creates nothing (ADR-006 §0) — `bootstrap` is the create.
 pub fn start(cfg: Config) -> Result<AgentHandle> {
-    if let Some(name) = &cfg.agent_space {
-        warn!(
-            "the agent space is redefined by the config: {name:?} (a strict lookup by name \
-             or id; the account's marked space is not used)"
-        );
-    }
+    warn_redefined(&cfg);
     let cage = load_cage(&cfg)?;
     info!("kernel compiled");
     let control = tiny_http::Server::http(("127.0.0.1", cfg.control_port))
@@ -2415,8 +2444,23 @@ pub fn start(cfg: Config) -> Result<AgentHandle> {
 fn supervise(sup: Arc<Supervisor>, cage: Arc<Cage>, stop: Arc<AtomicBool>) {
     let redefined = sup.cfg.agent_space.clone();
     let mut retry = BOOT_RETRY_MIN;
+    // the last note about a redefined lookup: logged when it changes
+    let mut noted: Option<String> = None;
     while !stop.load(Ordering::Relaxed) {
-        let space = match resolve_agent_space(&sup.client, redefined.as_deref()) {
+        let found = resolve_agent_space(&sup.client, redefined.as_deref());
+        if let (Some(want), Ok(got)) = (redefined.as_deref(), &found) {
+            let note = redefined_note(&sup.client, want, got.as_deref());
+            if note != noted {
+                if let Some(text) = &note {
+                    warn!("{text}");
+                }
+                if got.is_none() {
+                    *sup.last_error.lock().unwrap() = note.clone();
+                }
+                noted = note;
+            }
+        }
+        let space = match found {
             Ok(Some(space)) => space,
             found => {
                 sup.set_state(match found {
@@ -2505,6 +2549,7 @@ fn supervise(sup: Arc<Supervisor>, cage: Arc<Cage>, stop: Arc<AtomicBool>) {
 ///   error. One that holds none is completed, so a bootstrap that
 ///   stopped half way can run again.
 pub fn bootstrap(cfg: &Config) -> Result<String> {
+    warn_redefined(cfg);
     bootstrap_with(&Client::new(&cfg.addr), cfg)
 }
 
@@ -5632,6 +5677,16 @@ mod tests {
         assert_eq!(find_space(&c, "bao").unwrap(), "s-bao");
         assert_eq!(find_space(&c, "s-other").unwrap(), "s-other");
         assert!(find_space(&c, "nope").is_err());
+        // the note names the marked space that a redefined lookup skips
+        let other = redefined_note(&c, "bao", Some("s-other")).unwrap();
+        assert!(
+            other.contains("s-other") && other.contains("s-bao"),
+            "{other}"
+        );
+        let none = redefined_note(&c, "nope", None).unwrap();
+        assert!(none.contains("s-bao") && none.contains("remove"), "{none}");
+        // a redefined name that IS the marked space needs no note
+        assert_eq!(redefined_note(&c, "Bao", Some("s-bao")), None);
     }
 
     // --- derived store types, the rename, the rewire (ADR-017 §0) ---

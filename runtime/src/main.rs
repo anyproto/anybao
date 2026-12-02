@@ -706,7 +706,11 @@ fn main() -> Result<()> {
                     serve::find_space(&client, &id)?
                 }
                 // the agent space, resolved only (ADR-006 §0)
-                None => serve::resolve_agent_space(&client, cfg.agent_space.as_deref())?.context(
+                None => {
+                    serve::warn_redefined(&cfg);
+                    serve::resolve_agent_space(&client, cfg.agent_space.as_deref())?
+                }
+                .context(
                     "deploy: this account has no agent space — pass --target, or run \
                          `anyrt bootstrap` first",
                 )?,
