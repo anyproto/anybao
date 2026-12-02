@@ -23,6 +23,30 @@ companion PR deletes the built-ins; fresh datasets, old data unread.
 
 ### 0. Home objects — the `bao/v1` bundle and its children
 
+**Amended 2026-12-01 (derived store types).** A plain type has no merge rule: two devices that create one xKey while apart end with two types, and then the anchor and the store disagree on the collection (`400 dataset.not_declared`). So the three host store types are no longer plain types. Each is the root of a **derived type bundle** (`typeId` = `rootId`, the same id on every device, computed offline):
+
+| bundle id | xKey | name | datasets |
+|---|---|---|---|
+| `bao/type/config/v1` | `agent_config` | Agent Config | `agent_config` |
+| `bao/type/secrets/v1` | `agent_secrets` | Agent Secrets | `agent_secrets` |
+| `bao/type/trigger/v1` | `agent_trigger` | Agent Trigger | `agent_triggers`, `agent_runs` |
+
+Rules:
+
+- **The install request is one constant per bundle** (`STORE_TYPES` in `runtime/src/serve.rs`): `derived: true`, `hidden: true`, the xKey, the name, and every part with its datasets. Every device and every version sends the same `name`, xKey and `hidden`, because a later install can stamp the root again. The runtime never posts a part to a store type; a start that finds a declared dataset missing fails that start, and the next one ensures again (an adopt heals absent parts).
+- **Later versions.** A pinned dataset value never changes under an existing key. A new dataset gets a new bundle id or a later `…/parts` call that runs only after the bundle's own datasets are listed. Fields are added through the dataset field route (`reconcile_fields`). The runtime looks a dataset up by key each time and stores no part id and no dataset id.
+- **`agent_config` and `agent_secrets` declare `deleteBy: none`.** No record id of these stores can be burned. "Unset" is a write (`value: null`, `status: "missing"`). `agent_triggers` and `agent_runs` keep `deleteBy: anyone`.
+- **Every declared field is `mutableBy: any`.** A write-once field does not converge when two devices copy while apart.
+- **The rename.** A bundle install refuses an xKey that a type already holds (`409 type.xkey_conflict`). So an old plain type under one of the three xKeys gets the xKey `<xKey>_old_<old type id>` (`POST …/properties/:typeId/set/type {"patch": {"xkey": …}}`). The order on every start: install; on a `409`, rename the holder that `details.existingTypeId` names and install again; then list the types (`includeHidden=true`) and rename every other type that still holds the xKey. The rename runs on every start, because a device on an older runtime can create a new plain type at any time. The runtime never calls `ensure_type` for these xKeys and never resolves a store type by xKey: the type is the `rootId` the install returns.
+- **The rewire.** On every start, for each of the four anchors (`bao/config/v1`, `bao/secrets/v1`, `bao/triggers/v1`, `bao/runs/v1`): read the type the anchor carries. If it is not the store type, write a pending row `{anchor, from: <old type id>, key}` into the device-local collection `anyrt_rewire` of the bao space, set the anchor to the store type (`POST …/properties/:objectId/type/:typeId`), copy, then delete the pending row. A start that finds a pending row completes the copy first. The pending row is local: a device that is lost between the set-type and the copy leaves the old records in the old collection, and the repair is manual.
+- **The copy** reads the collection `<old type id>_<key>` through the anchor and writes each record whose id the new collection does not hold. It never overwrites a row of the new collection, it sends the values as read (no conversion of dates or numbers), it sends one call per record, and for `agent_secrets` only the declared fields. It reads the reply's `rejections`; a rejected id is logged and stays out. `agent_runs` is not copied. The source is the type that the anchor carried, never "the first type under the xKey".
+- **A cold device** holds no old type on the anchor: it installs, derives and copies nothing. A new anchor is derived with the store type.
+- **The `bao/v1` root stays a created root.** The registry gate of the server covers the second-root case on a downloaded space.
+- **The other types stay plain** (`agent_brain`, `agent_log`, `agent_skill`, `brain_hub`, `program`).
+- **`run --from-space` resolves only:** it reads the registry, the store types and the anchors, and installs, renames and rewires nothing.
+
+Accepted risks, each with a manual repair: an edit that a device on an older runtime writes into the old collection after another device rewired is lost; two devices that copy different content while apart end with one side's records for the whole anchor; a second `bao/v1` root on an account that already holds one; a derived space that a device on an older server creates beside a regular agent space. A second device that rewires an anchor while this device's serve loop runs is not handled: the loop keeps the old collection name until its next start.
+
 **Amended 2026-09-08 (ADR-027 §1/§2):** the chat's bundle is `system:general-chat/v1` (the catalog's); every store below is declared as a part of its type and addressed by the collection the declaration reports (`AgentStores::*_ds`), never by the bare name.
 
 **Amended 2026-09-17 (ADR-029 §7):** the `bao/v1` root is ensured with `rootType: page` (one type per object; the built-in gives it its body) and filed under no collection; every child names its ONE store type at derivation (`bundle_child(…, type_id)`); the host client has no `attach_type`, `list_collections` reads the collection surface, and the credentials sweep and `ensure_typed` filter on `any.type`.

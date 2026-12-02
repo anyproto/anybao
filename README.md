@@ -128,16 +128,22 @@ agent, a script): [`docs/skill-bao-config.md`](docs/skill-bao-config.md).
 Connector keys (`connector.key.github=...`, `connector.key.linear=...`)
 go in the same file. Details: [`docs/config-secrets.md`](docs/config-secrets.md).
 
-### 4. Start the agent
+### 4. Set up the agent space, then start the agent
 
 ```sh
+./runtime/target/release/anyrt bootstrap   # once per account: creates the agent space
 ./runtime/target/release/anyrt serve
 ```
 
 The committed [`anybao.toml`](anybao.toml) points at the local server
-and at the published bao repos (the agent and the connectors). On first
-boot serve creates your `bao` working space, joins both repo spaces
-read-only through their public guest keys, and waits for them to sync.
+and at the published bao repos (the agent and the connectors).
+`bootstrap` creates the account's agent space (a space marked
+`anySpaceType: bao`) with its chat, stores and default config; on an
+account that already has one it creates nothing. `serve` never creates
+a space: it finds the agent space, joins both repo spaces read-only
+through their public guest keys, and waits for them to sync. With no
+agent space it waits in the `no_space` state (`GET /state` on the
+control port).
 Watch the log for:
 
 ```

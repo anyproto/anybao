@@ -155,7 +155,10 @@ pub struct PathsSection {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub addr: String,
-    pub agent_space: String,
+    /// A name or an id that REDEFINES the agent space (ADR-006 §0):
+    /// a strict lookup that never creates, for tests and rigs. None
+    /// (the default) = the space the account marks `anySpaceType: bao`.
+    pub agent_space: Option<String>,
     pub agent_name: String,
     pub control_port: u16,
     pub overlays: BTreeMap<String, Overlay>,
@@ -202,13 +205,16 @@ pub struct Config {
     /// browser — the serve may be a headless daemon. None = system
     /// browser, then the host log.
     pub consent_hook: Option<crate::oauth::ConsentHook>,
+    /// Lib-mode state delivery (ADR-006 §0, an ADR-009 §6 surface):
+    /// called on the supervisor thread with each new `AgentState`.
+    pub state_hook: Option<crate::serve::StateHook>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Config {
             addr: DEFAULT_ADDR.into(),
-            agent_space: "bao".into(),
+            agent_space: None,
             agent_name: "bao".into(),
             control_port: 7010,
             overlays: BTreeMap::new(),
@@ -222,6 +228,7 @@ impl Default for Config {
             secret_overrides: BTreeMap::new(),
             config_overrides: BTreeMap::new(),
             consent_hook: None,
+            state_hook: None,
         }
     }
 }
@@ -249,7 +256,7 @@ impl ConfigBuilder {
     }
 
     pub fn agent_space(mut self, v: impl Into<String>) -> Self {
-        self.cfg.agent_space = v.into();
+        self.cfg.agent_space = Some(v.into());
         self
     }
 
@@ -270,6 +277,16 @@ impl ConfigBuilder {
         f: impl Fn(crate::oauth::ConsentRequest) + Send + Sync + 'static,
     ) -> Self {
         self.cfg.consent_hook = Some(crate::oauth::ConsentHook(std::sync::Arc::new(f)));
+        self
+    }
+
+    /// Receive each agent state change (ADR-006 §0): the handle exists
+    /// before the agent space, so an embedder follows the boot here.
+    pub fn state_hook(
+        mut self,
+        f: impl Fn(crate::serve::AgentState) + Send + Sync + 'static,
+    ) -> Self {
+        self.cfg.state_hook = Some(crate::serve::StateHook(std::sync::Arc::new(f)));
         self
     }
 
@@ -390,7 +407,7 @@ impl Config {
             c.addr = addr;
         }
         if let Some(space) = fc.agent.space {
-            c.agent_space = space;
+            c.agent_space = Some(space);
         }
         if let Some(name) = fc.agent.name {
             c.agent_name = name;
@@ -428,7 +445,7 @@ impl Config {
             self.addr = addr;
         }
         if let Some(space) = o.space {
-            self.agent_space = space;
+            self.agent_space = Some(space);
         }
         if let Some(name) = o.agent_name {
             self.agent_name = name;
@@ -604,7 +621,7 @@ traces = "t"
     fn full_example_parses() {
         let c = Config::from_toml(FULL).unwrap();
         assert_eq!(c.addr, "http://127.0.0.1:9999");
-        assert_eq!(c.agent_space, "myspace");
+        assert_eq!(c.agent_space.as_deref(), Some("myspace"));
         assert_eq!(c.agent_name, "mybot");
         assert_eq!(c.control_port, 7777);
         assert_eq!(c.overlays["agent"].space, "bafyagent");
@@ -622,7 +639,7 @@ traces = "t"
     fn empty_file_is_all_defaults() {
         let c = Config::from_toml("").unwrap();
         assert_eq!(c.addr, DEFAULT_ADDR);
-        assert_eq!(c.agent_space, "bao");
+        assert_eq!(c.agent_space, None);
         assert_eq!(c.agent_name, "bao");
         assert_eq!(c.control_port, 7010);
         assert!(c.overlays.is_empty());
@@ -757,7 +774,7 @@ traces = "t"
         });
         assert_eq!(c.addr, "http://cli:1"); // CLI wins
         assert_eq!(c.control_port, 1);
-        assert_eq!(c.agent_space, "myspace"); // untouched flags keep file value
+        assert_eq!(c.agent_space.as_deref(), Some("myspace")); // untouched flags keep file value
     }
 
     #[test]

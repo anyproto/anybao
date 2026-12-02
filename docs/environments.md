@@ -231,8 +231,13 @@ connector keys:
 
 ```fish
 cd ~/any/anybao
+./runtime/target/release/anyrt bootstrap --config-file configs/anybao.prod.smoke.toml --secrets-file configs/.connectors.env.off   # once per fresh account
 ./runtime/target/release/anyrt serve --config-file configs/anybao.prod.smoke.toml --secrets-file configs/.connectors.env.off
 ```
+
+`serve` never creates the agent space (ADR-006 §0): on a fresh account
+it waits in `no_space` until `bootstrap` has run. On an account another
+device set up, skip `bootstrap`: `serve` waits for the space to sync.
 
 Watch the boot log for: the overlay join of both spaces, the
 `catalog/general-chat` install on the bao space, the stores'
