@@ -183,8 +183,14 @@ impl AnyModuleResolver {
         };
         let recs = self.client.query_objects(
             space,
-            &json!({"filter": {s.path("name"): name, s.path("version"): version},
-                    "limit": 1}),
+            &json!({
+                "filter": {
+                    "any.type": s.type_id,
+                    s.path("name"): name,
+                    s.path("version"): version,
+                },
+                "limit": 1,
+            }),
         )?;
         let Some(oid) = recs.first().and_then(|r| r["id"].as_str()) else {
             return Err(missing(format!(
@@ -392,6 +398,27 @@ mod tests {
         );
         // same (objectId, marker) → probe-cache hit
         assert_eq!(r.resolve("tool@v1", None).unwrap()["cache"], json!("hit"));
+    }
+
+    #[test]
+    fn lookup_filters_by_the_spaces_program_type() {
+        let c = Client::with_transport(Box::new(FakeSpace::new()));
+        let schema = ProgramSchema::ensure(&c, "cur").unwrap();
+        let stub = crate::testutil::StubTransport::new();
+        let calls = stub.log();
+        stub.push(200, json!({"records": []}));
+        let client = std::sync::Arc::new(Client::with_transport(Box::new(stub)));
+        let mut r = AnyModuleResolver::new(client, "cur", None, BTreeMap::new());
+        r.schemas.insert("cur".into(), schema.clone());
+
+        assert!(matches!(
+            r.resolve("tool@v1", None),
+            Err(ResolveError::Missing { .. })
+        ));
+        let calls = calls.lock().unwrap();
+        let (_, path, body) = &calls[0];
+        assert_eq!(path, "/v1/spaces/cur/objects/query");
+        assert_eq!(body.as_ref().unwrap()["filter"]["any.type"], schema.type_id);
     }
 
     #[test]
