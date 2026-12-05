@@ -24,3 +24,7 @@ license = "BSD-3-Clause"
 path = "LICENSES/BSD-3-Clause.txt"
 license = "BSD-3-Clause"
 checksum = "cf48cdd9ed87c2031b68fb1b9f4cfb55d00dcf815b21a30bf8304aa1e5e6f76a"
+
+# The Wasmtime compile cache uses this crate through directories and dirs-sys.
+[option-ext]
+accepted = ["MPL-2.0"]
