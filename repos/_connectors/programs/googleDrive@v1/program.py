@@ -1,14 +1,9 @@
 """Google Meet transcripts (primary) + Drive Doc-export fallback, read-only.
 
 Meet REST v2 lists conference records and pages transcript entries into
-"Speaker: text" lines. WORKSPACE-ONLY: needs a paid Workspace plan,
-admin-enabled transcription, and the caller must have been the meeting
-ORGANIZER — personal Gmail authorizes but returns nothing; Meet artifacts
-are deleted ~30 days after the meeting. Older meetings: the transcript
-Google Doc persists in Drive — find_transcript_docs/export_doc_text cover
-them but need the RESTRICTED drive.readonly scope (NOT in the default
-union): re-consent via googleAuth.connect(scopes=[...]).
-Methods return {ok, ...} or {ok: False, error}."""
+"Speaker: text" lines (Workspace-only, ~30d retention). Older meetings:
+Drive Doc fallback (needs drive.readonly). Pass `account` (e.g. "work")
+to select a googleAuth slot; omit for default. Returns {ok, ...}."""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -42,7 +37,7 @@ _MAX_RETRIES = 3
 _TIMEOUT_S = 60
 
 _AUTH_PREFIXES = ("not_connected", "oauth_reconsent_required",
-                  "not_configured", "consent_timeout")
+                  "not_configured", "consent_timeout", "invalid_account")
 
 
 def _clamp(n, default, cap):
@@ -79,13 +74,14 @@ def _api_msg(resp):
         return f"HTTP {resp.status}"
 
 
-def _get(url, raw=False):
+def _get(url, raw=False, account=None):
     """One authed GET with bounded 429 backoff → {ok, body} |
     {ok: False, error, status?}. raw=True returns resp.text verbatim
     (Drive export bodies are plain text, not JSON)."""
+    cred = _auth.cred(account)
     for attempt in range(_MAX_RETRIES + 1):
         try:
-            resp = http.get(url, timeout=_TIMEOUT_S, credential=_CRED)  # noqa: F821 - guest global
+            resp = http.get(url, timeout=_TIMEOUT_S, credential=cred)  # noqa: F821 - guest global
         except EffectError as e:  # noqa: F821 - guest global
             msg = str(e)
             if msg.startswith(_AUTH_PREFIXES):
@@ -99,11 +95,14 @@ def _get(url, raw=False):
             effect("sleep", {"seconds": min(max(wait, 2 ** attempt), 60)})  # noqa: F821 - guest global
             continue
         if resp.status >= 300:
+            acct_arg = f'account="{account}"' if account else ""
             if resp.status == 401:
                 return {"ok": False, "status": 401,
-                        "error": "Google rejected the token (HTTP 401) — run "
-                                 "googleAuth.connect() in a user-facing turn to reauthorize."}
+                        "error": f"Google rejected the token (HTTP 401) — run "
+                                 f"googleAuth.connect({acct_arg}) in a user-facing turn "
+                                 f"to reauthorize."}
             if resp.status == 403:
+                reauth_prefix = f'account="{account}", ' if account else ""
                 return {"ok": False, "status": 403,
                         "error": f"Google denied access (HTTP 403): {_api_msg(resp)}. "
                                  "The Meet API is WORKSPACE-ONLY — it needs a paid Google "
@@ -111,8 +110,8 @@ def _get(url, raw=False):
                                  "have been the meeting organizer; it returns nothing on a "
                                  "personal Gmail account. The Drive fallback additionally needs "
                                  "the RESTRICTED drive.readonly scope (not in the default "
-                                 "union) — re-consent via googleAuth.connect(scopes=[..., "
-                                 '"https://www.googleapis.com/auth/drive.readonly"]).'}
+                                 f"union) — re-consent via googleAuth.connect({reauth_prefix}"
+                                 'scopes=[..., "https://www.googleapis.com/auth/drive.readonly"]).'}
             if resp.status == 429:
                 return {"ok": False, "status": 429,
                         "error": f"Google rate limit (HTTP 429): {_api_msg(resp)}. The Meet "
@@ -168,7 +167,7 @@ def _entry_text(e):
 # ---- Meet REST v2 (PRIMARY) -------------------------------------------------
 
 @span("googleDrive.list_conferences", kind="getter")  # noqa: F821 - guest global
-def list_conferences(page_size=None, page_token=None, filter=None):
+def list_conferences(page_size=None, page_token=None, filter=None, account=None):
     """Recent Meet conference records → {ok, conferences, nextPageToken}.
 
     conferences is the derived top-level key for Meet's
@@ -179,7 +178,7 @@ def list_conferences(page_size=None, page_token=None, filter=None):
     records are deleted ~30 days after the meeting."""
     r = _get(_MEET_BASE + "/conferenceRecords" + _qs({
         "pageSize": _clamp(page_size, _DEFAULT_PAGE_SIZE, _MAX_PAGE_SIZE),
-        "pageToken": page_token, "filter": filter}))
+        "pageToken": page_token, "filter": filter}), account=account)
     if not r["ok"]:
         return r
     body = r["body"] or {}
@@ -188,7 +187,7 @@ def list_conferences(page_size=None, page_token=None, filter=None):
 
 
 @span("googleDrive.list_transcripts", kind="getter")  # noqa: F821 - guest global
-def list_transcripts(conference_record_name):
+def list_transcripts(conference_record_name, account=None):
     """Transcripts of one conference record → {ok, transcripts, nextPageToken}.
 
     Accepts the full "conferenceRecords/{id}" resource name or a bare
@@ -200,7 +199,8 @@ def list_transcripts(conference_record_name):
                 "error": 'conference_record_name is required (e.g. "conferenceRecords/abc123")'}
     rec = (conference_record_name if conference_record_name.startswith("conferenceRecords/")
            else "conferenceRecords/" + conference_record_name)
-    r = _get(_MEET_BASE + "/" + rec + "/transcripts" + _qs({"pageSize": _MAX_PAGE_SIZE}))
+    r = _get(_MEET_BASE + "/" + rec + "/transcripts" + _qs({"pageSize": _MAX_PAGE_SIZE}),
+             account=account)
     if not r["ok"]:
         return r
     body = r["body"] or {}
@@ -209,7 +209,7 @@ def list_transcripts(conference_record_name):
 
 
 @span("googleDrive.get_transcript_text", kind="getter")  # noqa: F821 - guest global
-def get_transcript_text(transcript_name):
+def get_transcript_text(transcript_name, account=None):
     """Whole transcript paged into "Speaker: text" lines → {ok, text, ...}.
 
     transcript_name is the full resource name
@@ -230,7 +230,8 @@ def get_transcript_text(transcript_name):
     pages = 0
     while True:
         r = _get(_MEET_BASE + "/" + transcript_name + "/entries"
-                 + _qs({"pageSize": _ENTRIES_PAGE_SIZE, "pageToken": page_token}))
+                 + _qs({"pageSize": _ENTRIES_PAGE_SIZE, "pageToken": page_token}),
+                 account=account)
         if not r["ok"]:
             return r
         body = r["body"] or {}
@@ -251,7 +252,7 @@ def get_transcript_text(transcript_name):
 
 
 @span("googleDrive.recent_meeting_transcripts", kind="getter")  # noqa: F821 - guest global
-def recent_meeting_transcripts(page_size=None, page_token=None, filter=None):
+def recent_meeting_transcripts(page_size=None, page_token=None, filter=None, account=None):
     """Recent conferences + transcript summaries → {ok, meetings, nextPageToken}.
 
     meetings: [{conferenceRecord, startTime, endTime, space,
@@ -260,13 +261,14 @@ def recent_meeting_transcripts(page_size=None, page_token=None, filter=None):
     name; docId/exportUri derive from Meet's docsDestination.document/
     .exportUri. Does NOT fetch entry text (one request per conference
     already) — pick a transcript and call get_transcript_text."""
-    listed = list_conferences(page_size=page_size, page_token=page_token, filter=filter)
+    listed = list_conferences(page_size=page_size, page_token=page_token,
+                              filter=filter, account=account)
     if not listed["ok"]:
         return listed
     meetings = []
     for c in listed["conferences"]:
         c = c or {}
-        tr = list_transcripts(c.get("name"))
+        tr = list_transcripts(c.get("name"), account=account)
         transcripts = []
         if tr["ok"]:
             for t in tr["transcripts"]:
@@ -288,7 +290,7 @@ def recent_meeting_transcripts(page_size=None, page_token=None, filter=None):
 
 @span("googleDrive.find_transcript_docs", kind="getter")  # noqa: F821 - guest global
 def find_transcript_docs(q=None, folder_id=None, name_contains=None,
-                         page_size=None, page_token=None):
+                         page_size=None, page_token=None, account=None):
     """Find Meet-transcript Google Docs in Drive → {ok, files, nextPageToken}.
 
     FALLBACK for meetings older than the Meet API's ~30-day retention —
@@ -310,7 +312,7 @@ def find_transcript_docs(q=None, folder_id=None, name_contains=None,
         "q": q, "pageSize": _clamp(page_size, _DRIVE_PAGE_SIZE, _DRIVE_MAX_PAGE_SIZE),
         "pageToken": page_token,
         "fields": "nextPageToken,files(id,name,createdTime,webViewLink)",
-        "orderBy": "createdTime desc"}))
+        "orderBy": "createdTime desc"}), account=account)
     if not r["ok"]:
         return r
     body = r["body"] or {}
@@ -319,7 +321,7 @@ def find_transcript_docs(q=None, folder_id=None, name_contains=None,
 
 
 @span("googleDrive.export_doc_text", kind="getter")  # noqa: F821 - guest global
-def export_doc_text(file_id):
+def export_doc_text(file_id, account=None):
     """Export a Google Doc as plain text → {ok, fileId, text} (derived keys).
 
     Drive v3 files/{id}/export?mimeType=text/plain — the response body
@@ -331,11 +333,12 @@ def export_doc_text(file_id):
     if not file_id or not isinstance(file_id, str):
         return {"ok": False, "error": "file_id is required"}
     r = _get(_DRIVE_BASE + "/files/" + _quote(file_id) + "/export"
-             + _qs({"mimeType": "text/plain"}), raw=True)
+             + _qs({"mimeType": "text/plain"}), raw=True, account=account)
     if not r["ok"]:
         return r
     return {"ok": True, "fileId": file_id, "text": r["body"] or ""}
 
 
 def main(args):
-    return list_conferences()
+    args = args if isinstance(args, dict) else {}
+    return list_conferences(account=args.get("account"))

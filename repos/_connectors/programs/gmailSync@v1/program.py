@@ -1,17 +1,11 @@
 # ADR-012 §2, ADR-016, ADR-012 §4
-"""Gmail → space sync: chunked full sync, history ticks, clean_html.
+"""Gmail → space sync: multi-account chunked full sync, history ticks, clean_html.
 
 How to sync and how to read the synced mail: any's `get_skill("gmailSync")`.
-One tick per invocation: a bounded full-sync slice while
-the backlog drains, then coalesced `history.list` increments, fuel as
-the governor (checkpoint, exit). Mail lands as `email_messages`
-records on a per-address `mailbox` object, record id = Gmail
-message id, body = clean_html markdown. Cron: an
-agent_triggers record, kind "cron", program "connectors:gmailSync@v1",
-args {"space", "q"?}. `start_backfill` arms a self-chaining
-once-trigger, `stop_backfill` disarms it, `retry_skipped` re-runs
-skipped mail.
-"""
+One tick per invocation: a bounded full-sync slice while the backlog drains,
+then coalesced `history.list` increments, fuel as the governor. Pass `account`
+(e.g. "work") to sync another googleAuth slot into its own mailbox object
+and sync_state in the space; omit for the default account."""
 
 # ADR-012 (algorithm, clean_html, chain) + ADR-016 (dataset storage)
 # are the contract; §-refs inline. gmail@v1 stays the thin API wrapper
@@ -102,11 +96,21 @@ STATE_TYPE = {
         {"name": "skipped_count", "kind": "number"},
         {"name": "mailbox_id"},   # resolved mailbox object (ADR-016 §1)
         {"name": "store"},        # migration marker (ADR-016 §5)
+        {"name": "account"},      # googleAuth account slot ("" = default)
     ],
 }
 _MAX_CHAIN_FAILURES = 5
 _SKIPPED_KEEP = 1000      # newest skipped entries kept for retry_skipped
 _JOB = "gmail-backfill"   # progress@v1 job key (ADR-014)
+
+
+def _acct(account):
+    return (account or "").strip().lower()
+
+
+def _job(account=None):
+    acct = _acct(account)
+    return f"{_JOB}-{acct}" if acct else _JOB
 
 
 # --- clean_html (§4) — email passes around toMarkdown.html (ADR-031 §2) -----
@@ -223,11 +227,12 @@ def clean_html(html):
 
 # --- hydration — own 25-part batch with per-part retry (§2) ----------------
 
-def _batch_get(ids, fmt):
+def _batch_get(ids, fmt, account=None):
     """messages.get over multipart batch → {id: raw}; missing after
     retries stay absent (inner 429s come back as absent parts)."""
     import json as _json
 
+    cred = _gm._auth.cred(account)
     raws, todo = {}, list(ids)
     for attempt in range(4):
         if not todo:
@@ -245,7 +250,7 @@ def _batch_get(ids, fmt):
         resp = http.post(  # noqa: F821 - guest global
             "https://gmail.googleapis.com/batch/gmail/v1",
             headers={"Content-Type": f"multipart/mixed; boundary={_BOUNDARY}"},
-            body=body, timeout=120, credential=_gm._CRED)
+            body=body, timeout=120, credential=cred)
         # a multipart/mixed reply classifies as bytes (ADR-026 §3): the
         # text is on the Blob, `.text` on the response would raise
         b = getattr(resp, "blob", None)
@@ -288,12 +293,15 @@ def _trim_full(raw):
 
 # --- state object (§2) — the ui-context dance until derived ----------------
 
-def _ensure_state(space):
-    """The sync_state object: last-modified wins, stale ones deleted
-    (query-then-create races mint duplicates — a tick must never
-    follow a stale cursor). Returns (objectId, state-dict)."""
-    rows = _any.query_objects(space, filter={"any.type": "sync_state"},
-                              limit=10)
+def _ensure_state(space, account=None):
+    """The sync_state object for `account`: last-modified wins, stale
+    duplicates of the SAME account deleted (never touches other accounts'
+    sync_state objects). Returns (objectId, state-dict)."""
+    acct = _acct(account)
+    all_rows = _any.query_objects(space, filter={"any.type": "sync_state"},
+                                  limit=50)
+    rows = [r for r in all_rows
+            if _acct((r.get("sync_state") or {}).get("account")) == acct]
     rows.sort(key=lambda r: ts_s(r.get("modifiedAt")) or 0, reverse=True)  # noqa: F821
     if rows:
         for r in rows[1:]:
@@ -313,14 +321,15 @@ def _ensure_state(space):
                 "cursor": "", "page_token": "", "store": _DATASET}})
         return keep["id"], state
     fresh = {"cursor": "", "page_token": "", "synced_count": 0,
-             "store": _DATASET}
+             "store": _DATASET, "account": acct}
+    name = f"gmail sync state ({acct})" if acct else "gmail sync state"
     made = _any.create_object(space, {
-        "type": "sync_state", "name": "gmail sync state",
+        "type": "sync_state", "name": name,
         "initialProperties": {"sync_state": dict(fresh)}})
     return made["objectId"], fresh
 
 
-def _ensure_mailbox(space, state_id, state):
+def _ensure_mailbox(space, state_id, state, account=None):
     """The per-address mailbox object hosting the records (ADR-016 §1).
 
     Resolution: sync_state.mailbox_id → query by address (oldest wins;
@@ -330,7 +339,7 @@ def _ensure_mailbox(space, state_id, state):
     mid = state.get("mailbox_id")
     if mid:
         return mid
-    prof = _gm._get("/profile")
+    prof = _gm._get("/profile", account=account)
     if not prof.get("ok"):
         return None
     addr = (prof["body"].get("emailAddress") or "").lower()
@@ -449,12 +458,12 @@ def _note_skipped(space, state_id, state, skipped, out):
 
 # --- the tick (§2) ---------------------------------------------------------
 
-def _full_slice(space, state_id, state, mailbox_id, q, cap):
+def _full_slice(space, state_id, state, mailbox_id, q, cap, account=None):
     """One bounded slice of the full sync; checkpoints page_token."""
     out = {"mode": "full", "made": 0, "skipped": 0, "failed": 0, "done": False}
     cursor = state.get("cursor") or ""
     if not cursor:
-        prof = _gm._get("/profile")
+        prof = _gm._get("/profile", account=account)
         if not prof.get("ok"):
             return {**out, "error": prof.get("error")}
         cursor = str(prof["body"].get("historyId") or "")  # BEFORE listing: no gap
@@ -463,7 +472,7 @@ def _full_slice(space, state_id, state, mailbox_id, q, cap):
     ids, skipped = [], []
     while len(ids) < cap and not _fuel_low():
         page = _gm.list_messages(q=q, max_results=min(100, cap - len(ids)),
-                                 page_token=token)
+                                 page_token=token, account=account)
         if not page.get("ok"):
             return {**out, "error": page.get("error")}
         ids += [m["id"] for m in page.get("messages") or []]
@@ -482,7 +491,7 @@ def _full_slice(space, state_id, state, mailbox_id, q, cap):
         fresh = [m for m in chunk if m not in have]
         out["skipped"] += len(chunk) - len(fresh)
         if fresh:
-            raws = _batch_get(fresh, "full")
+            raws = _batch_get(fresh, "full", account=account)
             records = []
             for mid in fresh:
                 if mid not in raws:
@@ -510,7 +519,7 @@ def _full_slice(space, state_id, state, mailbox_id, q, cap):
     return out
 
 
-def _scope_ids(q, cap=500):
+def _scope_ids(q, cap=500, account=None):
     """Newest-first ids matching q — the membership oracle for
     incremental adds. history.list is scope-blind (it reports EVERY
     mailbox change, exclusions or not — seen live: a -from:linkedin.com
@@ -519,7 +528,8 @@ def _scope_ids(q, cap=500):
     so one or two pages resolve them. None = oracle unavailable."""
     ids, token = set(), None
     while len(ids) < cap:
-        page = _gm.list_messages(q=q, max_results=100, page_token=token)
+        page = _gm.list_messages(q=q, max_results=100, page_token=token,
+                                 account=account)
         if not page.get("ok"):
             return None
         ids |= {m["id"] for m in page.get("messages") or []}
@@ -545,7 +555,7 @@ def _coalesce(history):
     return added, labels, deleted
 
 
-def _incremental(space, state_id, state, mailbox_id, q):
+def _incremental(space, state_id, state, mailbox_id, q, account=None):
     """history.list from the cursor; coalesced apply; cursor advances."""
     out = {"mode": "incremental", "made": 0, "labels": 0, "deleted": 0,
            "skipped": 0, "failed": 0}
@@ -555,7 +565,7 @@ def _incremental(space, state_id, state, mailbox_id, q):
         qs = {"startHistoryId": cursor, "maxResults": 500}
         if token:
             qs["pageToken"] = token
-        r = _gm._get("/history" + _gm._qs(qs))
+        r = _gm._get("/history" + _gm._qs(qs), account=account)
         if not r.get("ok"):
             if r.get("status") == 404:
                 # Gmail retains history ~a week — fall back to a scoped
@@ -578,7 +588,7 @@ def _incremental(space, state_id, state, mailbox_id, q):
             _any.delete_records(space, mailbox_id, _DATASET, sorted(have))
             out["deleted"] += len(have)
     if added:
-        scope = _scope_ids(q)
+        scope = _scope_ids(q, account=account)
         if scope is None:
             # cursor NOT advanced — better to replay this window next
             # tick than to advance past adds we couldn't scope-check
@@ -590,7 +600,7 @@ def _incremental(space, state_id, state, mailbox_id, q):
         have = _existing_ids(space, mailbox_id, added)
         fresh = [m for m in added if m not in have]
         out["skipped"] += len(added) - len(fresh)
-        raws = _batch_get(fresh, "full")
+        raws = _batch_get(fresh, "full", account=account)
         records, skipped = [], []
         for mid in fresh:
             if mid not in raws:
@@ -619,7 +629,7 @@ def _incremental(space, state_id, state, mailbox_id, q):
         # (ADR-016 §3)
         have = _existing_ids(space, mailbox_id, labels)
         if have:
-            raws = _batch_get(sorted(have), "minimal")
+            raws = _batch_get(sorted(have), "minimal", account=account)
             recs = [{"id": mid, "fields": {"labelIds": raw.get("labelIds") or []}}
                     for mid, raw in raws.items()]
             if recs:
@@ -634,7 +644,7 @@ def _incremental(space, state_id, state, mailbox_id, q):
     return out
 
 
-def _tick(space, q=None, cap=None):
+def _tick(space, q=None, cap=None, account=None):
     if _fuel_low():
         # a conversation run may arrive with its budget nearly spent —
         # refuse cleanly instead of trapping mid-write
@@ -642,20 +652,22 @@ def _tick(space, q=None, cap=None):
                 "note": "not enough fuel left in this run for a sync tick — "
                         "run it as a cron tick / its own run, or pass a "
                         "small max_messages"}
+    acct = _acct(account)
     _any.create_type(space, MAILBOX_TYPE)   # ADR-016 §1 provisioning:
     _any.create_type(space, STATE_TYPE)     # idempotent ensure-resolve
     _any._create_dataset(space, "mailbox", EMAIL_DATASET)
-    state_id, state = _ensure_state(space)
-    mailbox_id = _ensure_mailbox(space, state_id, state)
+    state_id, state = _ensure_state(space, acct)
+    mailbox_id = _ensure_mailbox(space, state_id, state, account=acct)
     if not mailbox_id:
+        acct_arg = f'account="{acct}"' if acct else ""
         return {"mode": "none", "made": 0, "done": False,
-                "error": "gmail profile unavailable — dead credential? "
-                         "(googleAuth.status / connect)"}
+                "error": f"gmail profile unavailable — dead credential? "
+                         f"(googleAuth.status({acct_arg}) / connect({acct_arg}))"}
     q = q or _DEFAULT_Q
     cap = int(cap or _SLICE)
     if state.get("cursor") and not state.get("page_token"):
-        return _incremental(space, state_id, state, mailbox_id, q)
-    return _full_slice(space, state_id, state, mailbox_id, q, cap)
+        return _incremental(space, state_id, state, mailbox_id, q, account=acct)
+    return _full_slice(space, state_id, state, mailbox_id, q, cap, account=acct)
 
 
 # --- backfill chain (self-scheduling once-triggers) ------------------------
@@ -695,26 +707,33 @@ def _trigger_anchor(agent_space):
                              "bao/triggers/v1")["objectId"]
 
 
-def _hop_prefix(space, gen):
+def _hop_prefix(space, gen, account=None):
     # one generation's hop ids share this prefix — armed by _arm_hop,
     # disarmed by stop_backfill
+    acct = _acct(account)
+    if acct:
+        return f"gmailSyncBackfill-{_tid_frag(space)}-{acct}-g{gen}-"
     return f"gmailSyncBackfill-{_tid_frag(space)}-g{gen}-"
 
 
-def _arm_hop(agent_space, space, q, gen, hop):
+def _arm_hop(agent_space, space, q, gen, hop, account=None):
     # gen (bumped on every start_backfill) keeps ids fresh across
     # re-arms: a fired once-trigger is consumed forever — the runner's
     # lastRunAt survives upserts (triggers.rs once_due) — so reusing an
     # id from an earlier chain arms a dead trigger while reporting
     # armed (live: 08-13, hop-6 id reuse left the re-armed chain
     # silently inert).
-    tid = f"{_hop_prefix(space, gen)}h{hop}"
+    acct = _acct(account)
+    tid = f"{_hop_prefix(space, gen, account=acct)}h{hop}"
+    args = {"space": space, "q": q, "chain": True,
+            "triggerSpace": agent_space, "gen": gen, "hop": hop}
+    if acct:
+        args["account"] = acct
     _any.upsert_record(agent_space, _trigger_anchor(agent_space),
                        "agent_triggers", tid, {
         "kind": "once", "spec": {"at": now()},  # noqa: F821 - past `at` fires late
         "program": "connectors:gmailSync@v1",
-        "args": {"space": space, "q": q, "chain": True,
-                 "triggerSpace": agent_space, "gen": gen, "hop": hop},
+        "args": args,
         "enabled": True, "name": f"gmail backfill hop {hop}"})
     return tid
 
@@ -738,8 +757,10 @@ def _notify_agent(agent_space, text):
         return None
 
 
-def _chain_hop(space, q, agent_space, hop, gen):
-    state_id, state = _ensure_state(space)
+def _chain_hop(space, q, agent_space, hop, gen, account=None):
+    acct = _acct(account)
+    job = _job(acct)
+    state_id, state = _ensure_state(space, acct)
     cur_gen = int(state.get("chain_gen") or 0)
     if cur_gen and gen != cur_gen:
         # a hop from a superseded generation — stop_backfill bumped
@@ -750,17 +771,18 @@ def _chain_hop(space, q, agent_space, hop, gen):
                 "note": f"generation {gen} is stale (current {cur_gen}) "
                         "— nothing run"}
     fails = int(state.get("chain_failures") or 0)
+    acct_note = f" (account '{acct}')" if acct else ""
     if fails >= _MAX_CHAIN_FAILURES:
         # keep chain_hop truthful even on the breaker hop — a stale
         # chain_hop fed the 08-13 id-reuse bug
         _any.update_object(space, state_id, {"sync_state": {"chain_hop": hop}})
-        _prog.fail(space, _JOB,
+        _prog.fail(space, job,
                    error="chain circuit-breaker open — fix the cause, then "
                          "start_backfill again",
                    detail=f"stalled after {fails} failed hops")
         notified = _notify_agent(agent_space, (
             "[trigger: gmail backfill] The gmail "
-            f"backfill chain for space '{space}' STOPPED: circuit breaker "
+            f"backfill chain for space '{space}'{acct_note} STOPPED: circuit breaker "
             f"open after {fails} consecutive failed hops. Check the "
             "gmail-backfill process (progress.jobs) and gmailSync.status for the "
             "cause, then reply with ONE short message telling the user what "
@@ -771,12 +793,12 @@ def _chain_hop(space, q, agent_space, hop, gen):
                 "consecutive failed hops)", "done": False, "notified": notified}
     backlog = not state.get("cursor") or bool(state.get("page_token"))
     if backlog:
-        _arm_hop(agent_space, space, q, gen, hop + 1)
+        _arm_hop(agent_space, space, q, gen, hop + 1, account=acct)
     # bump-early: a hop that dies pre-checkpoint still counts against
     # the breaker; a completed hop resets it below
     _any.update_object(space, state_id, {"sync_state": {
         "chain_hop": hop, "chain_failures": fails + 1}})
-    out = _tick(space, q=q)
+    out = _tick(space, q=q, account=acct)
     ok = not out.get("error")
     # per-chain progress for the bar: what THIS chain has listed
     # (made + skipped) — the same measure as the arm-time estimate.
@@ -791,19 +813,19 @@ def _chain_hop(space, q, agent_space, hop, gen):
     hop_detail = f"hop {hop}: {out.get('mode')} made={out.get('made')}"
     if not ok:
         # transient hop failure — the next hop's tick reopens in place
-        _prog.fail(space, _JOB, error=str(out.get("error") or ""),
+        _prog.fail(space, job, error=str(out.get("error") or ""),
                    detail=hop_detail)
     else:
         # final counts land in the last frame, THEN done() emits the
         # terminal state (ADR-014 §4 as amended: the row lingers ~60s)
-        _prog.tick(space, _JOB, current=processed, detail=hop_detail)
+        _prog.tick(space, job, current=processed, detail=hop_detail)
         if done:
-            _prog.done(space, _JOB)
+            _prog.done(space, job)
     notified = None
     if done:
         notified = _notify_agent(agent_space, (
             "[trigger: gmail backfill] The gmail "
-            f"backfill for space '{space}' FINISHED: backlog drained, "
+            f"backfill for space '{space}'{acct_note} FINISHED: backlog drained, "
             f"{int(out.get('syncedCount') or state.get('synced_count') or 0)} "
             "messages synced in total. Verify with gmailSync.status, then "
             "reply with ONE short completion update (mention the email "
@@ -817,7 +839,7 @@ def _chain_hop(space, q, agent_space, hop, gen):
 # --- agent/user surface ----------------------------------------------------
 
 @span("gmailSync.sync_now", kind="mutator")  # noqa: F821 - guest global
-def sync_now(space, q=None, max_messages=None):
+def sync_now(space, q=None, max_messages=None, account=None):
     """Run one sync tick now → {mode, made, skipped, …, done, cursor}.
 
     First runs drain the backlog one bounded slice at a time (call
@@ -828,17 +850,18 @@ def sync_now(space, q=None, max_messages=None):
     retry_skipped. q narrows the scope with Gmail
     search syntax (exclusions are negative terms like -from:x; falls
     back to newer_than:1y ONLY on a never-armed sync — an existing
-    sync's coverage is status().q). FUEL: each synced message costs ~0.3-0.6B of
+    sync's coverage is status().q). account selects a googleAuth slot
+    (omit for default). FUEL: each synced message costs ~0.3-0.6B of
     the RUN's 250B budget, shared with every other turn of a
     conversation — from chat, pass max_messages (≤50) and call
     repeatedly, or better register the cron and let ticks run alone.
     The tick self-checkpoints on low fuel (fuelStop: True) — nothing
     is lost, the next call resumes."""
-    return _tick(space, q=q, cap=max_messages)
+    return _tick(space, q=q, cap=max_messages, account=account)
 
 
 @span("gmailSync.start_backfill", kind="mutator")  # noqa: F821 - guest global
-def start_backfill(space, agent_space, q=None):
+def start_backfill(space, agent_space, q=None, account=None):
     # ADR-014
     """Drive the WHOLE initial sync unattended → {armed, estimatedTotal}.
 
@@ -847,25 +870,19 @@ def start_backfill(space, agent_space, q=None):
     the next hop is armed before work starts (a crashed hop resumes
     from the checkpoint), and a circuit breaker stops the chain after
     5 consecutive failed hops. `agent_space` is the serving agent's
-    space (baoSpaceConfig — triggers live on its anchor). Progress
-    goes through agent:progress@v1 (job "gmail-backfill"):
-    a GLOBAL bar (the server process registry) while running; terminal
-    states linger ~60s — for history use `status(space)`. When the chain
-    ends — backlog drained OR breaker — it arms a toolcaller nudge so
-    the agent reports the outcome into its chat. Idempotent: re-arming
-    with the SAME q resumes where the checkpoint left off; a DIFFERENT
-    q re-lists the new scope from scratch (already-synced messages are
-    skipped) — this is the only way to widen a drained sync's window
-    (sync_now/cron never re-list). Each arm is a fresh chain
-    generation with its own trigger ids."""
+    space (baoSpaceConfig — triggers live on its anchor). Pass `account`
+    (e.g. "work") to sync another googleAuth slot into its own mailbox.
+    Progress goes through agent:progress@v1."""
     # accept any spaceConfig shape (id, name, row, baoSpaceConfig) but
     # chain on plain strings — trigger args and ids are built from them
     space, agent_space = _space_id(space), _space_id(agent_space)
+    acct = _acct(account)
+    job = _job(acct)
     q = q or _DEFAULT_Q
     _any.create_type(space, MAILBOX_TYPE)
     _any.create_type(space, STATE_TYPE)
     _any._create_dataset(space, "mailbox", EMAIL_DATASET)
-    state_id, state = _ensure_state(space)
+    state_id, state = _ensure_state(space, acct)
     gen = int(state.get("chain_gen") or 0) + 1
     updates = {"chain_failures": 0, "chain_gen": gen, "last_q": q,
                "chain_processed": 0}   # per-chain bar counter, resets per arm
@@ -881,7 +898,8 @@ def start_backfill(space, agent_space, q=None):
     _any.update_object(space, state_id, {"sync_state": updates})
     total, token = 0, None
     while total < 5000:            # bounded estimate; 0 stays honest
-        page = _gm.list_messages(q=q, max_results=100, page_token=token)
+        page = _gm.list_messages(q=q, max_results=100, page_token=token,
+                                 account=acct)
         if not page.get("ok"):
             break
         total += len(page.get("messages") or [])
@@ -889,18 +907,19 @@ def start_backfill(space, agent_space, q=None):
         if not token:
             break
     hop = int(state.get("chain_hop") or 0) + 1
-    _prog.start(space, _JOB, label="Gmail backfill",
+    label = f"Gmail backfill ({acct})" if acct else "Gmail backfill"
+    _prog.start(space, job, label=label,
                 total=total if token is None else 0,  # token left ⇒ indeterminate
                 current=0,   # per-chain (chain_processed), not synced_count
                 detail="armed", program="connectors:gmailSync@v1")
-    trigger = _arm_hop(agent_space, space, q, gen, hop)
+    trigger = _arm_hop(agent_space, space, q, gen, hop, account=acct)
     return {"armed": True, "trigger": trigger,
             "estimatedTotal": total if token is None else None,
             "resumingFrom": int(state.get("synced_count") or 0)}
 
 
 @span("gmailSync.stop_backfill", kind="mutator")  # noqa: F821 - guest global
-def stop_backfill(space, agent_space):
+def stop_backfill(space, agent_space, account=None):
     """Stop a running backfill chain → {stopped, disarmed, gen, syncedCount, pageToken}.
 
     Disables the current generation's pending hop trigger(s) in place
@@ -913,13 +932,15 @@ def stop_backfill(space, agent_space):
     was synced. The progress bar closes as failed with "stopped".
     `stopped: False` means no chain was armed for this space."""
     space, agent_space = _space_id(space), _space_id(agent_space)
-    state_id, state = _ensure_state(space)
+    acct = _acct(account)
+    job = _job(acct)
+    state_id, state = _ensure_state(space, acct)
     gen = int(state.get("chain_gen") or 0)
     if not gen:
         return {"stopped": False, "disarmed": [], "gen": 0,
                 "note": "no backfill chain was ever armed for this space"}
     anchor = _trigger_anchor(agent_space)
-    prefix = _hop_prefix(space, gen)
+    prefix = _hop_prefix(space, gen, account=acct)
     disarmed = []
     for rec in _any.query(agent_space, anchor, "agent_triggers", limit=500):
         tid = str(rec.get("id") or "")
@@ -935,7 +956,7 @@ def stop_backfill(space, agent_space):
     # carries the old gen and exits as stale (_chain_hop)
     _any.update_object(space, state_id, {"sync_state": {
         "chain_gen": gen + 1, "chain_failures": 0}})
-    _prog.fail(space, _JOB, error="backfill stopped",
+    _prog.fail(space, job, error="backfill stopped",
                detail=f"stopped at hop {int(state.get('chain_hop') or 0)} "
                       f"— {len(disarmed)} pending hop(s) disarmed")
     return {"stopped": True, "disarmed": disarmed, "gen": gen,
@@ -946,7 +967,7 @@ def stop_backfill(space, agent_space):
 
 
 @span("gmailSync.retry_skipped", kind="mutator")  # noqa: F821 - guest global
-def retry_skipped(space):
+def retry_skipped(space, account=None):
     # ADR-012 §2
     """Re-process the messages earlier ticks skipped.
 
@@ -961,17 +982,19 @@ def retry_skipped(space):
     import json as _json
 
     space = _space_id(space)
-    state_id, state = _ensure_state(space)
+    acct = _acct(account)
+    state_id, state = _ensure_state(space, acct)
     entries = _json.loads(state.get("skipped") or "[]")
     out = {"mode": "retry", "retried": 0, "made": 0, "skipped": 0,
            "failed": 0, "gone": 0}
     if not entries:
         return {**out, "stillSkipped": 0, "skippedCount": 0,
                 "note": "nothing skipped — every listed message is synced"}
-    mailbox_id = _ensure_mailbox(space, state_id, state)
+    mailbox_id = _ensure_mailbox(space, state_id, state, account=acct)
     if not mailbox_id:
-        return {**out, "error": "gmail profile unavailable — dead credential? "
-                                "(googleAuth.status / connect)"}
+        acct_arg = f'account="{acct}"' if acct else ""
+        return {**out, "error": f"gmail profile unavailable — dead credential? "
+                                f"(googleAuth.status({acct_arg}) / connect({acct_arg}))"}
     still, ids = [], [e["id"] for e in entries]
     for i in range(0, len(ids), _HYDRATE_CHUNK):
         if _fuel_low():
@@ -979,7 +1002,7 @@ def retry_skipped(space):
             still += entries[i:]          # untouched tail keeps its place
             break
         chunk = ids[i:i + _HYDRATE_CHUNK]
-        raws = _batch_get(chunk, "full")
+        raws = _batch_get(chunk, "full", account=acct)
         records, again = [], []
         for mid in chunk:
             if mid not in raws:
@@ -999,11 +1022,12 @@ def retry_skipped(space):
 
 
 @span("gmailSync.status", kind="getter")  # noqa: F821 - guest global
-def status(space):
+def status(space, account=None):
     """Sync bookkeeping → {q, cursor, pageToken, syncedCount, skippedCount, …}.
 
     Returns {q, cursor, pageToken, syncedCount, skippedCount, skipped,
-    mailboxId, emailCount}.
+    mailboxId, emailCount} (plus `accounts` when multiple sync_state
+    slots exist in `space` and `account` is omitted).
 
     `q` is the COVERAGE: the Gmail query the last backfill listed
     (empty = never armed). The corpus contains that scope and nothing
@@ -1015,11 +1039,16 @@ def status(space):
     ticking incrementally. skippedCount = messages listed but NOT
     synced because the cleaner could not process them (so syncedCount
     stays honest); `skipped` shows the newest 20 with the reason —
-    `retry_skipped(space)` re-runs them, no re-listing."""
+    `retry_skipped(space, account=...)` re-runs them, no re-listing."""
+    import json as _json
+
     types = {t.get("xKey") for t in _any.list_types(space)}
     if "sync_state" not in types:
         return {"configured": False, "emailCount": 0}
-    rows = _any.query_objects(space, filter={"any.type": "sync_state"}, limit=10)
+    acct = _acct(account)
+    all_rows = _any.query_objects(space, filter={"any.type": "sync_state"}, limit=50)
+    rows = [r for r in all_rows
+            if _acct((r.get("sync_state") or {}).get("account")) == acct]
     rows.sort(key=lambda r: ts_s(r.get("modifiedAt")) or 0, reverse=True)  # noqa: F821
     st = dict(rows[0].get("sync_state") or {}) if rows else {}
     count, mid = 0, st.get("mailbox_id") or ""
@@ -1028,23 +1057,77 @@ def status(space):
                              object_id=mid, dataset=_DATASET)
         recs = (agg or {}).get("records") or []
         count = int((recs[0] or {}).get("n") or 0) if recs else 0
-    import json as _json
-
     skipped = _json.loads(st.get("skipped") or "[]")
-    return {"configured": bool(rows), "q": st.get("last_q") or "",
-            "cursor": st.get("cursor") or "",
-            "pageToken": st.get("page_token") or "",
-            "syncedCount": int(st.get("synced_count") or 0),
-            "skippedCount": int(st.get("skipped_count") or 0),
-            "skipped": skipped[-20:],
-            "mailboxId": mid, "emailCount": count}
+    out = {"configured": bool(rows) if acct else bool(all_rows),
+           "q": st.get("last_q") or "",
+           "cursor": st.get("cursor") or "",
+           "pageToken": st.get("page_token") or "",
+           "syncedCount": int(st.get("synced_count") or 0),
+           "skippedCount": int(st.get("skipped_count") or 0),
+           "skipped": skipped[-20:],
+           "mailboxId": mid, "emailCount": count}
+    if acct:
+        out["account"] = acct
+    elif len(all_rows) > 1 or any(
+        _acct((r.get("sync_state") or {}).get("account")) for r in all_rows
+    ):
+        by_acct = {}
+        for r in sorted(all_rows,
+                        key=lambda x: ts_s(x.get("modifiedAt")) or 0,  # noqa: F821
+                        reverse=True):
+            s = dict(r.get("sync_state") or {})
+            a = _acct(s.get("account"))
+            if a not in by_acct:
+                by_acct[a] = {
+                    "account": a or None,
+                    "q": s.get("last_q") or "",
+                    "cursor": s.get("cursor") or "",
+                    "pageToken": s.get("page_token") or "",
+                    "syncedCount": int(s.get("synced_count") or 0),
+                    "skippedCount": int(s.get("skipped_count") or 0),
+                    "mailboxId": s.get("mailbox_id") or "",
+                }
+        out["accounts"] = list(by_acct.values())
+    return out
+
+
+def _configured_accounts(space):
+    """Sorted distinct sync_state account slots in `space` (empty if unconfigured)."""
+    types = {t.get("xKey") for t in _any.list_types(space)}
+    if "sync_state" not in types:
+        return []
+    rows = _any.query_objects(space, filter={"any.type": "sync_state"}, limit=50)
+    return sorted({_acct((r.get("sync_state") or {}).get("account")) for r in rows})
 
 
 def main(args):
-    # trigger entry (§1): cron args {"space", "q"?, "maxMessages"?};
+    # trigger entry (§1): cron args {"space", "q"?, "maxMessages"?, "account"?};
     # backfill-chain hops add {"chain": True, "triggerSpace", "gen", "hop"}
+    acct = args.get("account")
     if args.get("chain"):
         return _chain_hop(args["space"], args.get("q") or _DEFAULT_Q,
                           args["triggerSpace"], int(args.get("hop") or 1),
-                          int(args.get("gen") or 0))
-    return _tick(args["space"], q=args.get("q"), cap=args.get("maxMessages"))
+                          int(args.get("gen") or 0), account=acct)
+    space = args["space"]
+    q, cap = args.get("q"), args.get("maxMessages")
+    if acct:
+        return _tick(space, q=q, cap=cap, account=acct)
+    slots = _configured_accounts(space)
+    if not slots or slots == [""]:
+        return _tick(space, q=q, cap=cap)
+    if len(slots) == 1:
+        res = _tick(space, q=q, cap=cap, account=slots[0])
+        if slots[0] and "account" not in res:
+            res["account"] = slots[0]
+        return res
+    per_slot = {}
+    made, all_done = 0, True
+    for s in slots:
+        if _fuel_low():
+            all_done = False
+            break
+        res = _tick(space, q=q, cap=cap, account=s)
+        per_slot[s or "default"] = res
+        made += int(res.get("made") or 0)
+        all_done = all_done and bool(res.get("done"))
+    return {"mode": "multi", "made": made, "done": all_done, "accounts": per_slot}

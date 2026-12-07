@@ -832,7 +832,11 @@ def on():
     googleAuth.connect() first. Setup runs on the next tick; read
     `status()` next turn."""
     auth = use("googleAuth@v1")  # noqa: F821 - guest global; the same repo
-    if not (auth.status() or {}).get("connected"):
+    st = auth.status() or {}
+    connected = bool(st.get("connected")) or any(
+        isinstance(a, dict) and a.get("connected") for a in (st.get("accounts") or [])
+    )
+    if not connected:
         raise google_not_connected(
             "Google is not connected, and the brain reads the user's Gmail: "
             "offer googleAuth.connect() first, then on() again.")

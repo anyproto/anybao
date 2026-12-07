@@ -54,12 +54,13 @@ TRIMMED = {
 
 
 class FakeGmail:
-    """Routes http.get by url substring — first match wins; a list
+    """Routes http.* by url substring — first match wins; a list
     value is a consumable script (429 retries); an Exception raises
     host-side → guest EffectError. Captures sleep effects."""
 
-    def __init__(self, routes):
+    def __init__(self, routes, expected_cred=CRED):
         self.routes = list(routes)
+        self.expected_cred = expected_cred
         self.requests = []
         self.slept = []
 
@@ -67,9 +68,10 @@ class FakeGmail:
         if name == "sleep":
             self.slept.append(payload["seconds"])
             return {"slept": payload["seconds"]}
-        assert name == "http.get", f"unexpected effect {name}"
-        assert payload["credential"] == CRED
-        self.requests.append(payload)
+        assert name in ("http.get", "http.post", "http.put", "http.delete"), (
+            f"unexpected effect {name}")
+        assert payload["credential"] == self.expected_cred
+        self.requests.append({"effect": name, **payload})
         for pattern, resp in self.routes:
             if pattern in payload["url"]:
                 if isinstance(resp, list):
@@ -80,8 +82,8 @@ class FakeGmail:
         raise AssertionError(f"no route for {payload['url']}")
 
 
-def load(routes):
-    fake = FakeGmail(routes)
+def load(routes, expected_cred=CRED):
+    fake = FakeGmail(routes, expected_cred=expected_cred)
     gm = connector_kernel(effect=fake).use("gmail@v1")
     return gm, fake
 
@@ -185,3 +187,76 @@ def test_get_thread_orders_trimmed_messages():
     assert out["ok"] is True and out["id"] == "t1"
     assert [m["id"] for m in out["messages"]] == ["m1", "m2"]
     assert out["messages"][0] == TRIMMED
+
+
+# ---- multi-account + host-gated drafts --------------------------------------
+
+def test_account_routes_slotted_credential():
+    work_cred = {"ref": "connector.oauth.google.work",
+                 "header": "Authorization", "prefix": "Bearer "}
+    gm, fake = load([("/labels", ok_json({"labels": []}))], expected_cred=work_cred)
+    out = gm.list_labels(account="work")
+    assert out == {"ok": True, "labels": []}
+    assert fake.requests[0]["credential"] == work_cred
+
+
+def test_create_update_list_get_delete_drafts():
+    raw_draft = {"id": "d1", "message": MESSAGE}
+    gm, fake = load([
+        ("/drafts?maxResults=20", ok_json({"drafts": [{"id": "d1", "message": {"id": "m1"}}]})),
+        ("/drafts/d1?format=full", ok_json(raw_draft)),
+        ("/drafts/d1", ok_json(raw_draft)),
+        ("/drafts", ok_json(raw_draft)),
+    ])
+
+    created = gm.create_draft(
+        to="Boss <boss@example.com>",
+        subject="Re: quick\nquestion",
+        body="Sounds good.",
+        cc="team@example.com",
+        thread_id="t1",
+        in_reply_to="<m0@example.com>",
+        account=None,
+    )
+    assert created["ok"] is True and created["id"] == "d1"
+    req = fake.requests[0]
+    assert req["effect"] == "http.post"
+    assert req["json"]["message"]["threadId"] == "t1"
+    raw_b64 = req["json"]["message"]["raw"]
+    decoded = base64.urlsafe_b64decode(raw_b64 + "=" * (-len(raw_b64) % 4)).decode()
+    assert "To: Boss <boss@example.com>\r\n" in decoded
+    assert "Cc: team@example.com\r\n" in decoded
+    assert "Subject: Re: quick question\r\n" in decoded  # CR/LF sanitized
+    assert "In-Reply-To: <m0@example.com>\r\n" in decoded
+    assert decoded.endswith("\r\n\r\nSounds good.")
+
+    updated = gm.update_draft("d1", to="boss@example.com", subject="Updated", body="New body")
+    assert updated["ok"] is True and fake.requests[1]["effect"] == "http.put"
+
+    listed = gm.list_drafts()
+    assert listed["ok"] is True and listed["drafts"][0]["id"] == "d1"
+
+    got = gm.get_draft("d1")
+    assert got["ok"] is True and got["message"] == TRIMMED
+
+    deleted = gm.delete_draft("d1")
+    assert deleted == {"ok": True, "id": "d1"}
+    assert fake.requests[-1]["effect"] == "http.delete"
+
+
+def test_oauth_write_blocked_surfaces_error():
+    blocked = type("oauth_write_blocked", (Exception,), {})("host-gated to drafts only")
+    gm, _ = load([("/drafts", blocked)])
+    out = gm.create_draft(to="a@b.com", subject="Hi", body="Body")
+    assert out["ok"] is False
+    assert out["error"].startswith("oauth_write_blocked:")
+
+
+def test_create_draft_403_points_to_drafts_opt_in():
+    work_cred = {"ref": "connector.oauth.google.work",
+                 "header": "Authorization", "prefix": "Bearer "}
+    gm, _ = load([("/drafts", {"status": 403, "headers": {}, "body": "{}", "url": ""})],
+                 expected_cred=work_cred)
+    out = gm.create_draft(to="a@b.com", subject="Hi", body="Body", account="work")
+    assert out["ok"] is False and out["status"] == 403
+    assert 'googleAuth.connect(account="work", drafts=True)' in out["error"]

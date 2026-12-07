@@ -993,3 +993,95 @@ def test_stale_generation_hop_exits_without_tick_or_arm():
     # the live generation still runs
     out = mod.main(chain_args(hop=3, gen=3))
     assert "stale" not in out
+
+
+def test_multi_account_sync_isolates_state_mailboxes_triggers_and_jobs():
+    fake = FakeAny()
+    creds_seen = []
+    profiles = {
+        "connector.oauth.google": {"emailAddress": "main@example.com", "historyId": "H1"},
+        "connector.oauth.google.work": {"emailAddress": "work@example.com", "historyId": "H2"},
+    }
+    raws = {
+        "m_main": raw_msg("m_main", subject="Main mail"),
+        "m_work": raw_msg("m_work", subject="Work mail"),
+    }
+
+    def fx(name, payload):
+        if name == "sleep":
+            return {"slept": payload["seconds"]}
+        if name == "time.now":
+            return {"epoch": 1786600000.0}
+        if name == "fuel.state":
+            return {"remaining": 200_000_000_000}
+        cred_ref = (payload.get("credential") or {}).get("ref")
+        creds_seen.append(cred_ref)
+        url = payload["url"]
+        if "/profile" in url:
+            return {"status": 200, "headers": {},
+                    "body": json.dumps(profiles[cred_ref]), "url": url}
+        if "/messages?" in url:
+            mid = "m_work" if cred_ref.endswith(".work") else "m_main"
+            return {"status": 200, "headers": {},
+                    "body": json.dumps({"messages": [{"id": mid, "threadId": "t1"}]}),
+                    "url": url}
+        if "/batch/gmail/v1" in url:
+            return batch_response(raws, payload["body"])
+        raise AssertionError(f"unexpected {name} {url}")
+
+    mod = load(fx, fake)
+    out_main = mod.sync_now("sp")
+    out_work = mod.sync_now("sp", account="work")
+    assert out_main["done"] is True and out_work["done"] is True
+    assert len(fake.states) == 2  # default sync_state NOT deleted by "work" sync
+    assert len(fake.mailboxes) == 2
+    assert {m["mailbox"]["address"] for m in fake.mailboxes} == {
+        "main@example.com", "work@example.com"}
+    assert "connector.oauth.google" in creds_seen
+    assert "connector.oauth.google.work" in creds_seen
+
+    st_work = mod.status("sp", account="work")
+    assert st_work["account"] == "work" and st_work["cursor"] == "H2"
+    st_all = mod.status("sp")
+    assert len(st_all["accounts"]) == 2
+
+    # Backfill chains and progress jobs are isolated by account
+    arm_main = mod.start_backfill("sp", "agentsp")
+    arm_work = mod.start_backfill("sp", "agentsp", account="work")
+    assert arm_main["trigger"].startswith("gmailSyncBackfill-sp-g1-")
+    assert arm_work["trigger"].startswith("gmailSyncBackfill-sp-work-g1-")
+    assert "gmail-backfill.sp" in fake.processes
+    assert "gmail-backfill-work.sp" in fake.processes
+
+    # Cron main(args) without account ticks all configured slots
+    cron_out = mod.main({"space": "sp"})
+    assert cron_out["mode"] == "multi"
+    assert sorted(cron_out["accounts"]) == ["default", "work"]
+
+
+def test_named_only_account_status_and_cron_tick():
+    fake = FakeAny()
+
+    def fx(name, payload):
+        if name == "fuel.state":
+            return {"remaining": 200_000_000_000}
+        url = payload["url"]
+        assert (payload.get("credential") or {}).get("ref") == "connector.oauth.google.work"
+        if "/profile" in url:
+            return {"status": 200, "headers": {},
+                    "body": json.dumps({"emailAddress": "w@example.com", "historyId": "Hw"}),
+                    "url": url}
+        if "/messages?" in url:
+            return {"status": 200, "headers": {}, "body": json.dumps({"messages": []}), "url": url}
+        if "/history" in url:
+            return {"status": 200, "headers": {},
+                    "body": json.dumps({"historyId": "Hw2", "history": []}), "url": url}
+        raise AssertionError(f"unexpected {name} {url}")
+
+    mod = load(fx, fake)
+    assert mod.sync_now("sp", account="work")["done"] is True
+    st = mod.status("sp")
+    assert st["configured"] is True
+    assert len(st["accounts"]) == 1 and st["accounts"][0]["account"] == "work"
+    cron_out = mod.main({"space": "sp"})
+    assert cron_out["done"] is True and cron_out["account"] == "work"

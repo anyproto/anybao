@@ -179,7 +179,8 @@ def kernel(config=None, fake=None):
         if name == "oauth.status":
             assert payload == {"provider": "google"}
             return {"connected": cfg["google.connected"], "pending": False,
-                    "scopes": [], "account": "me@example.com", "expiresAt": None}
+                    "scopes": [], "account": "me@example.com", "expiresAt": None,
+                    "accounts": cfg.get("google.accounts", [])}
         if name == "config.get":
             if payload["key"] not in cfg:
                 raise ConfigError(f"no config value for {payload['key']!r}")
@@ -1082,3 +1083,12 @@ def test_watch_chats_refuses_while_the_brain_is_switching_off_or_waiting():
             call()
         assert type(err.value).__name__ == "not_set_up"
     assert "brain.chatScan.spaces" not in cfg
+
+
+def test_on_accepts_named_only_google_account():
+    mod, _, cfg, _, _ = kernel(config={
+        "google.connected": False,
+        "google.accounts": [{"slot": "work", "connected": True, "account": "w@example.com"}],
+    })
+    assert mod.on()["state"] == "waiting"
+    assert cfg["brain.space"]["spaceId"] == BAO

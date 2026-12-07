@@ -80,13 +80,14 @@ TRIMMED_EVENT = {
 
 
 class FakeGoogle:
-    """Serves http.get + sleep + time.now from ordered (url-substring
+    """Serves http.* + sleep + time.now from ordered (url-substring
     → response) routes — first match wins. Asserts the managed
     credential ref on every http request; an Exception value is
     raised host-side → guest EffectError."""
 
-    def __init__(self, routes, epoch=EPOCH):
+    def __init__(self, routes, epoch=EPOCH, expected_cred=CRED):
         self.routes = list(routes)
+        self.expected_cred = expected_cred
         self.requests = []
         self.slept = []
         self.epoch = epoch
@@ -97,10 +98,11 @@ class FakeGoogle:
         if name == "sleep":
             self.slept.append(payload["seconds"])
             return {"slept": payload["seconds"]}
-        assert name == "http.get", f"unexpected effect {name}"
+        assert name in ("http.get", "http.post", "http.patch", "http.put", "http.delete"), (
+            f"unexpected effect {name}")
         # tokens never cross the boundary — only the managed ref does
-        assert payload["credential"] == CRED
-        self.requests.append(payload)
+        assert payload["credential"] == self.expected_cred
+        self.requests.append({"effect": name, **payload})
         url = payload["url"]
         for pattern, resp in self.routes:
             if pattern in url:
@@ -110,8 +112,8 @@ class FakeGoogle:
         raise AssertionError(f"no route for {url}")
 
 
-def load(routes):
-    fake = FakeGoogle(routes)
+def load(routes, expected_cred=CRED):
+    fake = FakeGoogle(routes, expected_cred=expected_cred)
     gc = connector_kernel(effect=fake).use("googleCalendar@v1")
     return gc, fake
 
@@ -235,3 +237,65 @@ def test_upcoming_time_min_is_now_rfc3339():
     url = fake.requests[0]["url"]
     assert "timeMin=" + STAMP.replace(":", "%3A") in url
     assert "maxResults=5" in url
+
+
+def test_account_routes_slotted_credential():
+    work_cred = {"ref": "connector.oauth.google.work",
+                 "header": "Authorization", "prefix": "Bearer "}
+    gc, fake = load([("/users/me/calendarList", ok({"items": []}))],
+                    expected_cred=work_cred)
+    out = gc.list_calendars(account="work")
+    assert out == {"ok": True, "calendars": [], "nextPageToken": None}
+    assert fake.requests[0]["credential"] == work_cred
+
+
+def test_create_and_update_draft_event_are_tentative_with_no_attendees():
+    draft_ev = {**RAW_EVENT, "status": "tentative", "attendees": []}
+    gc, fake = load([
+        ("/calendars/primary/events/ev_abc123?sendUpdates=none", ok(draft_ev)),
+        ("/calendars/primary/events?sendUpdates=none", ok(draft_ev)),
+    ])
+    created = gc.create_draft_event(
+        summary="Coffee chat",
+        start="2026-08-01T10:00:00Z",
+        end="2026-08-01T10:30:00Z",
+        description="Catch up",
+        proposed_attendees=["alice@example.com", "bob@example.com"],
+    )
+    assert created["ok"] is True and created["event"]["status"] == "tentative"
+    req = fake.requests[0]
+    assert req["effect"] == "http.post"
+    assert req["url"].endswith("/calendars/primary/events?sendUpdates=none")
+    assert req["json"]["status"] == "tentative"
+    assert "attendees" not in req["json"]
+    assert "Proposed attendees: alice@example.com, bob@example.com" in req["json"]["description"]
+
+    updated = gc.update_draft_event("ev_abc123", summary="Coffee (updated)",
+                                    start="2026-08-02", end="2026-08-03")
+    assert updated["ok"] is True
+    req2 = fake.requests[1]
+    assert req2["effect"] == "http.patch"
+    assert req2["url"].endswith("/calendars/primary/events/ev_abc123?sendUpdates=none")
+    assert req2["json"]["status"] == "tentative"
+    assert req2["json"]["start"] == {"date": "2026-08-02"}
+
+
+def test_calendar_oauth_write_blocked_surfaces_error():
+    blocked = type("oauth_write_blocked", (Exception,), {})(
+        "Calendar draft events require sendUpdates=none")
+    gc, _ = load([("/calendars/primary/events", blocked)])
+    out = gc.create_draft_event("X", "2026-08-01T10:00:00Z", "2026-08-01T11:00:00Z")
+    assert out["ok"] is False
+    assert out["error"].startswith("oauth_write_blocked:")
+
+
+def test_delete_draft_event_sends_delete_with_send_updates_none():
+    gc, fake = load([
+        ("/calendars/primary/events/ev_draft_1?sendUpdates=none",
+         {"status": 204, "headers": {}, "body": "", "url": ""}),
+    ])
+    out = gc.delete_draft_event("ev_draft_1")
+    assert out == {"ok": True, "id": "ev_draft_1"}
+    assert fake.requests[0]["effect"] == "http.delete"
+    assert fake.requests[0]["url"].endswith(
+        "/calendars/primary/events/ev_draft_1?sendUpdates=none")

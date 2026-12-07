@@ -99,3 +99,59 @@ def test_unknown_failure_passes_through_verbatim():
     ga, _ = load({"oauth.status": typed("URLError", "transport down")})
     out = ga.status()
     assert out == {"ok": False, "error": "URLError: transport down"}
+
+
+def test_cred_and_multi_account_slots():
+    st = {"connected": True, "pending": False, "scopes": ["s1"],
+          "account": "work@example.com", "slot": "work",
+          "expiresAt": 1785500000.0}
+    list_st = {**st, "accounts": [
+        {"slot": None, "ref": "connector.oauth.google", "connected": True,
+         "pending": False, "account": "me@example.com", "scopes": ["s1"]},
+        {"slot": "work", "ref": "connector.oauth.google.work", "connected": True,
+         "pending": False, "account": "work@example.com", "scopes": ["s1"]},
+    ]}
+    ga, fake = load({
+        "oauth.connect": {"ok": True, "provider": "google", "slot": "work",
+                          "grantedScopes": ["s1"], "account": "work@example.com"},
+        "oauth.status": list_st,
+        "oauth.disconnect": {"ok": True, "provider": "google", "slot": "work",
+                             "revoked": True},
+    })
+    assert ga.cred() == {"ref": "connector.oauth.google",
+                         "header": "Authorization", "prefix": "Bearer "}
+    assert ga.cred(" Work ") == {"ref": "connector.oauth.google.work",
+                                "header": "Authorization", "prefix": "Bearer "}
+    assert ga.connect(account="Work")["slot"] == "work"
+    assert fake.calls[0][1]["account"] == "work"
+    assert len(ga.accounts()["accounts"]) == 2
+    assert ga.status(account="work")["accounts"]
+    assert fake.calls[2] == ("oauth.status", {"provider": "google", "account": "work"})
+    assert ga.disconnect(account="work")["slot"] == "work"
+    assert fake.calls[3] == ("oauth.disconnect", {"provider": "google", "account": "work"})
+
+
+def test_invalid_account_maps_to_guidance():
+    ga, _ = load({"oauth.connect": typed("invalid_account", "invalid oauth account slot")})
+    out = ga.connect(account="bad.slot")
+    assert out["ok"] is False
+    assert "short slot like 'work'" in out["error"]
+
+
+def test_connect_drafts_opt_in_appends_write_scopes():
+    granted = {"ok": True, "provider": "google", "grantedScopes": ["s1"], "account": "u@e.com"}
+    ga, fake = load({"oauth.connect": granted})
+    ga.connect(drafts=True)
+    _, payload = fake.calls[0]
+    assert "https://www.googleapis.com/auth/gmail.readonly" in payload["scopes"]
+    assert "https://www.googleapis.com/auth/gmail.compose" in payload["scopes"]
+    assert "https://www.googleapis.com/auth/calendar.events" in payload["scopes"]
+
+    ga.connect(account="work", drafts=True, scopes=["openid", "email"])
+    _, payload2 = fake.calls[1]
+    assert payload2["account"] == "work"
+    assert payload2["scopes"] == [
+        "openid", "email",
+        "https://www.googleapis.com/auth/gmail.compose",
+        "https://www.googleapis.com/auth/calendar.events",
+    ]

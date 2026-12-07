@@ -41,8 +41,9 @@ class FakeGoogle:
     Exception value is raised host-side → guest EffectError (kernelenv
     encodes it as "<type name>: <message>")."""
 
-    def __init__(self, routes):
+    def __init__(self, routes, expected_cred=CRED):
         self.routes = list(routes)
+        self.expected_cred = expected_cred
         self.requests = []
         self.sleeps = []
 
@@ -51,7 +52,7 @@ class FakeGoogle:
             self.sleeps.append(payload["seconds"])
             return {}
         assert name == "http.get", f"unexpected effect {name}"
-        assert payload["credential"] == CRED
+        assert payload["credential"] == self.expected_cred
         self.requests.append(payload)
         for pattern, resp in self.routes:
             if pattern in payload["url"]:
@@ -61,8 +62,8 @@ class FakeGoogle:
         raise AssertionError(f"no route for url: {payload['url']}")
 
 
-def load(routes):
-    fake = FakeGoogle(routes)
+def load(routes, expected_cred=CRED):
+    fake = FakeGoogle(routes, expected_cred=expected_cred)
     gd = connector_kernel(effect=fake).use("googleDrive@v1")
     return gd, fake
 
@@ -195,3 +196,13 @@ def test_input_validation_no_request():
     out = gd.export_doc_text("")
     assert out["ok"] is False and "file_id" in out["error"]
     assert fake.requests == []
+
+
+def test_account_routes_slotted_credential():
+    work_cred = {"ref": "connector.oauth.google.work",
+                 "header": "Authorization", "prefix": "Bearer "}
+    gd, fake = load([("conferenceRecords?", ok({"conferenceRecords": []}))],
+                    expected_cred=work_cred)
+    out = gd.list_conferences(account="work")
+    assert out == {"ok": True, "conferences": [], "nextPageToken": None}
+    assert fake.requests[0]["credential"] == work_cred

@@ -1,26 +1,16 @@
-"""Read-only Google Calendar connector — calendars, events, upcoming view.
+"""Google Calendar connector — multi-account read + host-gated draft events.
 
-The user's calendar list, events in a time window (recurrences
-expanded, ordered by start), one event in full, and an upcoming view
-from now. Events trim to the useful fields (summary, start/end,
-attendees, location, conferenceLink, htmlLink). Incremental sync:
-sync_token in, nextSyncToken out — a sync call sends ONLY token +
-paging (Google rejects mixing syncToken with timeMin/orderBy/q).
-Auth rides googleAuth@v1 (one consent covers the Google family) —
-not-connected errors say to run googleAuth.connect(). Methods return
-{ok, ...} or {ok: False, error}. Scope: calendar.readonly."""
+List calendars/events/upcoming and create/update tentative draft events
+(sendUpdates=none, no attendees — host blocks invites and deletes). Pass
+`account` (e.g. "work") to select a googleAuth slot; omit for default.
+Methods return {ok, ...} or {ok: False, error}. Scopes: calendar.*."""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
 # Tokens never enter guest code: every request names the managed
-# `credential: {ref: "connector.oauth.google", ...}` (from
+# `credential: {ref: "connector.oauth.google[.<slot>]", ...}` (from
 # googleAuth@v1) and the broker refreshes/injects host-side at
-# request time (anybao ADR-011 §6). Trim, don't rename (C1): kept
-# fields carry Google Calendar's own names (summary, start/end,
-# responseStatus, htmlLink, nextPageToken, nextSyncToken); the one
-# derived key is conferenceLink — hangoutLink when set, else the
-# first video entryPoint in conferenceData (upstream has no single
-# scalar for "the meeting link").
+# request time (anybao ADR-011 §6), enforcing tentative-only drafts.
 
 import datetime
 
@@ -34,7 +24,7 @@ _MAX_RETRIES = 3
 _TIMEOUT_S = 60
 
 _AUTH_PREFIXES = ("not_connected", "oauth_reconsent_required",
-                  "not_configured", "consent_timeout")
+                  "not_configured", "consent_timeout", "invalid_account")
 
 
 def _clamp(n):
@@ -64,16 +54,23 @@ def _qs(params):
     return "?" + "&".join(parts) if parts else ""
 
 
-def _get(path):
-    """One authed GET with bounded 429 backoff → {ok, body} |
+def _request(method, path, body=None, account=None, need_scope="calendar.readonly"):
+    """One authed Calendar HTTP call with bounded 429 backoff → {ok, body} |
     {ok: False, error, status?}."""
+    cred = _auth.cred(account)
+    fn = getattr(http, method)  # noqa: F821 - guest global
+    kw = {"timeout": _TIMEOUT_S, "credential": cred}
+    if body is not None:
+        kw["json"] = body
     for attempt in range(_MAX_RETRIES + 1):
         try:
-            resp = http.get(_BASE + path, timeout=_TIMEOUT_S, credential=_CRED)  # noqa: F821 - guest global
+            resp = fn(_BASE + path, **kw)
         except EffectError as e:  # noqa: F821 - guest global
             msg = str(e)
             if msg.startswith(_AUTH_PREFIXES):
                 return {"ok": False, "error": _auth._friendly(msg)}
+            if msg.startswith("oauth_write_blocked"):
+                return {"ok": False, "error": msg}
             return {"ok": False, "error": f"request failed: {msg}"}
         if resp.status == 429 and attempt < _MAX_RETRIES:
             try:
@@ -83,25 +80,43 @@ def _get(path):
             effect("sleep", {"seconds": min(max(wait, 2 ** attempt), 60)})  # noqa: F821 - guest global
             continue
         if resp.status >= 300:
+            acct_arg = f'account="{account}"' if account else ""
             if resp.status == 401:
                 return {"ok": False, "status": 401,
-                        "error": "Calendar rejected the token (HTTP 401) — run "
-                                 "googleAuth.connect() in a user-facing turn to reauthorize."}
+                        "error": f"Calendar rejected the token (HTTP 401) — run "
+                                 f"googleAuth.connect({acct_arg}) in a user-facing turn "
+                                 f"to reauthorize."}
             if resp.status == 403:
+                reauth = f'account="{account}", drafts=True' if (
+                    account and need_scope == "calendar.events") else (
+                    "drafts=True" if need_scope == "calendar.events" else acct_arg)
                 return {"ok": False, "status": 403,
-                        "error": "Calendar denied access (HTTP 403) — the grant is likely "
-                                 "missing the calendar.readonly scope; re-run "
-                                 "googleAuth.connect() to extend consent."}
+                        "error": f"Calendar denied access (HTTP 403) — the grant is likely "
+                                 f"missing the {need_scope} scope; re-run "
+                                 f"googleAuth.connect({reauth}) to extend consent."}
+            if resp.status == 429:
+                return {"ok": False, "status": 429,
+                        "error": f"Calendar rate limit — gave up after {_MAX_RETRIES} retries."}
             try:
                 api_msg = (resp.json().get("error") or {}).get("message") or f"HTTP {resp.status}"
             except (ValueError, AttributeError):
                 api_msg = f"HTTP {resp.status}"
             return {"ok": False, "status": resp.status, "error": f"Calendar error: {api_msg}"}
+        if resp.status == 204 or not (getattr(resp, "text", "") or "").strip():
+            return {"ok": True, "body": {}}
         try:
             return {"ok": True, "body": resp.json()}
         except ValueError:
             return {"ok": False, "error": "Calendar returned a non-JSON body"}
     return {"ok": False, "error": f"Calendar rate limit — gave up after {_MAX_RETRIES} retries."}
+
+
+def _get(path, account=None):
+    return _request("get", path, account=account, need_scope="calendar.readonly")
+
+
+def _mutate(method, path, body=None, account=None):
+    return _request(method, path, body=body, account=account, need_scope="calendar.events")
 
 
 def _trim_attendee(a):
@@ -158,17 +173,18 @@ def _trim_events(items):
 
 
 @span("googleCalendar.list_calendars", kind="getter")  # noqa: F821 - guest global
-def list_calendars(max_results=None, min_access_role=None, page_token=None):
+def list_calendars(max_results=None, min_access_role=None, page_token=None, account=None):
     """The user's calendar list → {ok, calendars, nextPageToken}.
 
     calendars are {id, summary, primary, selected, hidden, accessRole, timeZone};
     selected and hidden default to False when omitted by Google.
     All returned calendars are kept; callers choose whether to filter.
     min_access_role filters (e.g. "writer"). Also the cheapest
-    connectivity check. Pages cap at 250."""
+    connectivity check. Pages cap at 250. account selects a googleAuth slot."""
     r = _get("/users/me/calendarList" + _qs({"maxResults": _clamp(max_results),
                                              "minAccessRole": min_access_role,
-                                             "pageToken": page_token}))
+                                             "pageToken": page_token}),
+             account=account)
     if not r["ok"]:
         return r
     b = r["body"] or {}
@@ -184,7 +200,7 @@ def list_calendars(max_results=None, min_access_role=None, page_token=None):
 
 @span("googleCalendar.list_events", kind="getter")  # noqa: F821 - guest global
 def list_events(calendar_id=None, time_min=None, time_max=None, q=None,
-                max_results=None, page_token=None, sync_token=None):
+                max_results=None, page_token=None, sync_token=None, account=None):
     """Events in a time window → {ok, calendarId, events, nextPageToken, nextSyncToken, timeZone}.
 
     calendar_id defaults to "primary"; time_min/time_max are RFC3339.
@@ -193,7 +209,7 @@ def list_events(calendar_id=None, time_min=None, time_max=None, q=None,
     timeMin/timeMax/orderBy/q, so a sync call sends only the token +
     paging. events carry the trimmed shape of get_event; the derived
     key conferenceLink is hangoutLink or the first video entryPoint.
-    Pages cap at 250 (default 50)."""
+    Pages cap at 250 (default 50). account selects a googleAuth slot."""
     calendar_id = calendar_id or "primary"
     if sync_token:
         params = {"syncToken": sync_token, "pageToken": page_token,
@@ -202,7 +218,7 @@ def list_events(calendar_id=None, time_min=None, time_max=None, q=None,
         params = {"singleEvents": "true", "orderBy": "startTime",
                   "timeMin": time_min, "timeMax": time_max, "q": q,
                   "maxResults": _clamp(max_results), "pageToken": page_token}
-    r = _get(f"/calendars/{_quote(calendar_id)}/events" + _qs(params))
+    r = _get(f"/calendars/{_quote(calendar_id)}/events" + _qs(params), account=account)
     if not r["ok"]:
         return r
     b = r["body"] or {}
@@ -214,7 +230,7 @@ def list_events(calendar_id=None, time_min=None, time_max=None, q=None,
 
 
 @span("googleCalendar.get_event", kind="getter")  # noqa: F821 - guest global
-def get_event(event_id, calendar_id=None):
+def get_event(event_id, calendar_id=None, account=None):
     """One event in full → {ok, event}.
 
     event is {id, summary, status, start, end, attendees, location,
@@ -225,14 +241,15 @@ def get_event(event_id, calendar_id=None):
     if not event_id or not isinstance(event_id, str):
         return {"ok": False, "error": "event_id is required"}
     calendar_id = calendar_id or "primary"
-    r = _get(f"/calendars/{_quote(calendar_id)}/events/{_quote(event_id)}")
+    r = _get(f"/calendars/{_quote(calendar_id)}/events/{_quote(event_id)}",
+             account=account)
     if not r["ok"]:
         return r
     return {"ok": True, "event": _trim_event(r["body"])}
 
 
 @span("googleCalendar.upcoming", kind="getter")  # noqa: F821 - guest global
-def upcoming(max_results=None, calendar_id=None, page_token=None):
+def upcoming(max_results=None, calendar_id=None, page_token=None, account=None):
     """Events from now forward on the primary calendar → {ok, calendarId, events, nextPageToken, …}.
 
     Convenience over list_events(timeMin=now); same return shape.
@@ -240,11 +257,113 @@ def upcoming(max_results=None, calendar_id=None, page_token=None):
     time_min = datetime.datetime.fromtimestamp(
         now(), datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: F821 - guest global
     return list_events(calendar_id=calendar_id or "primary", time_min=time_min,
-                       max_results=max_results, page_token=page_token)
+                       max_results=max_results, page_token=page_token, account=account)
+
+
+def _event_time(val):
+    """Normalize ISO date/dateTime string or Google {date|dateTime, timeZone?} dict."""
+    if isinstance(val, dict):
+        return dict(val)
+    s = str(val or "").strip()
+    if len(s) == 10 and s[4] == "-" and s[7] == "-":
+        return {"date": s}
+    return {"dateTime": s}
+
+
+def _merge_proposed_attendees(description, proposed_attendees):
+    if not proposed_attendees:
+        return description
+    items = [str(a).strip() for a in proposed_attendees if str(a or "").strip()] if isinstance(
+        proposed_attendees, list) else [str(proposed_attendees).strip()]
+    if not items:
+        return description
+    note = "Proposed attendees: " + ", ".join(items)
+    base = (description or "").strip()
+    return f"{base}\n\n{note}" if base else note
+
+
+@span("googleCalendar.create_draft_event", kind="mutator")  # noqa: F821 - guest global
+def create_draft_event(summary, start, end, calendar_id=None, description=None,
+                       location=None, proposed_attendees=None, account=None):
+    """Create a tentative Calendar draft event (never sends invites) → {ok, event}.
+
+    Always sets status="tentative", sends ?sendUpdates=none, and omits
+    attendees (host blocks external invites). Pass proposed_attendees to
+    note suggested invitees in the description for human review."""
+    if not summary or not isinstance(summary, str):
+        return {"ok": False, "error": "summary is required"}
+    if not start or not end:
+        return {"ok": False, "error": "start and end are required"}
+    calendar_id = calendar_id or "primary"
+    body = {
+        "summary": summary,
+        "status": "tentative",
+        "start": _event_time(start),
+        "end": _event_time(end),
+    }
+    desc = _merge_proposed_attendees(description, proposed_attendees)
+    if desc is not None:
+        body["description"] = desc
+    if location is not None:
+        body["location"] = location
+    r = _mutate("post", f"/calendars/{_quote(calendar_id)}/events?sendUpdates=none",
+                body, account=account)
+    if not r["ok"]:
+        return r
+    return {"ok": True, "event": _trim_event(r["body"])}
+
+
+@span("googleCalendar.update_draft_event", kind="mutator")  # noqa: F821 - guest global
+def update_draft_event(event_id, calendar_id=None, summary=None, start=None,
+                       end=None, description=None, location=None,
+                       proposed_attendees=None, account=None):
+    """Patch a host-tracked tentative draft event (never sends invites) → {ok, event}.
+
+    Only events created via create_draft_event can be updated; existing
+    calendar events are protected by the host write gate."""
+    if not event_id or not isinstance(event_id, str):
+        return {"ok": False, "error": "event_id is required"}
+    calendar_id = calendar_id or "primary"
+    body = {"status": "tentative"}
+    if summary is not None:
+        body["summary"] = summary
+    if start is not None:
+        body["start"] = _event_time(start)
+    if end is not None:
+        body["end"] = _event_time(end)
+    desc = _merge_proposed_attendees(description, proposed_attendees)
+    if desc is not None:
+        body["description"] = desc
+    if location is not None:
+        body["location"] = location
+    r = _mutate("patch",
+                f"/calendars/{_quote(calendar_id)}/events/{_quote(event_id)}?sendUpdates=none",
+                body, account=account)
+    if not r["ok"]:
+        return r
+    return {"ok": True, "event": _trim_event(r["body"])}
+
+
+@span("googleCalendar.delete_draft_event", kind="mutator")  # noqa: F821 - guest global
+def delete_draft_event(event_id, calendar_id=None, account=None):
+    """Delete a host-tracked tentative draft event (sendUpdates=none) → {ok, id}.
+
+    Only events created via create_draft_event can be deleted; existing
+    calendar events are protected by the host write gate."""
+    if not event_id or not isinstance(event_id, str):
+        return {"ok": False, "error": "event_id is required"}
+    calendar_id = calendar_id or "primary"
+    r = _mutate("delete",
+                f"/calendars/{_quote(calendar_id)}/events/{_quote(event_id)}?sendUpdates=none",
+                account=account)
+    if not r["ok"]:
+        return r
+    return {"ok": True, "id": event_id}
 
 
 def main(args):
     args = args if isinstance(args, dict) else {}
     return upcoming(max_results=args.get("max_results"),
                     calendar_id=args.get("calendar_id"),
-                    page_token=args.get("page_token"))
+                    page_token=args.get("page_token"),
+                    account=args.get("account"))

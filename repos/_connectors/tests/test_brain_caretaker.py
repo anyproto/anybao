@@ -1154,3 +1154,21 @@ def test_a_restarted_job_opens_no_incident():
     rig.fail_job("brain-facts", 3, stopped=True)
     rig.tick()
     assert [i["faultClass"] for i in rig.world.incidents()] == ["job_failing"]
+
+
+def test_mail_stale_handles_multi_account_sync_states_and_credentials():
+    mod = Rig().mod
+    s = snap(
+        Rig(),
+        credential={"": True, "work": False},
+        syncState=[
+            {"id": "ss_main", "modifiedAt": {"$date": (T0 - 600) * 1000},
+             "sync_state": {"mailbox_id": "mb_main", "cursor": "1", "account": ""}},
+            {"id": "ss_work", "modifiedAt": {"$date": (T0 - 600) * 1000},
+             "sync_state": {"mailbox_id": "mb_work", "cursor": "2", "account": "work"}},
+        ],
+    )
+    faults = mod.grade_mail_stale(s)
+    assert len(faults) == 1
+    assert faults[0]["subject"] == "mb_work"
+    assert faults[0]["evidence"]["credentialConnected"] is False

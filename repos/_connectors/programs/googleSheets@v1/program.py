@@ -1,13 +1,9 @@
 """Read-only Google Sheets connector — discovery, tabs, ranges, records.
 
-The user's spreadsheets (discovered via Drive files.list, newest
-modified first), a spreadsheet's tabs + grid sizes (no cell values —
-cheap to call first), A1 ranges as 2-D value arrays (formatted, or
-raw via unformatted=True), several ranges in one batch call (capped
-at 25), and a header-mapped records view. Auth rides googleAuth@v1
-(one consent covers the Google family) — not-connected errors say to
-run googleAuth.connect(). Methods return {ok, ...} or {ok: False,
-error}. Scopes: spreadsheets.readonly + drive.metadata.readonly."""
+The user's spreadsheets (discovered via Drive files.list), a spreadsheet's
+tabs + grid sizes, A1 ranges as 2-D arrays, batch ranges (≤25), and
+header-mapped records. Pass `account` (e.g. "work") to select a googleAuth
+slot; omit for default. Scopes: spreadsheets.readonly + drive.metadata.readonly."""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -33,7 +29,7 @@ _MAX_RETRIES = 3
 _TIMEOUT_S = 60
 
 _AUTH_PREFIXES = ("not_connected", "oauth_reconsent_required",
-                  "not_configured", "consent_timeout")
+                  "not_configured", "consent_timeout", "invalid_account")
 
 
 def _clamp_page_size(n):
@@ -63,12 +59,13 @@ def _qs(params):
     return "?" + "&".join(parts) if parts else ""
 
 
-def _get(url):
+def _get(url, account=None):
     """One authed GET (Sheets or Drive base) with bounded 429 backoff
     → {ok, body} | {ok: False, error, status?}."""
+    cred = _auth.cred(account)
     for attempt in range(_MAX_RETRIES + 1):
         try:
-            resp = http.get(url, timeout=_TIMEOUT_S, credential=_CRED)  # noqa: F821 - guest global
+            resp = http.get(url, timeout=_TIMEOUT_S, credential=cred)  # noqa: F821 - guest global
         except EffectError as e:  # noqa: F821 - guest global
             msg = str(e)
             if msg.startswith(_AUTH_PREFIXES):
@@ -82,16 +79,18 @@ def _get(url):
             effect("sleep", {"seconds": min(max(wait, 2 ** attempt), 60)})  # noqa: F821 - guest global
             continue
         if resp.status >= 300:
+            acct_arg = f'account="{account}"' if account else ""
             if resp.status == 401:
                 return {"ok": False, "status": 401,
-                        "error": "Sheets rejected the token (HTTP 401) — run "
-                                 "googleAuth.connect() in a user-facing turn to reauthorize."}
+                        "error": f"Sheets rejected the token (HTTP 401) — run "
+                                 f"googleAuth.connect({acct_arg}) in a user-facing turn "
+                                 f"to reauthorize."}
             if resp.status == 403:
                 return {"ok": False, "status": 403,
-                        "error": "Sheets denied access (HTTP 403) — the grant is likely "
+                        "error": f"Sheets denied access (HTTP 403) — the grant is likely "
                                  "missing the spreadsheets.readonly or "
                                  "drive.metadata.readonly scope; re-run "
-                                 "googleAuth.connect() to extend consent."}
+                                 f"googleAuth.connect({acct_arg}) to extend consent."}
             try:
                 api_msg = (resp.json().get("error") or {}).get("message") or f"HTTP {resp.status}"
             except (ValueError, AttributeError):
@@ -105,7 +104,7 @@ def _get(url):
 
 
 @span("googleSheets.list_spreadsheets", kind="getter")  # noqa: F821 - guest global
-def list_spreadsheets(page_size=None, page_token=None, query=None):
+def list_spreadsheets(page_size=None, page_token=None, query=None, account=None):
     """The user's Google Sheets files, newest modified first → {ok, files, nextPageToken}.
 
     Discovery via Drive files.list; files are {id, name, modifiedTime}
@@ -120,7 +119,8 @@ def list_spreadsheets(page_size=None, page_token=None, query=None):
                                  "fields": "nextPageToken,files(id,name,modifiedTime)",
                                  "pageSize": _clamp_page_size(page_size),
                                  "pageToken": page_token,
-                                 "orderBy": "modifiedTime desc"}))
+                                 "orderBy": "modifiedTime desc"}),
+             account=account)
     if not r["ok"]:
         return r
     b = r["body"] or {}
@@ -129,7 +129,7 @@ def list_spreadsheets(page_size=None, page_token=None, query=None):
 
 
 @span("googleSheets.get_spreadsheet", kind="getter")  # noqa: F821 - guest global
-def get_spreadsheet(spreadsheet_id):
+def get_spreadsheet(spreadsheet_id, account=None):
     """Metadata only: title + tabs with grid sizes → {ok, spreadsheetId, title, sheets}.
 
     sheets are {title, sheetId, rows, cols} — title/rows/cols are
@@ -140,7 +140,8 @@ def get_spreadsheet(spreadsheet_id):
         return {"ok": False, "error": "spreadsheet_id is required"}
     r = _get(_SHEETS_BASE + "/" + _quote(spreadsheet_id) + _qs({
         "fields": "spreadsheetId,properties.title,"
-                  "sheets.properties(title,sheetId,gridProperties)"}))
+                  "sheets.properties(title,sheetId,gridProperties)"}),
+        account=account)
     if not r["ok"]:
         return r
     b = r["body"] or {}
@@ -156,7 +157,7 @@ def get_spreadsheet(spreadsheet_id):
 
 
 @span("googleSheets.get_values", kind="getter")  # noqa: F821 - guest global
-def get_values(spreadsheet_id, range, unformatted=False):
+def get_values(spreadsheet_id, range, unformatted=False, account=None):
     """One A1 range as a 2-D array → {ok, range, values}.
 
     range is A1 notation ("Sheet1!A1:D50", or "Sheet1" for the whole
@@ -172,7 +173,8 @@ def get_values(spreadsheet_id, range, unformatted=False):
     r = _get(_SHEETS_BASE + "/" + _quote(spreadsheet_id) + "/values/" + _quote(range)
              + _qs({"valueRenderOption":
                     "UNFORMATTED_VALUE" if unformatted else "FORMATTED_VALUE",
-                    "dateTimeRenderOption": "FORMATTED_STRING"}))
+                    "dateTimeRenderOption": "FORMATTED_STRING"}),
+             account=account)
     if not r["ok"]:
         return r
     b = r["body"] or {}
@@ -180,7 +182,7 @@ def get_values(spreadsheet_id, range, unformatted=False):
 
 
 @span("googleSheets.batch_get_values", kind="getter")  # noqa: F821 - guest global
-def batch_get_values(spreadsheet_id, ranges, unformatted=False):
+def batch_get_values(spreadsheet_id, ranges, unformatted=False, account=None):
     """Several A1 ranges in one call → {ok, valueRanges: [{range, values}]}.
 
     Cheaper than N get_values — one request against the per-user read
@@ -198,7 +200,8 @@ def batch_get_values(spreadsheet_id, ranges, unformatted=False):
              + _qs({"ranges": ranges,
                     "valueRenderOption":
                     "UNFORMATTED_VALUE" if unformatted else "FORMATTED_VALUE",
-                    "dateTimeRenderOption": "FORMATTED_STRING"}))
+                    "dateTimeRenderOption": "FORMATTED_STRING"}),
+             account=account)
     if not r["ok"]:
         return r
     out = [{"range": (vr or {}).get("range") or "", "values": (vr or {}).get("values") or []}
@@ -207,7 +210,8 @@ def batch_get_values(spreadsheet_id, ranges, unformatted=False):
 
 
 @span("googleSheets.read_sheet_as_objects", kind="getter")  # noqa: F821 - guest global
-def read_sheet_as_objects(spreadsheet_id, range, header_row=None, unformatted=False):
+def read_sheet_as_objects(spreadsheet_id, range, header_row=None,
+                          unformatted=False, account=None):
     """A range as header-mapped records → {ok, range, headers, records}.
 
     headers/records are derived: header_row (1-based WITHIN the
@@ -215,7 +219,7 @@ def read_sheet_as_objects(spreadsheet_id, range, header_row=None, unformatted=Fa
     to col1, col2, …), rows after it become records. Short rows pad
     against the header length (Google drops trailing empties) so keys
     never misalign. unformatted as in get_values."""
-    got = get_values(spreadsheet_id, range, unformatted=unformatted)
+    got = get_values(spreadsheet_id, range, unformatted=unformatted, account=account)
     if not got["ok"]:
         return got
     values = got.get("values") or []
@@ -240,4 +244,5 @@ def main(args):
     args = args if isinstance(args, dict) else {}
     return list_spreadsheets(page_size=args.get("page_size"),
                              page_token=args.get("page_token"),
-                             query=args.get("query"))
+                             query=args.get("query"),
+                             account=args.get("account"))

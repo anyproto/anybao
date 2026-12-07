@@ -34,8 +34,9 @@ class FakeGoogle:
     the managed credential ref on every http request; an Exception
     value is raised host-side → guest EffectError."""
 
-    def __init__(self, routes):
+    def __init__(self, routes, expected_cred=CRED):
         self.routes = list(routes)
+        self.expected_cred = expected_cred
         self.requests = []
         self.slept = []
 
@@ -45,7 +46,7 @@ class FakeGoogle:
             return {"slept": payload["seconds"]}
         assert name == "http.get", f"unexpected effect {name}"
         # tokens never cross the boundary — only the managed ref does
-        assert payload["credential"] == CRED
+        assert payload["credential"] == self.expected_cred
         self.requests.append(payload)
         url = payload["url"]
         for pattern, resp in self.routes:
@@ -56,8 +57,8 @@ class FakeGoogle:
         raise AssertionError(f"no route for {url}")
 
 
-def load(routes):
-    fake = FakeGoogle(routes)
+def load(routes, expected_cred=CRED):
+    fake = FakeGoogle(routes, expected_cred=expected_cred)
     gs = connector_kernel(effect=fake).use("googleSheets@v1")
     return gs, fake
 
@@ -210,3 +211,13 @@ def test_read_sheet_as_objects_header_row_offset():
     out = gs.read_sheet_as_objects("1BxSheetA", "Sheet1", header_row=2)
     assert out["headers"] == ["Name", "Score"]
     assert out["records"] == [{"Name": "ada", "Score": "10"}]
+
+
+def test_account_routes_slotted_credential():
+    work_cred = {"ref": "connector.oauth.google.work",
+                 "header": "Authorization", "prefix": "Bearer "}
+    gs, fake = load([("drive/v3/files", ok({"files": []}))],
+                    expected_cred=work_cred)
+    out = gs.list_spreadsheets(account="work")
+    assert out == {"ok": True, "files": [], "nextPageToken": None}
+    assert fake.requests[0]["credential"] == work_cred

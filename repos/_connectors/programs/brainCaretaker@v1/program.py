@@ -172,12 +172,34 @@ def _sync_state(space):
     # type the space lacks raises
     if not any(t.get("xKey") == "sync_state" for t in _any.list_types(space)):
         return None
-    rows = _any.query_objects(space, filter={"any.type": "sync_state"}, limit=10)
-    return max(rows, key=lambda r: ts_s(r.get("modifiedAt")) or 0) if rows else None  # noqa: F821
+    rows = _any.query_objects(space, filter={"any.type": "sync_state"}, limit=50)
+    if not rows:
+        return None
+    by_slot = {}
+    for r in rows:
+        acct = ((r.get("sync_state") or {}).get("account") or "").strip().lower()
+        prev = by_slot.get(acct)
+        if prev is None or (ts_s(r.get("modifiedAt")) or 0) > (ts_s(prev.get("modifiedAt")) or 0):  # noqa: F821
+            by_slot[acct] = r
+    if len(by_slot) == 1:
+        return next(iter(by_slot.values()))
+    return [by_slot[k] for k in sorted(by_slot)]
 
 
 def _credential():
-    connected = (use("googleAuth@v1").status() or {}).get("connected")  # noqa: F821
+    st = use("googleAuth@v1").status() or {}  # noqa: F821
+    accounts = st.get("accounts")
+    if isinstance(accounts, list) and any(
+        isinstance(a, dict) and a.get("slot") for a in accounts
+    ):
+        out = {
+            ((a.get("slot") or "").strip().lower()): bool(a.get("connected"))
+            for a in accounts if isinstance(a, dict)
+        }
+        if "" not in out and isinstance(st.get("connected"), bool):
+            out[""] = st["connected"]
+        return out
+    connected = st.get("connected")
     return connected if isinstance(connected, bool) else UNAVAILABLE
 
 
@@ -341,10 +363,7 @@ def _mail_paused(snap):
     return trig is not None and not _enabled(trig) and trig.get("lastStatus") != STOPPED
 
 
-def grade_mail_stale(snap):
-    if _mail_paused(snap):
-        return []
-    sync, credential = snap["syncState"], snap["credential"]
+def _grade_one_mail_sync(snap, sync, cred):
     state = (sync.get("sync_state") or {}) if isinstance(sync, dict) else {}
     if sync == UNAVAILABLE:
         modified, since = UNAVAILABLE, None
@@ -354,8 +373,8 @@ def grade_mail_stale(snap):
         modified = _secs(sync.get("modifiedAt"))
         since = modified
     by_age = since is not None and _age(snap, since) > MAIL_STALE_S
-    if credential is not False and not by_age:
-        return []
+    if cred is not False and not by_age:
+        return None
     tid = _mail_trigger_id(snap["brainStatus"])
     run = snap["runs"].get(tid) if isinstance(tid, str) else tid
     if isinstance(run, dict):
@@ -365,11 +384,34 @@ def grade_mail_stale(snap):
         last_status = (trig or {}).get("lastStatus")
     else:
         last_status = UNAVAILABLE
-    return [_fault("mail_stale", state.get("mailbox_id") or "mail", {
-        "syncStateModifiedAt": modified, "credentialConnected": credential,
+    return _fault("mail_stale", state.get("mailbox_id") or "mail", {
+        "syncStateModifiedAt": modified, "credentialConnected": cred,
         "cursor": state.get("cursor") if isinstance(sync, dict) else sync,
         "skippedCount": state.get("skipped_count") if isinstance(sync, dict) else sync,
-        "mailTriggerId": tid, "lastRunStatus": last_status})]
+        "mailTriggerId": tid, "lastRunStatus": last_status})
+
+
+def grade_mail_stale(snap):
+    if _mail_paused(snap):
+        return []
+    sync, credential = snap["syncState"], snap["credential"]
+    if isinstance(sync, list):
+        faults = []
+        for item in sync:
+            acct = ((item.get("sync_state") or {}).get("account") or "").strip().lower()
+            cred = credential.get(acct, False) if isinstance(credential, dict) else credential
+            fault = _grade_one_mail_sync(snap, item, cred)
+            if fault is not None:
+                faults.append(fault)
+        return faults
+    if isinstance(credential, dict):
+        acct = ((sync.get("sync_state") or {}).get("account") or "").strip().lower() if isinstance(
+            sync, dict) else ""
+        cred = credential.get(acct, any(credential.values()) if not acct else False)
+    else:
+        cred = credential
+    fault = _grade_one_mail_sync(snap, sync, cred)
+    return [fault] if fault is not None else []
 
 
 def grade_exclusions_unreadable(snap):
