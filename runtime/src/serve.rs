@@ -2779,6 +2779,7 @@ fn boot_on_space(
                 if k.starts_with(crate::oauth::OAUTH_REF_PREFIX)
                     && (k.ends_with(".granted_scopes")
                         || k.ends_with(".account")
+                        || k.ends_with(".draft_events")
                         || k.ends_with(".client_id")
                         || k.ends_with(".client_secret"))
                 {

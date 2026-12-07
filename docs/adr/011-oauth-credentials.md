@@ -97,6 +97,13 @@ PKCE S256 is unconditional for every provider. No descriptor flag
 disables it; a provider that cannot accept a `code_challenge` ignores
 it harmlessly.
 
+**Amended 2026-12-05:** Descriptors may carry an optional typed
+`write_policy` (e.g. `"google_drafts_only"` ->
+`oauth_policy::WritePolicy::GoogleDraftsOnly`), enforced in `sys_http`
+before token resolution/injection so write-capable scopes (such as
+`gmail.compose` and `calendar.events`) can be restricted host-side to
+safe endpoints.
+
 ### 3. Managed credential refs (amends ADR-008 §1)
 
 A ref is now one of two kinds, distinguished by the ref namespace, not
@@ -122,6 +129,14 @@ by a new store:
     authentication factor in any decision here.
   - `.granted_scopes` / `.account` — non-secret grant metadata, synced
     `value` (they are useful in the UI and carry no authority).
+
+**Amended 2026-12-05:** Managed handles also accept an optional account
+slot suffix, `connector.oauth.<provider>.<slot>` (1..=32 `[a-z0-9_-]`,
+excluding reserved sub-ref names). Each slot isolates its own `.refresh`,
+`.granted_scopes`, `.account`, `.draft_events`, access-token cache entry,
+refresh flight gate, and consent flow, while falling back to the
+provider root's `.client_id` / `.client_secret` and host-binding
+allowlist.
 
 Access tokens are held **only in host memory** — the managed OAuth
 state shared across runs, keyed by ref, with expiry. (Shared, not

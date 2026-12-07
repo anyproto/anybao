@@ -15,8 +15,86 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Managed refs live under this namespace; the suffix is the provider
-/// handle, dotted sub-refs are its stored pieces (ADR-011 §3).
+/// handle (optionally `<provider>.<slot>` for multi-account), dotted
+/// sub-refs are its stored pieces (ADR-011 §3).
 pub const OAUTH_REF_PREFIX: &str = "connector.oauth.";
+
+/// Sub-ref names stored under a handle — disallowed as account slot names
+/// so a slot never collides with host-internal token/metadata keys.
+const RESERVED_SUBREFS: &[&str] = &[
+    "refresh",
+    "client_id",
+    "client_secret",
+    "granted_scopes",
+    "account",
+    "draft_events",
+];
+
+/// Validate and normalize an optional account slot name.
+/// `None` or whitespace-only returns `Ok(None)` (the default slot).
+pub fn validate_account(account: Option<&str>) -> Result<Option<String>, EffectFailure> {
+    let Some(raw) = account else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let norm = trimmed.to_ascii_lowercase();
+    if norm.len() > 32
+        || !norm
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return Err(fail(
+            "invalid_account",
+            format!(
+                "invalid oauth account slot {raw:?} — use 1..=32 ASCII letters, digits, '-' or '_'"
+            ),
+        ));
+    }
+    if RESERVED_SUBREFS.contains(&norm.as_str()) {
+        return Err(fail(
+            "invalid_account",
+            format!("oauth account slot {raw:?} is a reserved sub-ref name"),
+        ));
+    }
+    Ok(Some(norm))
+}
+
+/// Build the managed credential handle for `(provider, account)`.
+pub fn handle_for(provider: &str, account: Option<&str>) -> String {
+    match account {
+        Some(slot) if !slot.is_empty() => format!("{OAUTH_REF_PREFIX}{provider}.{slot}"),
+        _ => format!("{OAUTH_REF_PREFIX}{provider}"),
+    }
+}
+
+/// Parse a managed OAuth credential ref (`connector.oauth.<provider>` or
+/// `connector.oauth.<provider>.<slot>`) into `(provider, Option<slot>)`.
+/// Rejects sub-refs (`.refresh`, `.work.refresh`, etc.) to preserve custody.
+pub fn parse_handle<'a>(
+    r: &'a str,
+    providers: &BTreeMap<String, ProviderDescriptor>,
+) -> Option<(&'a str, Option<&'a str>)> {
+    let rest = r.strip_prefix(OAUTH_REF_PREFIX)?;
+    if let Some((provider, slot)) = rest.split_once('.') {
+        if !providers.contains_key(provider)
+            || slot.is_empty()
+            || slot.contains('.')
+            || slot.len() > 32
+            || !slot
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+            || RESERVED_SUBREFS.contains(&slot)
+        {
+            return None;
+        }
+        Some((provider, Some(slot)))
+    } else {
+        providers.contains_key(rest).then_some((rest, None))
+    }
+}
 
 /// Built-in provider table (ADR-011 §2) — host-only data, never merged
 /// into guest-readable config (the MODEL_PRICING route, not the
@@ -52,6 +130,8 @@ pub struct ProviderDescriptor {
     pub rotates_refresh_token: bool,
     #[serde(default = "client_auth_default")]
     pub client_auth: String,
+    #[serde(default)]
+    pub write_policy: Option<crate::oauth_policy::WritePolicy>,
 }
 
 fn client_auth_default() -> String {
@@ -120,6 +200,7 @@ struct ConsentFlow {
 /// What the receiver thread needs from its spawn site.
 struct FlowParams {
     provider: String,
+    handle: String,
     desc: ProviderDescriptor,
     redirect_uri: String,
     verifier: String,
@@ -142,8 +223,8 @@ pub struct OauthState {
     tokens: Mutex<BTreeMap<String, CachedToken>>,
     /// Per-ref single-flight refresh gate (ADR-011 §6).
     flight: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
-    /// Pending consent flows by provider (ADR-011 §5): a concurrent
-    /// connect JOINS the flow here instead of spawning a second
+    /// Pending consent flows by handle ref (`connector.oauth.<provider>[.<slot>]`):
+    /// a concurrent connect JOINS the flow here instead of spawning a second
     /// receiver; entries leave on completion.
     flows: Mutex<BTreeMap<String, Arc<ConsentFlow>>>,
     /// Non-secret grant metadata by sub-ref (`.granted_scopes` /
@@ -230,6 +311,18 @@ impl OauthState {
         bundled.or_else(|| self.secret(key))
     }
 
+    /// Look up client_id / client_secret for `handle`, falling back to the
+    /// shared provider base handle (`connector.oauth.<provider>.<sub_ref>`).
+    fn client_for(&self, handle: &str, provider: &str, sub: &str) -> Option<String> {
+        let specific = format!("{handle}.{sub}");
+        let shared = format!("{OAUTH_REF_PREFIX}{provider}.{sub}");
+        self.client_value(&specific).or_else(|| {
+            (specific != shared)
+                .then(|| self.client_value(&shared))
+                .flatten()
+        })
+    }
+
     /// Grant metadata loaded back from the store at boot (serve).
     pub fn seed_meta(&self, key: &str, value: Value) {
         self.meta
@@ -290,26 +383,185 @@ impl OauthState {
             .clone()
     }
 
+    fn draft_events_key(handle: &str) -> String {
+        format!("{handle}.draft_events")
+    }
+
+    fn draft_event_entry(cal_id: &str, event_id: &str) -> String {
+        format!("{cal_id}/{event_id}")
+    }
+
+    /// Normalize a Calendar path segment (`"primary"`, the handle's own email,
+    /// percent-escapes, and email case) to a single canonical key so drafts
+    /// created on `"primary"` match patches/deletes targeting the user's email
+    /// calendar ID and vice versa.
+    fn canonical_calendar_id(&self, handle: &str, raw_cal_id: &str) -> String {
+        let decoded = percent_decode_path_segment(raw_cal_id);
+        let trimmed = decoded.trim();
+        if trimmed.eq_ignore_ascii_case("primary") {
+            return "primary".to_string();
+        }
+        let acct_key = format!("{handle}.account");
+        let matches_account = {
+            let meta = self.meta.lock().expect("oauth meta lock poisoned");
+            meta.get(&acct_key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|acct| !acct.is_empty() && trimmed.eq_ignore_ascii_case(acct))
+        };
+        if matches_account {
+            "primary".to_string()
+        } else if trimmed.contains('@') {
+            trimmed.to_ascii_lowercase()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
+    pub fn is_draft_event(&self, handle: &str, cal_id: &str, event_id: &str) -> bool {
+        let canon_cal = self.canonical_calendar_id(handle, cal_id);
+        let entry = Self::draft_event_entry(&canon_cal, event_id);
+        let key = Self::draft_events_key(handle);
+        self.meta
+            .lock()
+            .expect("oauth meta lock poisoned")
+            .get(&key)
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(entry.as_str())))
+    }
+
+    pub fn record_draft_event(&self, handle: &str, cal_id: &str, event_id: &str) {
+        const DRAFT_EVENTS_CAP: usize = 500;
+        let canon_cal = self.canonical_calendar_id(handle, cal_id);
+        let entry = Self::draft_event_entry(&canon_cal, event_id);
+        let key = Self::draft_events_key(handle);
+        let updated = {
+            let mut meta = self.meta.lock().expect("oauth meta lock poisoned");
+            let mut items: Vec<String> = meta
+                .get(&key)
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .filter(|s| s != &entry)
+                        .collect()
+                })
+                .unwrap_or_default();
+            items.push(entry);
+            if items.len() > DRAFT_EVENTS_CAP {
+                let drop_n = items.len() - DRAFT_EVENTS_CAP;
+                items.drain(..drop_n);
+            }
+            let val = json!(items);
+            meta.insert(key.clone(), val.clone());
+            val
+        };
+        if let Some(p) = &self.persist {
+            if let Err(e) = p.persist_meta(&key, &updated) {
+                tracing::warn!("oauth: could not persist {key} ({e})");
+            }
+        }
+    }
+
+    pub fn remove_draft_event(&self, handle: &str, cal_id: &str, event_id: &str) {
+        let canon_cal = self.canonical_calendar_id(handle, cal_id);
+        let entry = Self::draft_event_entry(&canon_cal, event_id);
+        let key = Self::draft_events_key(handle);
+        let updated = {
+            let mut meta = self.meta.lock().expect("oauth meta lock poisoned");
+            let Some(arr) = meta.get(&key).and_then(Value::as_array) else {
+                return;
+            };
+            let items: Vec<String> = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .filter(|s| s != &entry)
+                .collect();
+            if items.len() == arr.len() {
+                return;
+            }
+            if items.is_empty() {
+                meta.remove(&key);
+                Value::Null
+            } else {
+                let val = json!(items);
+                meta.insert(key.clone(), val.clone());
+                val
+            }
+        };
+        if let Some(p) = &self.persist {
+            if let Err(e) = p.persist_meta(&key, &updated) {
+                tracing::warn!("oauth: could not persist {key} ({e})");
+            }
+        }
+    }
+
+    fn write_policy_for(&self, handle: &str) -> Option<crate::oauth_policy::WritePolicy> {
+        let (provider, _) = parse_handle(handle, &self.providers)?;
+        self.providers.get(provider).and_then(|d| d.write_policy)
+    }
+
+    pub fn has_write_policy(&self, handle: &str) -> bool {
+        self.write_policy_for(handle).is_some()
+    }
+
+    pub fn check_http_request(
+        &self,
+        handle: &str,
+        verb: &str,
+        parsed_url: &url::Url,
+        headers: Option<&serde_json::Map<String, Value>>,
+        wire_body: Option<&[u8]>,
+    ) -> Result<(), EffectFailure> {
+        let Some(policy) = self.write_policy_for(handle) else {
+            return Ok(());
+        };
+        crate::oauth_policy::check_request(
+            policy, self, handle, verb, parsed_url, headers, wire_body,
+        )
+    }
+
+    pub fn note_http_response(
+        &self,
+        handle: &str,
+        verb: &str,
+        parsed_url: &url::Url,
+        status: u16,
+        resp_body: &[u8],
+    ) {
+        let Some(policy) = self.write_policy_for(handle) else {
+            return;
+        };
+        crate::oauth_policy::note_response(
+            policy, self, handle, verb, parsed_url, status, resp_body,
+        )
+    }
+
     /// The refresh-token exchange (ADR-011 §6): rotation-safe persist
     /// (new refresh token stored BEFORE the new access token is
     /// published), `invalid_grant` handled as a lifecycle event.
     /// Returns the effect output `{ok, expiresAt, scope, rotated}` —
     /// no token material.
-    pub fn refresh(&self, provider: &str) -> Result<Value, EffectFailure> {
+    pub fn refresh(&self, provider: &str, account: Option<&str>) -> Result<Value, EffectFailure> {
         let desc = self
             .providers
             .get(provider)
             .ok_or_else(|| fail("not_configured", format!("no oauth provider {provider:?}")))?;
-        let handle = format!("{OAUTH_REF_PREFIX}{provider}");
+        let slot = validate_account(account)?;
+        let handle = handle_for(provider, slot.as_deref());
         let refresh_ref = format!("{handle}.refresh");
+        let label = match slot.as_deref() {
+            Some(s) => format!("{provider} ({s})"),
+            None => provider.to_string(),
+        };
         let refresh_token = self.secret(&refresh_ref).ok_or_else(|| {
             fail(
                 "not_connected",
-                format!("{provider} is not connected — run the provider's connect first"),
+                format!("{label} is not connected — run the provider's connect first"),
             )
         })?;
         let client_id = self
-            .client_value(&format!("{handle}.client_id"))
+            .client_for(&handle, provider, "client_id")
             .ok_or_else(|| {
                 fail(
                     "not_configured",
@@ -319,7 +571,7 @@ impl OauthState {
         // A Desktop-client secret is a public-client secret (ADR-011 §3):
         // sent when present, proves nothing, never required.
         let client_secret = self
-            .client_value(&format!("{handle}.client_secret"))
+            .client_for(&handle, provider, "client_secret")
             .unwrap_or_default();
         if desc.client_auth != "post_body" {
             return Err(fail(
@@ -346,15 +598,15 @@ impl OauthState {
                 if err_code == "invalid_grant" {
                     // lifecycle, not a bug (ADR-011 §6): revoked, expired,
                     // 7-day Testing cap, ~6mo idle — drop it, ask to re-consent
-                    if let Err(e) = self.drop_grant(provider) {
+                    if let Err(e) = self.drop_grant(provider, slot.as_deref()) {
                         // the dead token stays in the row; the next
                         // refresh fails the same way — loud, not wrong
-                        tracing::warn!("oauth: could not delete dead {provider} token ({e})");
+                        tracing::warn!("oauth: could not delete dead {label} token ({e})");
                     }
                     return Err(fail(
                         "oauth_reconsent_required",
                         format!(
-                            "{provider} refresh token is no longer valid \
+                            "{label} refresh token is no longer valid \
                              (invalid_grant) — re-run the provider's connect"
                         ),
                     ));
@@ -417,11 +669,12 @@ impl OauthState {
     pub fn connect(
         self: &Arc<Self>,
         provider: &str,
+        account: Option<&str>,
         scopes: Option<Vec<String>>,
         timeout_s: Option<f64>,
         // the connector-bundled OAuth client (public client, ADR-011 §3):
-        // remembered as non-secret metadata so refresh-at-injection works
-        // after a restart without a guest call
+        // remembered as non-secret metadata under the base provider handle so
+        // refresh-at-injection works after a restart for all account slots
         client: Option<(String, String)>,
     ) -> Result<Value, EffectFailure> {
         let desc = self
@@ -429,10 +682,12 @@ impl OauthState {
             .get(provider)
             .cloned()
             .ok_or_else(|| fail("not_configured", format!("no oauth provider {provider:?}")))?;
-        let handle = format!("{OAUTH_REF_PREFIX}{provider}");
+        let slot = validate_account(account)?;
+        let base_handle = format!("{OAUTH_REF_PREFIX}{provider}");
+        let handle = handle_for(provider, slot.as_deref());
         if let Some((id, secret)) = client.filter(|(id, _)| !id.is_empty()) {
             for (sub, v) in [("client_id", id), ("client_secret", secret)] {
-                let key = format!("{handle}.{sub}");
+                let key = format!("{base_handle}.{sub}");
                 let changed = self
                     .meta
                     .lock()
@@ -451,25 +706,25 @@ impl OauthState {
             }
         }
         let client_id = self
-            .client_value(&format!("{handle}.client_id"))
+            .client_for(&handle, provider, "client_id")
             .ok_or_else(|| {
                 fail(
                     "not_configured",
                     format!(
                         "no OAuth client for {provider} — the connector must pass \
                          client_id (and client_secret) to connect(); a self-hosted \
-                         override can be entered in Credentials as {handle}.client_id"
+                         override can be entered in Credentials as {base_handle}.client_id"
                     ),
                 )
             })?;
 
         let flow = {
             let mut flows = self.flows.lock().expect("oauth flows lock poisoned");
-            match flows.get(provider) {
+            match flows.get(&handle) {
                 Some(f) => f.clone(), // join the pending flow (§5)
                 None => {
-                    let f = self.spawn_flow(provider, &desc, &client_id, scopes)?;
-                    flows.insert(provider.to_string(), f.clone());
+                    let f = self.spawn_flow(provider, &handle, &desc, &client_id, scopes)?;
+                    flows.insert(handle.clone(), f.clone());
                     f
                 }
             }
@@ -483,18 +738,26 @@ impl OauthState {
         loop {
             match &*st {
                 FlowState::Done(Ok(o)) => {
-                    return Ok(json!({"ok": true, "provider": provider,
-                                     "grantedScopes": o.granted_scopes,
-                                     "account": o.account}));
+                    let mut out = json!({"ok": true, "provider": provider,
+                                         "grantedScopes": o.granted_scopes,
+                                         "account": o.account});
+                    if let Some(s) = &slot {
+                        out["slot"] = json!(s);
+                    }
+                    return Ok(out);
                 }
                 FlowState::Done(Err((t, m))) => return Err(fail(t, m.clone())),
                 FlowState::Pending => {}
             }
             if Instant::now() >= deadline || self.shutdown.load(Ordering::Relaxed) {
+                let label = match slot.as_deref() {
+                    Some(s) => format!("{provider} ({s})"),
+                    None => provider.to_string(),
+                };
                 return Err(fail(
                     "consent_timeout",
                     format!(
-                        "consent for {provider} is still pending — the browser \
+                        "consent for {label} is still pending — the browser \
                          window stays valid ~5 minutes; poll oauth.status"
                     ),
                 ));
@@ -507,31 +770,23 @@ impl OauthState {
         }
     }
 
-    /// `oauth.status` (ADR-011 §5): state only, no network.
-    pub fn status(&self, provider: &str) -> Result<Value, EffectFailure> {
-        if !self.providers.contains_key(provider) {
-            return Err(fail(
-                "not_configured",
-                format!("no oauth provider {provider:?}"),
-            ));
-        }
-        let handle = format!("{OAUTH_REF_PREFIX}{provider}");
-        let connected = self.secret(&format!("{handle}.refresh")).is_some();
-        // pending = a flow entry whose outcome is not in yet. The receiver
-        // thread marks Done and notifies BEFORE it drops the map entry, so
-        // a status read right after connect() returns can still see the
-        // entry — that window is not "pending".
-        let pending = self
-            .flows
+    fn slot_pending(&self, handle: &str) -> bool {
+        self.flows
             .lock()
             .expect("oauth flows lock poisoned")
-            .get(provider)
+            .get(handle)
             .is_some_and(|f| {
                 matches!(
                     *f.state.lock().expect("oauth flow lock poisoned"),
                     FlowState::Pending
                 )
-            });
+            })
+    }
+
+    fn slot_status_summary(&self, provider: &str, slot: Option<&str>) -> Value {
+        let handle = handle_for(provider, slot);
+        let connected = self.secret(&format!("{handle}.refresh")).is_some();
+        let pending = self.slot_pending(&handle);
         let meta = self.meta.lock().expect("oauth meta lock poisoned");
         let scopes = meta
             .get(&format!("{handle}.granted_scopes"))
@@ -541,6 +796,85 @@ impl OauthState {
             .get(&format!("{handle}.account"))
             .cloned()
             .unwrap_or(Value::Null);
+        json!({
+            "slot": slot,
+            "ref": handle,
+            "connected": connected,
+            "pending": pending,
+            "account": account,
+            "scopes": scopes,
+        })
+    }
+
+    fn known_slots(&self, provider: &str) -> Vec<Option<String>> {
+        let base = format!("{OAUTH_REF_PREFIX}{provider}");
+        let mut slots = std::collections::BTreeSet::<Option<String>>::new();
+        let mut consider_key = |k: &str| {
+            let Some(rest) = k.strip_prefix(&base) else {
+                return;
+            };
+            let Some(tail) = rest.strip_prefix('.') else {
+                return;
+            };
+            if matches!(tail, "refresh" | "granted_scopes" | "account") {
+                slots.insert(None);
+            } else if let Some((slot, sub)) = tail.split_once('.') {
+                if matches!(sub, "refresh" | "granted_scopes" | "account")
+                    && !RESERVED_SUBREFS.contains(&slot)
+                    && !slot.is_empty()
+                {
+                    slots.insert(Some(slot.to_string()));
+                }
+            }
+        };
+        for k in self.meta.lock().expect("oauth meta lock poisoned").keys() {
+            consider_key(k);
+        }
+        for k in self
+            .secrets
+            .lock()
+            .expect("oauth secrets lock poisoned")
+            .keys()
+        {
+            consider_key(k);
+        }
+        for h in self.flows.lock().expect("oauth flows lock poisoned").keys() {
+            if let Some((_, slot)) = parse_handle(h, &self.providers) {
+                if h == &base || h.starts_with(&format!("{base}.")) {
+                    slots.insert(slot.map(str::to_string));
+                }
+            }
+        }
+        slots.into_iter().collect()
+    }
+
+    /// `oauth.status` (ADR-011 §5): state only, no network.
+    pub fn status(&self, provider: &str, account: Option<&str>) -> Result<Value, EffectFailure> {
+        if !self.providers.contains_key(provider) {
+            return Err(fail(
+                "not_configured",
+                format!("no oauth provider {provider:?}"),
+            ));
+        }
+        let slot = validate_account(account)?;
+        let handle = handle_for(provider, slot.as_deref());
+        let connected = self.secret(&format!("{handle}.refresh")).is_some();
+        // pending = a flow entry whose outcome is not in yet. The receiver
+        // thread marks Done and notifies BEFORE it drops the map entry, so
+        // a status read right after connect() returns can still see the
+        // entry — that window is not "pending".
+        let pending = self.slot_pending(&handle);
+        let (scopes, acct_email) = {
+            let meta = self.meta.lock().expect("oauth meta lock poisoned");
+            (
+                meta.get(&format!("{handle}.granted_scopes"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                meta.get(&format!("{handle}.account"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            )
+        };
         let expires_at = self
             .tokens
             .lock()
@@ -548,24 +882,44 @@ impl OauthState {
             .get(&handle)
             .map(|t| json!(t.expires_at))
             .unwrap_or(Value::Null);
-        Ok(json!({"connected": connected, "pending": pending,
-                  "scopes": scopes, "account": account,
-                  "expiresAt": expires_at}))
+        let mut out = json!({"connected": connected, "pending": pending,
+                             "scopes": scopes, "account": acct_email,
+                             "expiresAt": expires_at});
+        if let Some(s) = &slot {
+            out["slot"] = json!(s);
+        } else {
+            let accounts: Vec<Value> = self
+                .known_slots(provider)
+                .into_iter()
+                .map(|s| self.slot_status_summary(provider, s.as_deref()))
+                .filter(|entry| {
+                    entry["connected"] == json!(true) || entry["pending"] == json!(true)
+                })
+                .collect();
+            out["accounts"] = json!(accounts);
+        }
+        Ok(out)
     }
 
     /// `oauth.disconnect` (ADR-011 §8): provider-side revoke
     /// (best-effort — the part that actually ends access) + local
     /// delete, and cancel any pending flow.
-    pub fn disconnect(&self, provider: &str) -> Result<Value, EffectFailure> {
+    pub fn disconnect(
+        &self,
+        provider: &str,
+        account: Option<&str>,
+    ) -> Result<Value, EffectFailure> {
         let desc = self
             .providers
             .get(provider)
             .ok_or_else(|| fail("not_configured", format!("no oauth provider {provider:?}")))?;
+        let slot = validate_account(account)?;
+        let handle = handle_for(provider, slot.as_deref());
         if let Some(flow) = self
             .flows
             .lock()
             .expect("oauth flows lock poisoned")
-            .remove(provider)
+            .remove(&handle)
         {
             let mut st = flow.state.lock().expect("oauth flow lock poisoned");
             if matches!(*st, FlowState::Pending) {
@@ -576,7 +930,6 @@ impl OauthState {
                 flow.cond.notify_all();
             }
         }
-        let handle = format!("{OAUTH_REF_PREFIX}{provider}");
         let refresh = self.secret(&format!("{handle}.refresh"));
         let mut revoked = false;
         if let Some(tok) = &refresh {
@@ -586,11 +939,15 @@ impl OauthState {
                     .is_ok_and(|(code, _)| code < 400);
             }
         }
-        if let Err(e) = self.drop_grant(provider) {
+        if let Err(e) = self.drop_grant(provider, slot.as_deref()) {
+            let label = match slot.as_deref() {
+                Some(s) => format!("{provider} ({s})"),
+                None => provider.to_string(),
+            };
             return Err(fail(
                 "disconnect_failed",
                 format!(
-                    "{provider}: provider revoke {} but the stored refresh token \
+                    "{label}: provider revoke {} but the stored refresh token \
                      could not be deleted ({e}) — retry disconnect",
                     if revoked {
                         "succeeded"
@@ -602,7 +959,7 @@ impl OauthState {
         }
         {
             let mut meta = self.meta.lock().expect("oauth meta lock poisoned");
-            for sub in ["granted_scopes", "account"] {
+            for sub in ["granted_scopes", "account", "draft_events"] {
                 let key = format!("{handle}.{sub}");
                 if meta.remove(&key).is_some() {
                     if let Some(p) = &self.persist {
@@ -613,7 +970,11 @@ impl OauthState {
                 }
             }
         }
-        Ok(json!({"ok": true, "provider": provider, "revoked": revoked}))
+        let mut out = json!({"ok": true, "provider": provider, "revoked": revoked});
+        if let Some(s) = &slot {
+            out["slot"] = json!(s);
+        }
+        Ok(out)
     }
 
     /// Bind the loopback receiver FIRST (a URL whose receiver isn't
@@ -623,6 +984,7 @@ impl OauthState {
     fn spawn_flow(
         self: &Arc<Self>,
         provider: &str,
+        handle: &str,
         desc: &ProviderDescriptor,
         client_id: &str,
         scopes: Option<Vec<String>>,
@@ -675,6 +1037,7 @@ impl OauthState {
             let flow = flow.clone();
             let params = FlowParams {
                 provider: provider.to_string(),
+                handle: handle.to_string(),
                 desc: desc.clone(),
                 redirect_uri,
                 verifier,
@@ -711,6 +1074,7 @@ impl OauthState {
     fn run_flow(self: Arc<Self>, server: tiny_http::Server, flow: Arc<ConsentFlow>, p: FlowParams) {
         let FlowParams {
             provider,
+            handle,
             desc,
             redirect_uri,
             verifier,
@@ -774,7 +1138,7 @@ impl OauthState {
             let _ = req.respond(tiny_http::Response::from_string(
                 "authorized — you can close this tab",
             ));
-            break self.exchange_code(&provider, &desc, code, &redirect_uri, &verifier);
+            break self.exchange_code(&provider, &handle, &desc, code, &redirect_uri, &verifier);
         };
 
         {
@@ -786,11 +1150,11 @@ impl OauthState {
         }
         let mut flows = self.flows.lock().expect("oauth flows lock poisoned");
         if flows
-            .get(&provider)
+            .get(&handle)
             .map(|f| Arc::ptr_eq(f, &flow))
             .unwrap_or(false)
         {
-            flows.remove(&provider);
+            flows.remove(&handle);
         }
     }
 
@@ -800,18 +1164,19 @@ impl OauthState {
     fn exchange_code(
         &self,
         provider: &str,
+        handle: &str,
         desc: &ProviderDescriptor,
         code: &str,
         redirect_uri: &str,
         verifier: &str,
     ) -> Result<FlowOutcome, (String, String)> {
-        let handle = format!("{OAUTH_REF_PREFIX}{provider}");
+        let handle = handle.to_string();
         let refresh_ref = format!("{handle}.refresh");
         let client_id = self
-            .client_value(&format!("{handle}.client_id"))
+            .client_for(&handle, provider, "client_id")
             .unwrap_or_default();
         let client_secret = self
-            .client_value(&format!("{handle}.client_secret"))
+            .client_for(&handle, provider, "client_secret")
             .unwrap_or_default();
         let resp = self.post_form(
             &desc.token_url,
@@ -915,8 +1280,8 @@ impl OauthState {
     /// Forget the grant. Err = the stored token could NOT be deleted:
     /// with the store as the truth (`secret()`), the caller must not
     /// report the grant gone while the row still holds it.
-    fn drop_grant(&self, provider: &str) -> Result<(), String> {
-        let handle = format!("{OAUTH_REF_PREFIX}{provider}");
+    fn drop_grant(&self, provider: &str, account: Option<&str>) -> Result<(), String> {
+        let handle = handle_for(provider, account);
         let refresh_ref = format!("{handle}.refresh");
         self.tokens
             .lock()
@@ -994,7 +1359,7 @@ fn rand_hex(n_bytes: usize) -> String {
     hex::encode(buf)
 }
 
-fn urldecode(s: &str) -> String {
+fn decode_percent_escapes(s: &str, plus_as_space: bool) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -1010,7 +1375,7 @@ fn urldecode(s: &str) -> String {
                     i += 1;
                 }
             },
-            b'+' => {
+            b'+' if plus_as_space => {
                 out.push(b' ');
                 i += 1;
             }
@@ -1021,6 +1386,14 @@ fn urldecode(s: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+pub(crate) fn percent_decode_path_segment(s: &str) -> String {
+    decode_percent_escapes(s, false)
+}
+
+fn urldecode(s: &str) -> String {
+    decode_percent_escapes(s, true)
 }
 
 pub(crate) fn parse_query(query: &str) -> BTreeMap<String, String> {
@@ -1086,6 +1459,7 @@ mod tests {
                 default_scopes: vec![],
                 rotates_refresh_token: false,
                 client_auth: "post_body".into(),
+                write_policy: None,
             },
         );
         m
@@ -1156,7 +1530,7 @@ mod tests {
             json!({"access_token": "tok-access", "expires_in": 3600, "scope": "a b"}),
         )]);
         let state = seeded_state(&url, None);
-        let out = state.refresh("testprov").unwrap();
+        let out = state.refresh("testprov", None).unwrap();
         assert_eq!(out["ok"], json!(true));
         assert_eq!(out["scope"], json!("a b"));
         assert_eq!(out["rotated"], json!(false));
@@ -1177,7 +1551,7 @@ mod tests {
         )]);
         let log = Arc::new(RecordingPersist::default());
         let state = seeded_state(&url, Some(Box::new(log.clone())));
-        let out = state.refresh("testprov").unwrap();
+        let out = state.refresh("testprov", None).unwrap();
         assert_eq!(out["rotated"], json!(true));
         assert_eq!(
             *log.0.lock().unwrap(),
@@ -1197,7 +1571,7 @@ mod tests {
         let (url, _) = fake_token_endpoint(vec![(400, json!({"error": "invalid_grant"}))]);
         let log = Arc::new(RecordingPersist::default());
         let state = seeded_state(&url, Some(Box::new(log.clone())));
-        let err = state.refresh("testprov").unwrap_err();
+        let err = state.refresh("testprov", None).unwrap_err();
         assert_eq!(err.type_, "oauth_reconsent_required");
         assert!(state.secret("connector.oauth.testprov.refresh").is_none());
         // stored value deleted through the empty-value path
@@ -1209,7 +1583,7 @@ mod tests {
             )]
         );
         // and the next attempt is not_connected, not another exchange
-        let err = state.refresh("testprov").unwrap_err();
+        let err = state.refresh("testprov", None).unwrap_err();
         assert_eq!(err.type_, "not_connected");
     }
 
@@ -1222,7 +1596,7 @@ mod tests {
             "r".to_string(),
         )]);
         state.seed(&mut seeds);
-        let err = state.refresh("testprov").unwrap_err();
+        let err = state.refresh("testprov", None).unwrap_err();
         assert_eq!(err.type_, "not_configured");
         assert!(err.message.contains("client_id"));
         assert_eq!(hits.load(Ordering::SeqCst), 0);
@@ -1333,7 +1707,9 @@ mod tests {
         let (state, url_slot, calls) = connect_state(&token_url, "");
         let slot = url_slot.clone();
         let clicker = std::thread::spawn(move || complete_consent(&slot, "authcode1", false, None));
-        let out = state.connect("testprov", None, Some(5.0), None).unwrap();
+        let out = state
+            .connect("testprov", None, None, Some(5.0), None)
+            .unwrap();
         let q = clicker.join().unwrap();
 
         assert_eq!(out["ok"], json!(true));
@@ -1365,7 +1741,7 @@ mod tests {
             state.fresh_token("connector.oauth.testprov").as_deref(),
             Some("tok-a")
         );
-        let st = state.status("testprov").unwrap();
+        let st = state.status("testprov", None).unwrap();
         assert_eq!(st["connected"], json!(true));
         assert_eq!(st["pending"], json!(false));
         assert_eq!(st["scopes"], json!(["s1", "s2"]));
@@ -1381,7 +1757,7 @@ mod tests {
         // flake in connect_full_flow, 2026-09-14).
         let state = seeded_state("http://127.0.0.1:1/token", None);
         state.flows.lock().unwrap().insert(
-            "testprov".into(),
+            "connector.oauth.testprov".into(),
             Arc::new(ConsentFlow {
                 state: Mutex::new(FlowState::Done(Ok(FlowOutcome {
                     granted_scopes: vec!["s1".into()],
@@ -1390,16 +1766,22 @@ mod tests {
                 cond: Condvar::new(),
             }),
         );
-        assert_eq!(state.status("testprov").unwrap()["pending"], json!(false));
+        assert_eq!(
+            state.status("testprov", None).unwrap()["pending"],
+            json!(false)
+        );
         // a flow still waiting on consent is the real pending
         state.flows.lock().unwrap().insert(
-            "testprov".into(),
+            "connector.oauth.testprov".into(),
             Arc::new(ConsentFlow {
                 state: Mutex::new(FlowState::Pending),
                 cond: Condvar::new(),
             }),
         );
-        assert_eq!(state.status("testprov").unwrap()["pending"], json!(true));
+        assert_eq!(
+            state.status("testprov", None).unwrap()["pending"],
+            json!(true)
+        );
     }
 
     #[test]
@@ -1409,7 +1791,7 @@ mod tests {
         let slot = url_slot.clone();
         let clicker = std::thread::spawn(move || complete_consent(&slot, "authcode1", true, None));
         let err = state
-            .connect("testprov", None, Some(5.0), None)
+            .connect("testprov", None, None, Some(5.0), None)
             .unwrap_err();
         clicker.join().unwrap();
         assert_eq!(err.type_, "state_mismatch");
@@ -1425,7 +1807,7 @@ mod tests {
         let clicker =
             std::thread::spawn(move || complete_consent(&slot, "", false, Some("access_denied")));
         let err = state
-            .connect("testprov", None, Some(5.0), None)
+            .connect("testprov", None, None, Some(5.0), None)
             .unwrap_err();
         clicker.join().unwrap();
         assert_eq!(err.type_, "consent_denied");
@@ -1436,7 +1818,7 @@ mod tests {
         let slot = url_slot.clone();
         let clicker = std::thread::spawn(move || complete_consent(&slot, "authcode2", false, None));
         let err = state
-            .connect("testprov", None, Some(5.0), None)
+            .connect("testprov", None, None, Some(5.0), None)
             .unwrap_err();
         clicker.join().unwrap();
         assert_eq!(err.type_, "no_refresh_token");
@@ -1448,10 +1830,10 @@ mod tests {
         let (state, url_slot, _) = connect_state(&token_url, "");
         // nobody clicks inside the connect timeout
         let err = state
-            .connect("testprov", None, Some(0.2), None)
+            .connect("testprov", None, None, Some(0.2), None)
             .unwrap_err();
         assert_eq!(err.type_, "consent_timeout");
-        let st = state.status("testprov").unwrap();
+        let st = state.status("testprov", None).unwrap();
         assert_eq!(st["connected"], json!(false));
         assert_eq!(st["pending"], json!(true)); // the receiver outlives connect
 
@@ -1459,7 +1841,7 @@ mod tests {
         complete_consent(&url_slot, "authcode3", false, None);
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            let st = state.status("testprov").unwrap();
+            let st = state.status("testprov", None).unwrap();
             if st["connected"] == json!(true) {
                 assert_eq!(st["pending"], json!(false));
                 break;
@@ -1474,10 +1856,11 @@ mod tests {
         let (token_url, _) = capturing_endpoint(full_token_response());
         let (state, url_slot, calls) = connect_state(&token_url, "");
         let s2 = state.clone();
-        let waiter = std::thread::spawn(move || s2.connect("testprov", None, Some(5.0), None));
+        let waiter =
+            std::thread::spawn(move || s2.connect("testprov", None, None, Some(5.0), None));
         // second connect while pending: joins — one receiver, one URL
         let err = state
-            .connect("testprov", None, Some(0.2), None)
+            .connect("testprov", None, None, Some(0.2), None)
             .unwrap_err();
         assert_eq!(err.type_, "consent_timeout");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -1543,7 +1926,7 @@ mod tests {
             "refresh-secret".to_string(),
         )]);
         state.seed(&mut seeds);
-        let err = state.disconnect("testprov").unwrap_err();
+        let err = state.disconnect("testprov", None).unwrap_err();
         assert_eq!(err.type_, "disconnect_failed");
         assert!(err.message.contains("revoke succeeded"));
     }
@@ -1566,13 +1949,16 @@ mod tests {
             ),
         ]);
         state.seed(&mut seeds);
-        let out = state.disconnect("testprov").unwrap();
+        let out = state.disconnect("testprov", None).unwrap();
         assert_eq!(out["ok"], json!(true));
         assert_eq!(out["revoked"], json!(true));
         // provider-side revoke saw the token; local copy is gone
         assert!(revoke_bodies.lock().unwrap()[0].contains("token=refresh-secret"));
         assert!(state.secret("connector.oauth.testprov.refresh").is_none());
-        assert_eq!(state.status("testprov").unwrap()["connected"], json!(false));
+        assert_eq!(
+            state.status("testprov", None).unwrap()["connected"],
+            json!(false)
+        );
     }
 
     #[test]
@@ -1611,5 +1997,173 @@ mod tests {
         for secret in ["tok-a", "refresh-new", "authcode9", "code_verifier"] {
             assert!(!dump.contains(secret), "trace leaked {secret}");
         }
+    }
+
+    #[test]
+    fn validate_account_and_parse_handle_enforce_slot_rules() {
+        assert_eq!(validate_account(None).unwrap(), None);
+        assert_eq!(validate_account(Some("")).unwrap(), None);
+        assert_eq!(validate_account(Some("  ")).unwrap(), None);
+        assert_eq!(
+            validate_account(Some(" Work_1 ")).unwrap().as_deref(),
+            Some("work_1")
+        );
+
+        for bad in [
+            "refresh",
+            "client_id",
+            "client_secret",
+            "granted_scopes",
+            "account",
+            "draft_events",
+            "a.b",
+            "user@example.com",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", // 33 chars
+        ] {
+            let err = validate_account(Some(bad)).unwrap_err();
+            assert_eq!(err.type_, "invalid_account", "expected failure for {bad:?}");
+        }
+
+        let providers = test_provider("http://127.0.0.1:1/token");
+        assert_eq!(
+            parse_handle("connector.oauth.testprov", &providers),
+            Some(("testprov", None))
+        );
+        assert_eq!(
+            parse_handle("connector.oauth.testprov.work-2", &providers),
+            Some(("testprov", Some("work-2")))
+        );
+        for bad in [
+            "connector.oauth.unknown",
+            "connector.oauth.testprov.refresh",
+            "connector.oauth.testprov.work.refresh",
+            "connector.oauth.testprov.",
+            "connector.oauth.testprov.Work",
+            "connector.key.testprov",
+        ] {
+            assert_eq!(
+                parse_handle(bad, &providers),
+                None,
+                "expected None for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn multi_account_grants_isolate_tokens_metadata_and_disconnect() {
+        let id1 = b64url_nopad(json!({"email": "main@example.com"}).to_string().as_bytes());
+        let id2 = b64url_nopad(json!({"email": "work@example.com"}).to_string().as_bytes());
+        let (token_url, _) = fake_token_endpoint(vec![
+            (
+                200,
+                json!({"access_token": "tok-main", "expires_in": 3600,
+                       "refresh_token": "ref-main", "scope": "s1",
+                       "id_token": format!("h.{id1}.s")}),
+            ),
+            (
+                200,
+                json!({"access_token": "tok-work", "expires_in": 3600,
+                       "refresh_token": "ref-work", "scope": "s1 s2",
+                       "id_token": format!("h.{id2}.s")}),
+            ),
+            (
+                200,
+                json!({"access_token": "tok-work-2", "expires_in": 3600, "scope": "s1 s2"}),
+            ),
+        ]);
+        let (state, url_slot, _) = connect_state(&token_url, "");
+
+        // 1. Connect default slot
+        let slot1 = url_slot.clone();
+        let c1 = std::thread::spawn(move || complete_consent(&slot1, "code1", false, None));
+        let out1 = state
+            .connect(
+                "testprov",
+                None,
+                None,
+                Some(5.0),
+                Some(("cid".into(), "csec".into())),
+            )
+            .unwrap();
+        c1.join().unwrap();
+        assert_eq!(out1["account"], json!("main@example.com"));
+        assert!(out1.get("slot").is_none());
+
+        // Reset url_slot and connect "work" slot using the shared provider client
+        *url_slot.lock().unwrap() = None;
+        let slot2 = url_slot.clone();
+        let c2 = std::thread::spawn(move || complete_consent(&slot2, "code2", false, None));
+        let out2 = state
+            .connect("testprov", Some("Work"), None, Some(5.0), None)
+            .unwrap();
+        c2.join().unwrap();
+        assert_eq!(out2["account"], json!("work@example.com"));
+        assert_eq!(out2["slot"], json!("work"));
+
+        assert_eq!(
+            state.fresh_token("connector.oauth.testprov").as_deref(),
+            Some("tok-main")
+        );
+        assert_eq!(
+            state
+                .fresh_token("connector.oauth.testprov.work")
+                .as_deref(),
+            Some("tok-work")
+        );
+
+        // 2. Default status lists both slots in `accounts`
+        let st = state.status("testprov", None).unwrap();
+        assert_eq!(st["account"], json!("main@example.com"));
+        let accts = st["accounts"].as_array().unwrap();
+        assert_eq!(accts.len(), 2);
+        assert_eq!(accts[0]["slot"], json!(null));
+        assert_eq!(accts[0]["account"], json!("main@example.com"));
+        assert_eq!(accts[1]["slot"], json!("work"));
+        assert_eq!(accts[1]["account"], json!("work@example.com"));
+
+        // 3. Refreshing "work" does not overwrite default slot's cached token
+        state.refresh("testprov", Some("work")).unwrap();
+        assert_eq!(
+            state.fresh_token("connector.oauth.testprov").as_deref(),
+            Some("tok-main")
+        );
+        assert_eq!(
+            state
+                .fresh_token("connector.oauth.testprov.work")
+                .as_deref(),
+            Some("tok-work-2")
+        );
+
+        // 4. Disconnecting "work" leaves default intact
+        let disc = state.disconnect("testprov", Some("work")).unwrap();
+        assert_eq!(disc["slot"], json!("work"));
+        assert_eq!(
+            state.status("testprov", Some("work")).unwrap()["connected"],
+            json!(false)
+        );
+        assert_eq!(
+            state.status("testprov", None).unwrap()["connected"],
+            json!(true)
+        );
+        assert_eq!(
+            state.status("testprov", None).unwrap()["accounts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn google_builtin_provider_uses_typed_write_policy() {
+        let providers = builtin_providers();
+        assert_eq!(
+            providers["google"].write_policy,
+            Some(crate::oauth_policy::WritePolicy::GoogleDraftsOnly)
+        );
+        let bad = serde_json::from_str::<ProviderDescriptor>(
+            r#"{"authorize_url":"https://a","token_url":"https://t","write_policy":"typo_policy"}"#,
+        );
+        assert!(bad.is_err());
     }
 }

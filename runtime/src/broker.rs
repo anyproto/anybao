@@ -1155,9 +1155,10 @@ impl Broker {
             // this flag — and name the credential they serve
             meta.insert("hosted".into(), json!(true));
             if let Some(p) = payload.get("provider").and_then(|p| p.as_str()) {
+                let acct = payload.get("account").and_then(|a| a.as_str());
                 meta.insert(
                     "credential".into(),
-                    json!({"ref": format!("{OAUTH_REF_PREFIX}{p}")}),
+                    json!({"ref": crate::oauth::handle_for(p, acct)}),
                 );
             }
         }
@@ -1344,6 +1345,7 @@ impl Broker {
             .get("provider")
             .and_then(|p| p.as_str())
             .unwrap_or("");
+        let account = payload.get("account").and_then(|a| a.as_str());
         let scopes = payload.get("scopes").and_then(|s| s.as_array()).map(|a| {
             a.iter()
                 .filter_map(|v| v.as_str().map(str::to_string))
@@ -1362,7 +1364,7 @@ impl Broker {
                     .to_string(),
             )
         });
-        state.connect(provider, scopes, timeout, client)
+        state.connect(provider, account, scopes, timeout, client)
     }
 
     fn sys_oauth_status(&mut self, payload: &Value) -> Result<Value, EffectFailure> {
@@ -1371,7 +1373,8 @@ impl Broker {
             .get("provider")
             .and_then(|p| p.as_str())
             .unwrap_or("");
-        state.status(provider)
+        let account = payload.get("account").and_then(|a| a.as_str());
+        state.status(provider, account)
     }
 
     fn sys_oauth_disconnect(&mut self, payload: &Value) -> Result<Value, EffectFailure> {
@@ -1380,7 +1383,8 @@ impl Broker {
             .get("provider")
             .and_then(|p| p.as_str())
             .unwrap_or("");
-        state.disconnect(provider)
+        let account = payload.get("account").and_then(|a| a.as_str());
+        state.disconnect(provider, account)
     }
 
     /// The refresh-token exchange as its own recorded effect (ADR-011
@@ -1403,7 +1407,8 @@ impl Broker {
             .get("provider")
             .and_then(|p| p.as_str())
             .unwrap_or("");
-        state.refresh(provider)
+        let account = payload.get("account").and_then(|a| a.as_str());
+        state.refresh(provider, account)
     }
 
     /// ADR-011 §6: managed-ref resolution at injection time — cached
@@ -1414,20 +1419,19 @@ impl Broker {
             type_: "not_configured".into(),
             message: format!("credential ref {r:?} is managed but oauth is not wired in"),
         })?;
-        let provider = r.strip_prefix(OAUTH_REF_PREFIX).unwrap_or("");
-        if !state.providers.contains_key(provider) {
+        let Some((provider, account)) = crate::oauth::parse_handle(r, &state.providers) else {
             // sub-refs (`connector.oauth.google.refresh`) land here too:
-            // only provider HANDLES are injectable — the stored values
-            // never are (ADR-011 §4)
+            // only provider HANDLES (and `<provider>.<slot>`) are injectable —
+            // the stored values never are (ADR-011 §4)
             return Err(EffectFailure {
                 type_: "not_configured".into(),
                 message: format!(
                     "no oauth provider for credential ref {r:?} — managed refs \
-                     name a provider handle (e.g. connector.oauth.google); \
-                     stored sub-refs are host-internal"
+                     name a provider handle (e.g. connector.oauth.google or \
+                     connector.oauth.google.<account>); stored sub-refs are host-internal"
                 ),
             });
-        }
+        };
         if let Some(tok) = state.fresh_token(r) {
             return Ok(tok);
         }
@@ -1437,13 +1441,21 @@ impl Broker {
             return Ok(tok); // refreshed while we waited on the gate
         }
         if state.secret(&format!("{r}.refresh")).is_none() {
+            let label = match account {
+                Some(s) => format!("{provider} ({s})"),
+                None => provider.to_string(),
+            };
             // no grant, nothing happened — no refresh record either
             return Err(EffectFailure {
                 type_: "not_connected".into(),
-                message: format!("{provider} is not connected — run the provider's connect first"),
+                message: format!("{label} is not connected — run the provider's connect first"),
             });
         }
-        self.call_hosted("oauth.refresh", json!({"provider": provider}))?;
+        let refresh_payload = match account {
+            Some(s) => json!({"provider": provider, "account": s}),
+            None => json!({"provider": provider}),
+        };
+        self.call_hosted("oauth.refresh", refresh_payload)?;
         state.fresh_token(r).ok_or_else(|| EffectFailure {
             type_: "RuntimeError".into(),
             message: "oauth refresh reported ok but produced no cached token".into(),
@@ -1651,7 +1663,17 @@ impl Broker {
         // Static refs read the per-run map; managed oauth refs resolve
         // through the token lifecycle (ADR-011 §6) — same guest shape,
         // different custody.
+        let url_error = |message: String| EffectFailure {
+            type_: "URLError".into(),
+            message,
+        };
+        let wire_bytes: Option<&[u8]> = match &wire {
+            Wire::None => None,
+            Wire::Json(text) | Wire::Text(text) => Some(text.as_bytes()),
+            Wire::Bytes(bytes, _) => Some(bytes.as_slice()),
+        };
         let mut static_ref: Option<(String, Value)> = None;
+        let mut managed_policy_ref: Option<(Arc<OauthState>, String, url::Url)> = None;
         let cred = match payload.get("credential").and_then(|c| c.as_object()) {
             Some(cred) => {
                 let r = cred
@@ -1670,14 +1692,37 @@ impl Broker {
                     .unwrap_or("")
                     .to_string();
                 let value = if r.starts_with(OAUTH_REF_PREFIX) {
+                    let provider_name = self.oauth.as_ref().and_then(|s| {
+                        crate::oauth::parse_handle(&r, &s.providers).map(|(p, _)| p.to_string())
+                    });
+                    if let Some(state) = self.oauth.as_ref().filter(|s| s.has_write_policy(&r)) {
+                        let parsed = match url::Url::parse(&url) {
+                            Ok(p) if p.host_str().is_some() => p,
+                            Ok(_) => return Err(url_error(format!("{url}: Bad URL: empty host"))),
+                            Err(e) => return Err(url_error(format!("{url}: Bad URL: {e}"))),
+                        };
+                        state.check_http_request(
+                            &r,
+                            &verb,
+                            &parsed,
+                            payload.get("headers").and_then(|h| h.as_object()),
+                            wire_bytes,
+                        )?;
+                        managed_policy_ref = Some((state.clone(), r.clone(), parsed));
+                    }
                     let value = self.resolve_managed(&r)?;
                     // a managed ref is bound when its connector declares
-                    // the API hosts (ADR-021 §8.1, googleAuth); the token
-                    // endpoint is host-side and never a guest destination
-                    if let Some(hosts) = self
-                        .declared
-                        .as_ref()
-                        .and_then(|d| d.about(&r))
+                    // the API hosts (ADR-021 §8.1, googleAuth); slotted
+                    // handles (`connector.oauth.google.<slot>`) inherit the
+                    // provider's base declaration.
+                    let declared_about = self.declared.as_ref().and_then(|d| {
+                        d.about(&r).or_else(|| {
+                            provider_name
+                                .as_deref()
+                                .and_then(|p| d.about(&format!("{OAUTH_REF_PREFIX}{p}")))
+                        })
+                    });
+                    if let Some(hosts) = declared_about
                         .map(|a| hosts_of(&a))
                         .filter(|h| !h.is_empty())
                     {
@@ -1712,10 +1757,6 @@ impl Broker {
         // What goes on the wire is the `url` crate's parse of the url —
         // the form the secrets guard read (`url_forms`, ADR-021 §7.1) —
         // and never the client's own reading of the guest's string.
-        let url_error = |message: String| EffectFailure {
-            type_: "URLError".into(),
-            message,
-        };
         let wire_url = match url::Url::parse(&url) {
             Ok(parsed) if parsed.host_str().is_some() => parsed.to_string(),
             Ok(_) => return Err(url_error(format!("{url}: Bad URL: empty host"))),
@@ -1898,6 +1939,9 @@ impl Broker {
                 .into_reader()
                 .read_to_end(&mut bytes)
                 .map_err(|e| plain_failure(read_timed_out(&e), read_message(&final_url, &e)))?;
+        }
+        if let Some((state, handle, parsed)) = &managed_policy_ref {
+            state.note_http_response(handle, &verb, parsed, status, &bytes);
         }
         let force_text = payload.get("response").and_then(|r| r.as_str()) == Some("text");
         let media = media_of(headers.get("content-type").and_then(|v| v.as_str()));
@@ -3592,6 +3636,7 @@ mod tests {
                 default_scopes: vec![],
                 rotates_refresh_token: false,
                 client_auth: "post_body".into(),
+                write_policy: None,
             },
         );
         let state = OauthState::new(providers, None);
@@ -5615,5 +5660,310 @@ mod tests {
                 .unwrap()["results"],
             json!([])
         );
+    }
+
+    #[test]
+    fn slotted_oauth_ref_resolves_account_and_inherits_declared_hosts() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let token_url = token_endpoint(hits.clone(), 0);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let api_url = api_endpoint(seen.clone());
+
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            "testprov".into(),
+            ProviderDescriptor {
+                authorize_url: "http://unused/auth".into(),
+                token_url,
+                revoke_url: String::new(),
+                auth_params: BTreeMap::new(),
+                default_scopes: vec![],
+                rotates_refresh_token: false,
+                client_auth: "post_body".into(),
+                write_policy: None,
+            },
+        );
+        let state = Arc::new(OauthState::new(providers, None));
+        let mut seeds = BTreeMap::from([
+            (
+                "connector.oauth.testprov.client_id".to_string(),
+                "cid".to_string(),
+            ),
+            (
+                "connector.oauth.testprov.client_secret".to_string(),
+                "csec".to_string(),
+            ),
+            (
+                "connector.oauth.testprov.work.refresh".to_string(),
+                "refresh-work".to_string(),
+            ),
+        ]);
+        state.seed(&mut seeds);
+
+        struct StaticDeclared(BTreeMap<String, Value>);
+        impl DeclaredCredentials for StaticDeclared {
+            fn about(&self, key: &str) -> Option<Value> {
+                self.0.get(key).cloned()
+            }
+        }
+
+        let mut b = make_broker("run_oauth_slot");
+        b.oauth = Some(state);
+        b.declared = Some(Arc::new(StaticDeclared(BTreeMap::from([(
+            "connector.oauth.testprov".to_string(),
+            json!({"hosts": ["127.0.0.1"]}),
+        )]))));
+
+        let out = b
+            .call(
+                "http.get",
+                json!({"url": api_url, "credential":
+                    {"ref": "connector.oauth.testprov.work",
+                     "header": "Authorization", "prefix": "Bearer "}}),
+            )
+            .unwrap();
+        assert_eq!(out["status"], json!(200));
+        let refresh = b
+            .writer
+            .records
+            .iter()
+            .find(|r| r["effect"] == "oauth.refresh")
+            .unwrap();
+        assert_eq!(
+            refresh["input"],
+            json!({"provider": "testprov", "account": "work"})
+        );
+        assert_eq!(
+            refresh["meta"]["credential"],
+            json!({"ref": "connector.oauth.testprov.work"})
+        );
+
+        // Inherited declared host binding rejects mismatched hosts for slotted refs
+        let err = b
+            .call(
+                "http.get",
+                json!({"url": "https://evil.example/steal", "credential":
+                    {"ref": "connector.oauth.testprov.work",
+                     "header": "Authorization", "prefix": "Bearer "}}),
+            )
+            .unwrap_err();
+        assert_eq!(err.type_, "secret_host_mismatch");
+    }
+
+    fn google_gate_broker() -> Broker {
+        let mut providers = crate::oauth::builtin_providers();
+        if let Some(g) = providers.get_mut("google") {
+            g.token_url = "http://127.0.0.1:1/token".into();
+        }
+        let state = Arc::new(OauthState::new(providers, None));
+        // Deliberately NO refresh token seeded — allowed requests hit not_connected
+        // after passing the gate, while blocked requests fail with oauth_write_blocked.
+        let mut b = make_broker("run_google_gate");
+        b.oauth = Some(state);
+        b
+    }
+
+    #[test]
+    fn google_write_gate_allows_drafts_and_blocks_gmail_sends_and_bypasses() {
+        let mut b = google_gate_broker();
+        let cred = json!({"ref": "connector.oauth.google.work", "header": "Authorization", "prefix": "Bearer "});
+
+        // Allowed operations pass the gate (and hit not_connected since no token is seeded)
+        for (eff, payload) in [
+            (
+                "http.get",
+                json!({"url": "https://gmail.googleapis.com/gmail/v1/users/me/messages", "credential": cred}),
+            ),
+            (
+                "http.post",
+                json!({"url": "https://gmail.googleapis.com/gmail/v1/users/me/drafts",
+                       "json": {"message": {"raw": "abc"}}, "credential": cred}),
+            ),
+            (
+                "http.put",
+                json!({"url": "https://gmail.googleapis.com/gmail/v1/users/me/drafts/d1",
+                       "json": {"message": {"raw": "abc"}}, "credential": cred}),
+            ),
+            (
+                "http.delete",
+                json!({"url": "https://gmail.googleapis.com/gmail/v1/users/me/drafts/d1", "credential": cred}),
+            ),
+            (
+                "http.post",
+                json!({"url": "https://gmail.googleapis.com/batch/gmail/v1",
+                       "headers": {"Content-Type": "multipart/mixed; boundary=b1"},
+                       "body": "--b1\r\nContent-Type: application/http\r\n\r\nGET /gmail/v1/users/me/messages/m1?format=full\r\n\r\n--b1--\r\n",
+                       "credential": cred}),
+            ),
+        ] {
+            let err = b.call(eff, payload).unwrap_err();
+            assert_eq!(err.type_, "not_connected", "{eff} failed gate: {err:?}");
+        }
+
+        // Blocked Gmail sends and bypass attempts fail with oauth_write_blocked
+        for (eff, payload) in [
+            (
+                "http.post",
+                json!({"url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+                       "json": {"raw": "abc"}, "credential": cred}),
+            ),
+            (
+                "http.post",
+                json!({"url": "https://gmail.googleapis.com/gmail/v1/users/me/drafts/send",
+                       "json": {"id": "d1"}, "credential": cred}),
+            ),
+            (
+                "http.post",
+                json!({"url": "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send",
+                       "body": "raw", "credential": cred}),
+            ),
+            (
+                "http.post",
+                json!({"url": "https://gmail.googleapis.com/batch/gmail/v1",
+                       "headers": {"Content-Type": "multipart/mixed; boundary=b1"},
+                       "body": "--b1\r\nContent-Type: application/http\r\n\r\nPOST /gmail/v1/users/me/messages/send\r\n\r\n--b1--\r\n",
+                       "credential": cred}),
+            ),
+            (
+                "http.get",
+                json!({"url": "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+                       "headers": {"X-HTTP-Method-Override": "POST"},
+                       "credential": cred}),
+            ),
+            (
+                "http.post",
+                json!({"url": "https://gmail.googleapis.com/gmail/v1/users/me/drafts%2fsend",
+                       "json": {}, "credential": cred}),
+            ),
+        ] {
+            let err = b.call(eff, payload).unwrap_err();
+            assert_eq!(
+                err.type_, "oauth_write_blocked",
+                "{eff} was not blocked: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn google_write_gate_allows_tentative_calendar_drafts_and_blocks_invites() {
+        let mut b = google_gate_broker();
+        let cred = json!({"ref": "connector.oauth.google", "header": "Authorization", "prefix": "Bearer "});
+        // Seed one host-tracked draft event for this handle
+        b.oauth.as_ref().unwrap().record_draft_event(
+            "connector.oauth.google",
+            "primary",
+            "ev_draft_1",
+        );
+
+        // Allowed Calendar operations
+        for (eff, payload) in [
+            (
+                "http.get",
+                json!({"url": "https://www.googleapis.com/calendar/v3/calendars/primary/events", "credential": cred}),
+            ),
+            (
+                "http.post",
+                json!({"url": "https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=none",
+                       "json": {"summary": "Draft sync", "status": "tentative"},
+                       "credential": cred}),
+            ),
+            (
+                "http.patch",
+                json!({"url": "https://www.googleapis.com/calendar/v3/calendars/primary/events/ev_draft_1?sendUpdates=none",
+                       "json": {"summary": "Updated draft", "status": "tentative", "attendees": []},
+                       "credential": cred}),
+            ),
+            (
+                "http.delete",
+                json!({"url": "https://www.googleapis.com/calendar/v3/calendars/primary/events/ev_draft_1?sendUpdates=none",
+                       "credential": cred}),
+            ),
+        ] {
+            let err = b.call(eff, payload).unwrap_err();
+            assert_eq!(err.type_, "not_connected", "{eff} failed gate: {err:?}");
+        }
+
+        // Blocked Calendar & non-draft Google host mutations
+        for (eff, payload) in [
+            // Untracked existing event cannot be patched or deleted
+            (
+                "http.patch",
+                json!({"url": "https://www.googleapis.com/calendar/v3/calendars/primary/events/ev_existing?sendUpdates=none",
+                       "json": {"summary": "Tamper", "status": "tentative"}, "credential": cred}),
+            ),
+            (
+                "http.delete",
+                json!({"url": "https://www.googleapis.com/calendar/v3/calendars/primary/events/ev_existing?sendUpdates=none",
+                       "credential": cred}),
+            ),
+            // Missing sendUpdates=none
+            (
+                "http.post",
+                json!({"url": "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+                       "json": {"summary": "X", "status": "tentative"}, "credential": cred}),
+            ),
+            // sendUpdates=all
+            (
+                "http.post",
+                json!({"url": "https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=all",
+                       "json": {"summary": "X", "status": "tentative"}, "credential": cred}),
+            ),
+            // sendNotifications=true
+            (
+                "http.post",
+                json!({"url": "https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=none&sendNotifications=true",
+                       "json": {"summary": "X", "status": "tentative"}, "credential": cred}),
+            ),
+            // Non-empty attendees
+            (
+                "http.post",
+                json!({"url": "https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=none",
+                       "json": {"summary": "X", "status": "tentative",
+                                "attendees": [{"email": "guest@example.com"}]},
+                       "credential": cred}),
+            ),
+            // Confirmed status on create
+            (
+                "http.post",
+                json!({"url": "https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=none",
+                       "json": {"summary": "X", "status": "confirmed"}, "credential": cred}),
+            ),
+            // quickAdd
+            (
+                "http.post",
+                json!({"url": "https://www.googleapis.com/calendar/v3/calendars/primary/events/quickAdd?sendUpdates=none",
+                       "json": {}, "credential": cred}),
+            ),
+            // Batch
+            (
+                "http.post",
+                json!({"url": "https://www.googleapis.com/batch/calendar/v3",
+                       "body": "--b1--", "credential": cred}),
+            ),
+            // Drive / Sheets / Upload mutations default-denied
+            (
+                "http.post",
+                json!({"url": "https://www.googleapis.com/drive/v3/files",
+                       "json": {"name": "x"}, "credential": cred}),
+            ),
+            (
+                "http.post",
+                json!({"url": "https://sheets.googleapis.com/v4/spreadsheets",
+                       "json": {}, "credential": cred}),
+            ),
+            // Method override
+            (
+                "http.get",
+                json!({"url": "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+                       "headers": {"X-HTTP-Method-Override": "DELETE"},
+                       "credential": cred}),
+            ),
+        ] {
+            let err = b.call(eff, payload).unwrap_err();
+            assert_eq!(
+                err.type_, "oauth_write_blocked",
+                "{eff} was not blocked: {err:?}"
+            );
+        }
     }
 }

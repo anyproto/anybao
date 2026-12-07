@@ -912,6 +912,18 @@ that sends mail. Gmail drafts are not used either: the scope that writes
 them (`gmail.compose`) can also send them, which would put a send
 capability behind the same guest-injectable token.
 
+**Amended 2026-12-05:** Default Google consent remains strictly
+read-only, and multi-account slots (`connector.oauth.google.<slot>`) are
+supported across `googleAuth`, `gmailSync`, and the Google connectors.
+When a user explicitly opts into drafts (`googleAuth.connect(drafts=True)`,
+adding `gmail.compose` and `calendar.events`), "whatever reads untrusted
+mail cannot also send" still holds at the host boundary:
+`runtime/src/oauth_policy.rs` (`write_policy: "google_drafts_only"`)
+default-denies all Google mutations except Gmail draft CRUD, GET-only
+`/batch/gmail/v1`, and attendee-free `status="tentative"` Calendar draft
+events with `sendUpdates=none` (tracking host-created draft event IDs per
+handle so pre-existing events cannot be modified or deleted).
+
 ### 5.2 The hand-off is any-ui's
 
 After Approve, the reply's card offers Open in Gmail (the thread, with
