@@ -1,14 +1,15 @@
 # ADR-011
 """Google account connection — one consent covers gmail/calendar/drive/sheets.
 
-connect(scopes?, timeout?) runs Google's consent in the user's browser
+connect(grant?, timeout?) runs Google's consent in the user's browser
 (host-side OAuth — no token ever enters guest code)
-→ {ok, provider, grantedScopes, account}. status() → {connected,
-pending, scopes, account, expiresAt}; disconnect() revokes at Google
-AND deletes the local grant. Exposes _CRED, the shared credential ref
-every Google connector passes on http calls. connect blocks up to
-120s — user-facing turns only, never cron; after consent_timeout the
-consent window stays open ~5 min, poll status()."""
+→ {ok, provider, grant, grantedScopes, account}. No grant = read
+access. grant="drafts" adds Gmail drafts and tentative Calendar events
+(a second consent; ask the user first); disable("drafts") removes it.
+status() → {connected, pending, scopes, account, expiresAt, grants};
+disconnect() revokes at Google AND deletes every grant. Exposes _CRED,
+the shared credential ref of the Google family. connect blocks up to
+120s — user-facing turns only; after consent_timeout poll status()."""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -31,11 +32,49 @@ _CLIENT_ID = "519847309896-if7o0qblp6dr4d5elr1ibuhkge8c2mc3.apps.googleuserconte
 _CLIENT_SECRET = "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"
 # ADR-021 §8.1: the managed ref's declared destinations — the Google
 # API hosts the family (gmail/calendar/drive/sheets) sends the access
-# token to; the token endpoint is host-side and not listed here
-__any_credentials__ = [{"ref": "connector.oauth.google",
-                        "about": {"label": "Google account (OAuth)",
-                                  "hosts": ["www.googleapis.com", "gmail.googleapis.com",
-                                            "sheets.googleapis.com", "meet.googleapis.com"]}}]
+# token to; the token endpoint is host-side and not listed here.
+#
+# ADR-036 / ADR-011 §12: the grants. Each grant is one consent and one
+# token, and `admit` lists the only requests that token rides. The HOST
+# checks every request against these rules: one that no rule admits
+# gets no token, whoever sends it.
+# - `read` is the base grant: GET and HEAD, plus the Gmail batch POST
+#   gmailSync reads messages through (the read token cannot write,
+#   whatever the batch body says).
+# - `drafts` holds `gmail.compose`, a scope that can also SEND: Google
+#   has none for drafts alone. So its rules admit the draft-create POST
+#   and nothing else of Gmail — no send, no upload, no update. For
+#   Calendar they admit an event with no `attendees`, and a change or a
+#   delete only of an event whose id starts with `baodraft`.
+__any_credentials__ = [{
+    "ref": "connector.oauth.google",
+    "about": {"label": "Google account (OAuth)",
+              "hosts": ["www.googleapis.com", "gmail.googleapis.com",
+                        "sheets.googleapis.com", "meet.googleapis.com"]},
+    "grants": [
+        {"name": "read",
+         "scopes": ["https://www.googleapis.com/auth/gmail.readonly",
+                    "https://www.googleapis.com/auth/calendar.readonly",
+                    "https://www.googleapis.com/auth/drive.metadata.readonly",
+                    "https://www.googleapis.com/auth/spreadsheets.readonly"],
+         "admit": [{"methods": ["GET", "HEAD"]},
+                   {"methods": ["POST"], "host": "gmail.googleapis.com",
+                    "path": "/batch/gmail/v1"}]},
+        {"name": "drafts",
+         "label": "Create Gmail drafts and tentative Calendar events",
+         "scopes": ["https://www.googleapis.com/auth/gmail.compose",
+                    "https://www.googleapis.com/auth/calendar.events.owned"],
+         "admit": [{"methods": ["POST"], "host": "gmail.googleapis.com",
+                    "path": "/gmail/v1/users/me/drafts"},
+                   {"methods": ["POST"], "host": "www.googleapis.com",
+                    "path": "/calendar/v3/calendars/*/events",
+                    "json_forbid": ["attendees"]},
+                   {"methods": ["PATCH"], "host": "www.googleapis.com",
+                    "path": "/calendar/v3/calendars/*/events/baodraft*",
+                    "json_forbid": ["attendees"]},
+                   {"methods": ["DELETE"], "host": "www.googleapis.com",
+                    "path": "/calendar/v3/calendars/*/events/baodraft*"}]}
+    ]}]
 _CRED = {"ref": "connector.oauth.google", "header": "Authorization", "prefix": "Bearer "}
 
 _CONFIGURE_HINT = (
@@ -59,6 +98,17 @@ def _friendly(msg):
         return msg + " — call connect() in a user-facing turn to (re)authorize."
     if msg.startswith("consent_denied"):
         return msg + " — the user declined; call connect() again when they are ready."
+    if msg.startswith("grant_required"):
+        return (msg + " — bao may not write to this Google account yet. Ask the "
+                      'user; when they agree, call googleAuth.connect(grant="drafts") '
+                      "in a user-facing turn (a second Google consent), then retry.")
+    if msg.startswith("account_mismatch"):
+        return msg + " — ask the user to pick the connected account in the consent."
+    if msg.startswith("credential_request_refused"):
+        return (msg + " — the host does not let bao do this with the Google "
+                      "account: it reads, creates Gmail drafts and makes tentative "
+                      "events with no guests. It cannot send mail or invite people; "
+                      "the user sends a draft themselves.")
     return msg
 
 
@@ -70,40 +120,63 @@ def _call(name, payload):
 
 
 @span("googleAuth.connect", kind="mutator")  # noqa: F821 - guest global
-def connect(scopes=None, timeout=None):
-    """Run Google consent → {ok, provider, grantedScopes, account}.
+def connect(grant=None, timeout=None):
+    """Run Google consent → {ok, provider, grant, grantedScopes, account}.
 
     Opens the browser on the serve machine and BLOCKS up to `timeout`
     seconds (default 120) — call only from a user-facing turn. On
     consent_timeout the window stays open ~5 min; poll status().
-    scopes: optional list to override the default read-only union
-    (gmail/calendar/drive-metadata/sheets); Google re-consents
-    incrementally, so adding a scope later keeps earlier grants."""
+    grant: None connects the account with read access (gmail, calendar,
+    drive metadata, sheets). "drafts" adds Gmail drafts and tentative
+    Calendar events for the connected account: a second consent, only
+    after the user agreed. The host picks the scopes of each grant."""
     payload = {"provider": _PROVIDER, "client_id": _CLIENT_ID,
                "client_secret": _CLIENT_SECRET}
-    if scopes:
-        payload["scopes"] = list(scopes)
+    if grant:
+        payload["grant"] = str(grant)
     if timeout is not None:
         payload["timeout"] = float(timeout)
-    return _call("oauth.connect", payload)
+    out = _call("oauth.connect", payload)
+    if grant and out.get("ok") and out.get("grant") != grant:
+        # a runtime older than grants ignores the field and ran the
+        # read consent again
+        return {"ok": False,
+                "error": f"this runtime is older than the {grant!r} grant — update "
+                         "the app, then call connect again."}
+    return out
+
+
+@span("googleAuth.disable", kind="mutator")  # noqa: F821 - guest global
+def disable(grant):
+    """Remove one grant, keep the connection → {ok, provider, grant, revoked}.
+
+    grant: "drafts". Deletes its token on this account; reading keeps
+    working. revoked=False is normal for Google: its revoke would end
+    the whole connection, so the consent stays listed at
+    https://myaccount.google.com/permissions until disconnect()."""
+    if not grant or not isinstance(grant, str):
+        return {"ok": False, "error": 'grant is required, e.g. "drafts"'}
+    return _call("oauth.disconnect", {"provider": _PROVIDER, "grant": grant})
 
 
 @span("googleAuth.status", kind="getter")  # noqa: F821 - guest global
 def status():
-    """Connection state → {connected, pending, scopes, account, expiresAt}.
+    """Connection state → {connected, pending, scopes, account, expiresAt, grants}.
 
     No network: pending=True means a consent window is open right now;
     expiresAt is the cached access token's expiry (null when cold —
-    the host refreshes on the next request, that's normal)."""
+    the host refreshes on the next request, that's normal). grants =
+    [{name, scopes}] for each grant that holds a token: "read", and
+    "drafts" once the user allowed drafts."""
     return _call("oauth.status", {"provider": _PROVIDER})
 
 
 @span("googleAuth.disconnect", kind="mutator")  # noqa: F821 - guest global
 def disconnect():
-    """Revoke the grant at Google + delete it locally → {ok, provider, revoked}.
+    """Revoke at Google + delete every grant locally → {ok, provider, revoked}.
 
     revoked=False means Google's revoke endpoint didn't confirm — the
-    local grant is deleted regardless; the user can also revoke at
+    local grants are deleted regardless; the user can also revoke at
     https://myaccount.google.com/permissions."""
     return _call("oauth.disconnect", {"provider": _PROVIDER})
 

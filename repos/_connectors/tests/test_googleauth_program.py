@@ -46,20 +46,67 @@ def test_cred_is_the_managed_google_ref():
                         "header": "Authorization", "prefix": "Bearer "}
 
 
-def test_connect_passes_scopes_and_timeout():
-    granted = {"ok": True, "provider": "google",
+def test_connect_passes_grant_and_timeout_and_never_scopes():
+    granted = {"ok": True, "provider": "google", "grant": "drafts",
                "grantedScopes": ["s1", "s2"], "account": "u@example.com"}
     ga, fake = load({"oauth.connect": granted})
-    out = ga.connect(scopes=["s1", "s2"], timeout=30)
+    out = ga.connect(grant="drafts", timeout=30)
     assert out == granted
     client = {"client_id": ga._CLIENT_ID, "client_secret": ga._CLIENT_SECRET}
     assert client["client_id"] and client["client_secret"]  # bundled, ADR-011 §3
+    # the host owns the scopes of a grant (ADR-036 §4): none in the payload
     assert fake.calls == [("oauth.connect", {
-        "provider": "google", "scopes": ["s1", "s2"], "timeout": 30.0, **client})]
+        "provider": "google", "grant": "drafts", "timeout": 30.0, **client})]
 
-    out = ga.connect()
-    assert out == granted
-    assert fake.calls[1] == ("oauth.connect", {"provider": "google", **client})
+    ga, fake = load({"oauth.connect": {**granted, "grant": "read"}})
+    assert ga.connect()["ok"] is True
+    assert fake.calls == [("oauth.connect", {"provider": "google", **client})]
+
+
+def test_connect_names_a_runtime_older_than_grants():
+    # an old runtime ignores `grant` and runs the read consent again:
+    # its result has no `grant`
+    ga, _ = load({"oauth.connect": {"ok": True, "provider": "google",
+                                    "grantedScopes": ["s1"], "account": "u@example.com"}})
+    out = ga.connect(grant="drafts")
+    assert out["ok"] is False
+    assert "older" in out["error"]
+    assert ga.connect()["ok"] is True  # the read consent itself is fine
+
+
+def test_disable_removes_one_grant():
+    ga, fake = load({"oauth.disconnect": {"ok": True, "provider": "google",
+                                          "grant": "drafts", "revoked": False}})
+    assert ga.disable("drafts")["revoked"] is False
+    assert fake.calls == [("oauth.disconnect", {"provider": "google", "grant": "drafts"})]
+    assert ga.disable(None)["ok"] is False
+    assert len(fake.calls) == 1
+
+
+def test_the_declared_grants_are_what_adr_011_section_12_says():
+    """The declaration is the policy the host enforces: pin it."""
+    ga, _ = load({})
+    (entry,) = ga.__any_credentials__
+    read, drafts = entry["grants"]
+    assert read["name"] == "read"
+    assert not any("compose" in s or "events" in s for s in read["scopes"])
+    assert read["admit"] == [
+        {"methods": ["GET", "HEAD"]},
+        {"methods": ["POST"], "host": "gmail.googleapis.com", "path": "/batch/gmail/v1"}]
+    assert drafts["name"] == "drafts"
+    assert drafts["scopes"] == ["https://www.googleapis.com/auth/gmail.compose",
+                                "https://www.googleapis.com/auth/calendar.events.owned"]
+    # every write rule names its host and its whole path
+    assert all(r.get("host") and r.get("path") for r in drafts["admit"])
+    gmail = [r for r in drafts["admit"] if r["host"] == "gmail.googleapis.com"]
+    assert gmail == [{"methods": ["POST"], "host": "gmail.googleapis.com",
+                      "path": "/gmail/v1/users/me/drafts"}]
+    # a Calendar rule with a body forbids guests
+    for rule in drafts["admit"]:
+        if rule["host"] == "www.googleapis.com" and rule["methods"] != ["DELETE"]:
+            assert rule["json_forbid"] == ["attendees"]
+        if rule["methods"] in (["PATCH"], ["DELETE"]):
+            assert rule["path"].endswith("/events/baodraft*")
 
 
 def test_status_and_disconnect_pass_through():
@@ -85,6 +132,12 @@ def test_typed_failures_map_to_actionable_messages():
          ("connect()",)),
         ("consent_denied", 'the provider reported "access_denied"',
          ("connect()",)),
+        ("grant_required", 'the "drafts" grant of google is not enabled',
+         ('connect(grant="drafts")', "Ask the user")),
+        ("account_mismatch", "the consent came from other@example.com",
+         ("connected account",)),
+        ("credential_request_refused", "admits no POST request",
+         ("cannot send mail",)),
     ]
     for type_name, message, needles in cases:
         ga, _ = load({"oauth.connect": typed(type_name, message)})

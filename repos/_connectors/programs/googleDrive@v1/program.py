@@ -6,8 +6,8 @@ admin-enabled transcription, and the caller must have been the meeting
 ORGANIZER — personal Gmail authorizes but returns nothing; Meet artifacts
 are deleted ~30 days after the meeting. Older meetings: the transcript
 Google Doc persists in Drive — find_transcript_docs/export_doc_text cover
-them but need the RESTRICTED drive.readonly scope (NOT in the default
-union): re-consent via googleAuth.connect(scopes=[...]).
+them but need the RESTRICTED drive.readonly scope, which no grant of
+googleAuth holds yet (ADR-011 §12.7): expect HTTP 403 from them.
 Methods return {ok, ...} or {ok: False, error}."""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
@@ -110,9 +110,8 @@ def _get(url, raw=False):
                                  "Workspace plan with admin-enabled transcription, and you must "
                                  "have been the meeting organizer; it returns nothing on a "
                                  "personal Gmail account. The Drive fallback additionally needs "
-                                 "the RESTRICTED drive.readonly scope (not in the default "
-                                 "union) — re-consent via googleAuth.connect(scopes=[..., "
-                                 '"https://www.googleapis.com/auth/drive.readonly"]).'}
+                                 "the RESTRICTED drive.readonly scope, which no grant of "
+                                 "googleAuth holds yet — it cannot be asked for now."}
             if resp.status == 429:
                 return {"ok": False, "status": 429,
                         "error": f"Google rate limit (HTTP 429): {_api_msg(resp)}. The Meet "
@@ -296,9 +295,8 @@ def find_transcript_docs(q=None, folder_id=None, name_contains=None,
     matches Docs whose name contains "Transcript"; narrow with
     name_contains / folder_id (the "Meet Recordings" folder), or pass a
     raw Drive q. files keep Drive's names: id, name, createdTime,
-    webViewLink. Needs the RESTRICTED drive.readonly scope (NOT in the
-    default union) — re-consent via googleAuth.connect(scopes=[...,
-    "https://www.googleapis.com/auth/drive.readonly"])."""
+    webViewLink. Needs the RESTRICTED drive.readonly scope, which no
+    grant of googleAuth holds yet: expect HTTP 403."""
     if not q:
         clauses = ["mimeType='application/vnd.google-apps.document'"]
         contains = str(name_contains or "Transcript").replace("'", "\\'")
@@ -326,8 +324,8 @@ def export_doc_text(file_id):
     IS the text (not JSON). Works for transcript Docs of any age and
     generic Docs. Drive's export cap is 10 MB — larger Docs fail with a
     Google error, surfaced as {ok: False}. Needs the RESTRICTED
-    drive.readonly scope — re-consent via googleAuth.connect(scopes=[...,
-    "https://www.googleapis.com/auth/drive.readonly"])."""
+    drive.readonly scope, which no grant of googleAuth holds yet:
+    expect HTTP 403."""
     if not file_id or not isinstance(file_id, str):
         return {"ok": False, "error": "file_id is required"}
     r = _get(_DRIVE_BASE + "/files/" + _quote(file_id) + "/export"

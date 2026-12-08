@@ -783,6 +783,14 @@ own spec in any-ui.
    answered. This section assumes the answer is yes. If one screen is
    required, §12.1 becomes one grant with all scopes, and the host
    rules alone hold the line.
+7. **Drive file content.** `googleDrive@v1` reads old Meet transcripts
+   from Drive Docs. That needs `drive.readonly`, a restricted scope
+   the `read` grant does not hold. Before grants a user got it with
+   `connect(scopes=[...])`; that path is gone (§12.4). It needs its own
+   grant. The first grant that admits wins (ADR-036 §2), and `read`
+   admits every GET, so a later `drive` grant would never be selected:
+   the declaration needs a way to put a narrower grant before the base
+   grant. A connection that already holds the scope keeps it.
 
 ## Consequences
 

@@ -93,6 +93,15 @@ the same .env path (`connector.oauth.google.client_id` /
 `.client_secret`); a missing grant surfaces as a typed
 `not_connected` error pointing at `googleAuth.connect()`.
 
+The ref declares **grants** (ADR-036, ADR-011 §12): `read` (the base
+grant: GET, HEAD and the Gmail batch read) and `drafts` (create a Gmail
+draft; create, change or delete a tentative Calendar event with no
+guests). Each grant is its own consent and token, and the host sends a
+token only on a request its `admit` rules list. `gmail.compose` can
+also send, so the rules are what keeps bao from sending. A new write
+endpoint needs a new rule in `googleAuth@v1`. `connect()` takes a grant
+name, not scopes: `googleAuth.connect(grant="drafts")`.
+
 ## Status
 
 All six pattern-1 token connectors ported from bobrik-watch (any PR

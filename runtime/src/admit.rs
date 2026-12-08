@@ -572,6 +572,141 @@ mod tests {
         assert!(select(&[], &view).is_none());
     }
 
+    /// The name of the Google grant that admits the request, from the
+    /// declaration `googleAuth@v1` ships, read as deploy reads it.
+    fn google(method: &str, url: &str, body: Option<&str>) -> Option<String> {
+        let source = include_str!("../../repos/_connectors/programs/googleAuth@v1/program.py");
+        let entries = crate::deploy::declared_credentials(source).unwrap();
+        let hosts: Vec<String> = entries[0]["about"]["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h.as_str().unwrap().to_string())
+            .collect();
+        let grants = parse_grants(&hosts, &entries[0]["grants"]).unwrap();
+        let url = url::Url::parse(url).unwrap();
+        let view = RequestView {
+            method,
+            url: &url,
+            headers: None,
+            body,
+            cred_ref: "connector.oauth.google",
+        };
+        select(&grants, &view).map(|(_, g)| g.name.clone())
+    }
+
+    /// ADR-011 §12.1: bao reads, creates drafts and tentative events. It
+    /// cannot send mail or invite people, though `gmail.compose` could.
+    #[test]
+    fn the_google_declaration_admits_drafts_and_refuses_send() {
+        const GMAIL: &str = "https://gmail.googleapis.com";
+        const WWW: &str = "https://www.googleapis.com";
+        let read = Some("read".to_string());
+        let drafts = Some("drafts".to_string());
+        let event = Some(r#"{"summary": "Lunch", "status": "tentative"}"#);
+        let guests = Some(r#"{"summary": "Lunch", "attendees": [{"email": "a@b.c"}]}"#);
+        let own = "/calendar/v3/calendars/primary/events/baodraft0a1b2c";
+
+        for url in [
+            format!("{GMAIL}/gmail/v1/users/me/messages?q=is%3Aunread&maxResults=20"),
+            format!("{GMAIL}/gmail/v1/users/me/drafts"),
+            format!("{WWW}/calendar/v3/calendars/primary/events?timeMin=2026-12-01T00%3A00%3A00Z"),
+            format!("{WWW}/drive/v3/files?q=name%20contains%20%27x%27"),
+            "https://sheets.googleapis.com/v4/spreadsheets/abc/values/A1%3AB2".to_string(),
+        ] {
+            assert_eq!(google("GET", &url, None), read, "{url}");
+        }
+        // gmailSync's batch read rides the read token, never the other
+        assert_eq!(
+            google("POST", &format!("{GMAIL}/batch/gmail/v1"), Some("--b")),
+            read
+        );
+
+        let message = Some(r#"{"message": {"raw": "RnJvbTo"}}"#);
+        assert_eq!(
+            google(
+                "POST",
+                &format!("{GMAIL}/gmail/v1/users/me/drafts"),
+                message
+            ),
+            drafts
+        );
+        for calendar in ["primary", "u@example.com"] {
+            let url = format!("{WWW}/calendar/v3/calendars/{calendar}/events");
+            assert_eq!(google("POST", &url, event), drafts, "{url}");
+        }
+        assert_eq!(google("PATCH", &format!("{WWW}{own}"), event), drafts);
+        assert_eq!(google("DELETE", &format!("{WWW}{own}"), None), drafts);
+
+        let refused = |method: &str, url: String, body: Option<&str>| {
+            assert_eq!(google(method, &url, body), None, "{method} {url}");
+        };
+        // mail leaves the account only through these
+        for path in [
+            "/gmail/v1/users/me/drafts/send",
+            "/gmail/v1/users/me/messages/send",
+            "/upload/gmail/v1/users/me/drafts",
+            "/upload/gmail/v1/users/me/drafts/send",
+            "/upload/gmail/v1/users/me/messages/send",
+            "/gmail/v1/users/me/messages",
+            "/gmail/v1/users/me/messages/import",
+            "/gmail/v1/users/me/settings/sendAs",
+            "/gmail/v1/users/me/settings/forwardingAddresses",
+            "/gmail/v1/users/u@example.com/drafts",
+            "/gmail/v1/users/me/drafts?uploadType=multipart",
+            "/batch",
+        ] {
+            refused("POST", format!("{GMAIL}{path}"), message);
+            // the same paths on the legacy host
+            refused("POST", format!("{WWW}{path}"), message);
+        }
+        refused("POST", format!("{WWW}/batch/gmail/v1"), Some("--b"));
+        // a draft is created, never changed or removed (ADR-011 §12.1)
+        for method in ["PUT", "PATCH", "DELETE"] {
+            refused(
+                method,
+                format!("{GMAIL}/gmail/v1/users/me/drafts/r123"),
+                message,
+            );
+            refused(
+                method,
+                format!("{GMAIL}/gmail/v1/users/me/messages/m123"),
+                None,
+            );
+        }
+        // no guests, by any route
+        let events = format!("{WWW}/calendar/v3/calendars/primary/events");
+        refused("POST", events.clone(), guests);
+        refused("POST", format!("{events}?sendUpdates=all"), event);
+        refused("PATCH", format!("{WWW}{own}"), guests);
+        refused("PUT", format!("{WWW}{own}"), event);
+        for path in [
+            "/calendar/v3/calendars/primary/events/quickAdd",
+            "/calendar/v3/calendars/primary/events/import",
+            "/calendar/v3/calendars/primary/events/baodraft0a1b2c/move",
+            "/calendar/v3/calendars/primary/acl",
+            "/calendar/v3/calendars",
+        ] {
+            refused("POST", format!("{WWW}{path}"), event);
+        }
+        // an event bao did not make stays as it is
+        let theirs = format!("{WWW}/calendar/v3/calendars/primary/events/abc123");
+        refused("PATCH", theirs.clone(), event);
+        refused("DELETE", theirs, None);
+        refused(
+            "DELETE",
+            format!("{WWW}/calendar/v3/calendars/primary"),
+            None,
+        );
+        // the rest of the family stays read-only
+        refused("POST", format!("{WWW}/drive/v3/files"), event);
+        refused(
+            "POST",
+            "https://sheets.googleapis.com/v4/spreadsheets/abc/values/A1:append".to_string(),
+            event,
+        );
+    }
+
     #[test]
     fn refuses_a_bad_declaration() {
         let err = |g: Value| parse_grants(&hosts(), &g).unwrap_err();
