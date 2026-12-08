@@ -1,6 +1,6 @@
 # ADR-036: Credential grants and `admit` rules — a managed credential declares what its tokens may do
 
-Status: **Proposed** (2026-12-08, not accepted)
+Status: **Accepted** (2026-12-09)
 Date: 2026-12-08
 Builds on: ADR-002 (effect boundary), ADR-011 (OAuth custody),
 ADR-021 §7/§8.1 (host binding, declared refs)

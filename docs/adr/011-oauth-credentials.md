@@ -505,6 +505,285 @@ One topic = one commit; the ADR is accepted before any code lands.
 5. Transport B when remote instances become real, gated on the
    upstream `agent` message field.
 
+### 11. Several accounts per provider (proposed 2026-12-08, not accepted)
+
+Replaces resolved question 5. One person connects more than one
+account of a provider (a personal and a work Google account). Each
+account has its own grant, token cache and lifecycle.
+
+#### 11.1 The account is a field of the credential, not part of the ref
+
+The guest shape gains one optional field:
+
+```json
+{"ref": "connector.oauth.google", "header": "Authorization",
+ "prefix": "Bearer ", "account": "work@example.com"}
+```
+
+- `account` is the address of the account, compared in lowercase.
+- The ref does not change. The host binding (ADR-021 §8.1) stays keyed
+  on the declared ref, so one declaration covers every account. A ref
+  that carries the account in its name would have no declared entry,
+  and `sys_http` applies no host check to a managed ref without one.
+- No `account` selects the default account (§11.3).
+- An `account` that is not connected fails typed `not_connected`. The
+  message names the address.
+
+The address is not a secret. It is part of the recorded input.
+
+#### 11.2 Slots
+
+The host stores each account in a **slot**. The slot id is the first
+16 hex characters of the SHA-256 of the lowercase address.
+
+| Row | Key |
+|---|---|
+| Refresh token | `connector.oauth.<provider>:<slot>.refresh` |
+| Address | `connector.oauth.<provider>:<slot>.account` |
+| Granted scopes | `connector.oauth.<provider>:<slot>.granted_scopes` |
+
+Reasons for this shape:
+
+- A record id in the secrets store must match `[A-Za-z0-9._:-]+` (the
+  SDK default id pattern). A raw address does not fit.
+- The id derives from the address in the token response that also
+  carries the refresh token. Two devices that connect two accounts at
+  the same time write different rows. A token is never stored under
+  the address of another account.
+- A counter (`:2`, `:3`) fails both points above.
+
+**The rows without a slot stay valid and are never moved.** They are
+the *first slot*: the grant that existed before this section. A
+runtime older than this section reads only these rows, so it continues
+to work on a fleet that is upgraded one device at a time. Rules:
+
+- A consent whose address equals the first slot's `.account` writes the
+  first slot.
+- Every other consent writes the slot of its address. The first slot
+  is never filled again after a disconnect.
+- A consent that returns no address can only write the first slot, as
+  before this section.
+
+Consequence: an account connected by a new runtime is not visible to a
+device on an older runtime. That device reports "not connected" for it.
+
+The token cache, the single-flight gate (§6) and `invalid_grant`
+handling are keyed by the slot. A dead grant drops its own slot only.
+
+#### 11.3 The default account
+
+A request with no `account` resolves in this order:
+
+1. the row `connector.oauth.<provider>.default` (synced metadata, the
+   address), when it names a connected account;
+2. the account of the first slot;
+3. the only connected account;
+4. else typed `account_required`. The message lists the connected
+   addresses.
+
+`oauth.connect` writes the default row when no account resolves before
+it. So the first account of a new install is the default, and adding a
+second account does not change which account an existing call reads.
+
+#### 11.4 Effects
+
+| Effect | Change |
+|---|---|
+| `oauth.connect` | Optional `account`: sent to the provider as `login_hint`. The address in the token response decides the slot, never the hint. The result is `{ok, provider, account, grantedScopes}`, plus `requested` when the hint differs from the result. |
+| `oauth.status` | Optional `account`. Returns today's fields for the resolved account, plus `accounts: [{account, scopes, default}]`. With no resolved account: `connected: false` and the list. |
+| `oauth.disconnect` | Optional `account`. With more than one connected account it is required (`account_required`): the host does not guess which grant to revoke. |
+| `oauth.refresh` | Host-emitted only, as before. Payload and `meta.credential` gain `account`. |
+| `oauth.set_default` | New, mutate: `{provider, account}` writes the default row. Fails `not_connected` for an unknown address. |
+
+One consent is pending per provider at a time. A `connect` with the
+same `account` (or with none) joins the pending flow, as in §5. A
+`connect` that names a different `account` fails typed `consent_busy`:
+joining would return the result of the wrong account.
+
+#### 11.5 Guest surface (amends §7)
+
+- `googleAuth@v1` gains `accounts()`, `set_default(account)` and
+  `cred(account=None)`. `connect`, `status` and `disconnect` gain
+  `account=None`. `_CRED` stays and means the default account.
+- Each public method of gmail, googleCalendar, googleDrive and
+  googleSheets gains a last keyword `account=None`. A result repeats
+  `account` when the caller passed one.
+- The docstrings tell the model to pass `account` when more than one
+  account is connected and the user did not say which one.
+
+"One credential per provider account, not per connector" in §7 holds
+for each account.
+
+#### 11.6 What clients read
+
+any-ui reads the rows, as today: `<handle>.account` (first slot),
+`<handle>:<slot>.account` and `.granted_scopes` (other slots), and
+`<handle>.default`. The UI work has its own spec in any-ui.
+
+#### 11.7 Not in this section
+
+- Mail sync per account: ADR-012 §2, amended on the same date.
+- Grants with different scopes for one account (drafts): §12.
+- A label for an account ("work"). The address is the name.
+
+### 12. The Google `drafts` grant (accepted 2026-12-09)
+
+Bao creates Gmail drafts and tentative Calendar events for the user to
+review. The user sends them. Bao cannot send mail and cannot invite
+people. This section is the first use of ADR-036 (credential grants
+and `admit` rules): it declares the Google grants and adds the guest
+methods. The mechanism is in ADR-036 and is not repeated here.
+
+The Google facts below were read from Google's documentation on
+2026-12-08.
+
+§11 is not accepted yet. Until it is, every `account` part of this
+section is absent: the grant has no slot in its keys, and the guest
+methods have no `account` argument.
+
+#### 12.1 Two grants
+
+`googleAuth@v1` declares `grants` on `connector.oauth.google`
+(ADR-036 §1).
+
+**`read`** — the base grant: today's scope set. It admits GET and HEAD
+on the declared hosts, and the Gmail batch POST
+(`POST gmail.googleapis.com /batch/gmail/v1`), which `gmailSync@v1`
+reads messages through. The host does not parse the batch body: the
+read token cannot write, whatever the inner request lines say.
+
+**`drafts`** — `gmail.compose` and `calendar.events.owned` ("See,
+create, change, and delete events on Google calendars you own").
+
+| Rule | Why |
+|---|---|
+| `POST gmail.googleapis.com /gmail/v1/users/me/drafts` | Create a draft. |
+| `POST www.googleapis.com /calendar/v3/calendars/*/events`, `json_forbid: ["attendees"]` | Create an event with no guests. |
+| `PATCH`, `DELETE` `www.googleapis.com /calendar/v3/calendars/*/events/baodraft*`, `json_forbid: ["attendees"]` on PATCH | Change or remove an event that bao made. |
+
+Not admitted, so no token is injected (ADR-036 §2):
+
+- `/drafts/send`, `/messages/send`, and every `/upload/gmail/...` URI.
+  `gmail.compose` permits them: Google has no scope for drafts
+  without send.
+- `PUT` and `DELETE` on a Gmail draft. Gmail assigns the draft id, so
+  the host cannot tell a draft of bao from a draft of the user.
+  **Gmail drafts are create-only in v1.** To revise, bao creates a new
+  draft.
+- Calendar `PUT`, `move`, `import`, `quickAdd`, and `PATCH`/`DELETE`
+  on an event id without the prefix.
+
+The Calendar prefix works because Google accepts a client-supplied
+event id: "lowercase letters a-v and digits 0-9", "between 5 and 1024
+characters". The connector creates ids as `baodraft` plus random
+characters of that alphabet. The host does not check the id on create.
+An event created without the prefix simply cannot be changed later.
+
+What stays possible for code that reaches the `drafts` grant: it can
+fill the Drafts folder and the calendar with entries. The user can
+remove them, and nothing leaves the account. The text of a draft can
+come from an injected instruction; the user reads the draft before
+sending. That review is the design.
+
+#### 12.2 Per account, and opt-in
+
+- A grant belongs to one account. Its keys carry the slot of §11.2
+  between the handle and the grant:
+  `connector.oauth.google[:<slot>].drafts.refresh` and
+  `.drafts.granted_scopes`. `meta.credential` is
+  `{ref, account, grant}`.
+- `oauth.status` lists the grants of each account:
+  `accounts: [{account, default, grants: [{name, scopes}]}]`.
+- The consent of the `read` grant never asks for a write scope. The
+  user allows drafts for one account at a time.
+- The address in the token response decides the slot, as for `read`.
+  When the user picks another account than the hint, the grant lands
+  on the account the user approved, and the result says so
+  (`requested`, §11.4).
+
+#### 12.3 Disconnect
+
+Google's revoke endpoint "removes all OAuth 2.0 scopes previously
+granted to a project". It cannot revoke one grant of two, so the
+Google descriptor keeps `revoke_is_per_token` false (ADR-036 §4).
+
+| Call | What the host does |
+|---|---|
+| `oauth.disconnect {provider, account}` | One revoke call, then delete both grants of the account. |
+| `oauth.disconnect {provider, account, grant: "drafts"}` | Delete the `drafts` token. No revoke call; `revoked: false`. The consent stays at Google until the account is disconnected. |
+
+#### 12.4 Guest surface (amends §7)
+
+- `googleAuth@v1`: `connect(account=None, grant=None)` and
+  `disable(grant, account=None)`. `connect` loses `scopes` (ADR-036
+  §4). `_friendly` maps `grant_required` to: ask the user, then
+  `connect(account=…, grant="drafts")`.
+- `gmail@v1`: `create_draft(to, subject, body, cc=None, bcc=None,
+  reply_to=None, account=None)` → `{ok, draftId, messageId, threadId}`.
+  The connector builds the message in the guest. `reply_to` is a Gmail
+  message id: the connector reads its `Message-ID`, `References` and
+  `threadId` and sets the reply headers. v1 sends plain text and no
+  attachments.
+- `googleCalendar@v1`: `create_tentative_event(summary, start, end,
+  description=None, location=None, calendar_id=None, account=None)`
+  with `status: "tentative"`; `update_tentative_event` and
+  `delete_tentative_event` for the events bao made.
+- The module docstrings change from "read-only" to name the write
+  methods and the grant they need.
+
+#### 12.5 Corrections to earlier sections
+
+- §2: `include_granted_scopes` leaves the Google descriptor.
+  "Incremental authorization is not supported for installed apps or
+  devices"
+  ([native apps](https://developers.google.com/identity/protocols/oauth2/native-app)),
+  and the bundled client is a Desktop app client (§3).
+- §7: "incremental re-consent when a new one needs more" does not
+  hold for that reason. A grant that needs more scopes asks for its
+  complete list again.
+- §7: the tier statement is wrong for Gmail. Google lists
+  `gmail.readonly` and `gmail.compose` as **restricted**, not
+  sensitive
+  ([scopes](https://developers.google.com/workspace/gmail/api/auth/scopes)).
+
+#### 12.6 Phasing
+
+After the three commits of ADR-036 §5, one topic per commit:
+
+1. `googleAuth@v1` declares the two grants; `connect` by grant;
+   `disable`. From this commit the Google family runs on grants,
+   read-only as before.
+2. `gmail.create_draft`.
+3. The three Calendar methods.
+
+Accounts (§11) and this section ship separately; neither needs the
+other. The any-ui work (a switch "Allow drafts" per account) has its
+own spec in any-ui.
+
+#### 12.7 Open
+
+1. **Google verification of the bundled client.** `gmail.compose` is a
+   restricted scope. The consent screen of the bundled client must
+   list the scopes of the `drafts` grant. The state of that client in
+   the Cloud Console was not checked. This is a release prerequisite,
+   not a design question.
+2. **How Google Calendar shows `status: "tentative"`.** Google says
+   only "The event is tentatively confirmed." If the UI does not mark
+   it, the connector also marks the title or the description.
+3. **The link to a draft.** The form of a Gmail link that opens one
+   draft for a given account was not verified.
+4. **Draft updates.** Create-only is a v1 limit (§12.1). A later
+   answer needs a way for the host to know a draft is bao's.
+5. **Refresh token limits.** Google limits refresh tokens "per
+   client/user combination"; past the limit "older refresh tokens
+   will stop working". One account holds two. The number is not
+   published.
+6. **Two consents.** A user who wants drafts sees a second Google
+   consent (§12.2). The UX side was asked on 2026-12-08 and has not
+   answered. This section assumes the answer is yes. If one screen is
+   required, §12.1 becomes one grant with all scopes, and the host
+   rules alone hold the line.
+
 ## Consequences
 
 - OAuth-class providers become reachable with tokens held to a
@@ -551,3 +830,5 @@ One topic = one commit; the ADR is accepted before any code lands.
    it lands.
 5. **Multi-account** — a later ref-suffix convention
    (`connector.oauth.google#work`); one account per install for now.
+   **Superseded by §11 (proposed 2026-12-08):** the account is a field
+   of the credential and the ref does not change.

@@ -157,6 +157,43 @@ re-list cheap (existing `gmail_id`s skip); the drain re-captures a
 fresh cursor. `sync_now`/cron q never re-lists — widening a drained
 sync's window is exclusively `start_backfill`'s job.
 
+**Several mailboxes in one space** (proposed 2026-12-08, not accepted;
+ADR-011 §11). A space syncs one mailbox for each connected account.
+The storage needs no change: ADR-016 §1 already keeps one `mailbox`
+object per address, and the record ids are per mailbox object. The
+state and the triggers change:
+
+- **One `sync_state` per (space, address).** The state gains `account`
+  (the lowercase address). `_ensure_state(space, account)` reads only
+  the rows of that account. "Newest wins, the stale ones are deleted"
+  applies inside one account and never across accounts.
+- **The state before this amendment has no `account`.** It belongs to
+  the mailbox that its `mailbox_id` names. The first tick reads the
+  `address` of that mailbox object and stamps it. A state with no
+  `mailbox_id` gets the address of the default account.
+- **One address through the whole tick.** An entry point with no
+  `account` resolves the default account once (`oauth.status`, no
+  network). After that, every request of the tick passes the account
+  in its credential. `_ensure_mailbox` refuses to continue when the
+  profile address differs from the account of the state. So the mail
+  of one account never lands in the mailbox of another, also when the
+  default account changes between ticks.
+- **Entry points** `sync_now`, `start_backfill`, `stop_backfill` and
+  `retry_skipped` gain `account=None`. `status(space, account=None)`
+  returns today's fields for the resolved account, plus `mailboxes`:
+  one entry per state in the space.
+- **Triggers.** Cron and hop args gain `account`. A trigger with no
+  `account` (armed before this amendment) follows the default account
+  at each tick. Hop ids become
+  `gmailSyncBackfill-<space>-<account>-g<gen>-h<hop>`, where
+  `<account>` is 8 hex characters of the SHA-256 of the address.
+  `stop_backfill` also disables the ids of the old shape for the state
+  it stops. The progress job key and the chain-end message carry the
+  address.
+
+Not changed: the algorithm, the checkpoint, the breaker, the skipped
+worklist. The AI brain (ADR-033) continues on the default account.
+
 ### 3. Email objects
 
 Type `email`, one object **per message** (thread granularity decided
