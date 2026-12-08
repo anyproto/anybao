@@ -257,6 +257,13 @@ pub trait SecretSource: Send + Sync {
 /// while serve runs).
 pub trait DeclaredCredentials: Send + Sync {
     fn about(&self, key: &str) -> Option<Value>;
+    /// ADR-036 §1: the grants a managed ref declares, the base grant
+    /// first. None = the ref declares none and keeps its one token for
+    /// any method. An empty list admits nothing: a declaration this
+    /// runtime cannot read fails closed.
+    fn grants(&self, _key: &str) -> Option<Vec<crate::admit::CredGrant>> {
+        None
+    }
 }
 
 /// The open credential namespace (ADR-021 §8.1): any program may name

@@ -1283,8 +1283,39 @@ fn descriptor_patch(exists: bool, about: &Value, base: Value) -> Value {
 pub struct DeclaredTable {
     client: Arc<Client>,
     spaces: Vec<String>,
-    table: Mutex<BTreeMap<String, Value>>,
+    table: Mutex<BTreeMap<String, DeclaredRef>>,
     refreshed: Mutex<Option<std::time::Instant>>,
+}
+
+/// One declared ref: its descriptor, and its grants (ADR-036 §1) both as
+/// declared (to compare two declarations) and as parsed.
+#[derive(Clone)]
+struct DeclaredRef {
+    about: Value,
+    grants_raw: Value,
+    grants: Option<Vec<crate::admit::CredGrant>>,
+}
+
+/// The grants of a declared entry. Deploy validated them; a list that
+/// does not parse here comes from a newer deploy, with a rule this
+/// runtime cannot check — it admits nothing (ADR-036 §2, fail closed).
+fn declared_grants(r: &str, about: &Value, raw: &Value) -> Option<Vec<crate::admit::CredGrant>> {
+    if raw.is_null() {
+        return None;
+    }
+    let hosts: Vec<String> = about
+        .get("hosts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|h| h.as_str().map(str::to_string))
+        .collect();
+    Some(crate::admit::parse_grants(&hosts, raw).unwrap_or_else(|e| {
+        warn!(
+            "credentials: {r} declares grants this runtime cannot read ({e}); it admits no request"
+        );
+        vec![]
+    }))
 }
 
 impl DeclaredTable {
@@ -1304,7 +1335,7 @@ impl DeclaredTable {
     /// programs declaring one ref must agree; the first wins and a
     /// conflict is logged.
     pub fn refresh(&self) -> usize {
-        let mut fresh: BTreeMap<String, Value> = BTreeMap::new();
+        let mut fresh: BTreeMap<String, DeclaredRef> = BTreeMap::new();
         for space in &self.spaces {
             let schema = match crate::program_schema::ProgramSchema::lookup(&self.client, space) {
                 Ok(Some(s)) => s,
@@ -1340,15 +1371,26 @@ impl DeclaredTable {
                         continue;
                     };
                     let about = entry.get("about").cloned().unwrap_or(Value::Null);
+                    let grants_raw = entry.get("grants").cloned().unwrap_or(Value::Null);
                     let program = props.get("name").and_then(Value::as_str).unwrap_or("?");
                     match fresh.get(r) {
-                        Some(prev) if *prev != about => warn!(
-                            "credentials: {r} declared twice with different descriptors \
-                             ({program} keeps the first)"
-                        ),
+                        Some(prev) if prev.about != about || prev.grants_raw != grants_raw => {
+                            warn!(
+                                "credentials: {r} declared twice with different descriptors \
+                                 ({program} keeps the first)"
+                            )
+                        }
                         Some(_) => {}
                         None => {
-                            fresh.insert(r.to_string(), about);
+                            let grants = declared_grants(r, &about, &grants_raw);
+                            fresh.insert(
+                                r.to_string(),
+                                DeclaredRef {
+                                    about,
+                                    grants_raw,
+                                    grants,
+                                },
+                            );
                         }
                     }
                 }
@@ -1361,14 +1403,17 @@ impl DeclaredTable {
     }
 
     pub fn snapshot(&self) -> BTreeMap<String, Value> {
-        self.table.lock().expect("declared table poisoned").clone()
+        self.table
+            .lock()
+            .expect("declared table poisoned")
+            .iter()
+            .map(|(k, d)| (k.clone(), d.about.clone()))
+            .collect()
     }
-}
 
-impl DeclaredCredentials for DeclaredTable {
-    fn about(&self, key: &str) -> Option<Value> {
-        if let Some(a) = self.table.lock().expect("declared table poisoned").get(key) {
-            return Some(a.clone());
+    fn entry(&self, key: &str) -> Option<DeclaredRef> {
+        if let Some(d) = self.table.lock().expect("declared table poisoned").get(key) {
+            return Some(d.clone());
         }
         // a miss may be a redeploy while serve runs (or an overlay that
         // synced after boot): re-read, at most every few seconds
@@ -1387,6 +1432,16 @@ impl DeclaredCredentials for DeclaredTable {
                 .cloned();
         }
         None
+    }
+}
+
+impl DeclaredCredentials for DeclaredTable {
+    fn about(&self, key: &str) -> Option<Value> {
+        self.entry(key).map(|d| d.about)
+    }
+
+    fn grants(&self, key: &str) -> Option<Vec<crate::admit::CredGrant>> {
+        self.entry(key).and_then(|d| d.grants)
     }
 }
 
@@ -6020,6 +6075,24 @@ mod tests {
         assert_eq!(
             types_by_xkey(&c, "sp", &CONFIG_TYPE.retired_xkey(&late)),
             vec![late]
+        );
+    }
+
+    #[test]
+    fn declared_grants_fail_closed_on_a_list_this_runtime_cannot_read() {
+        let about = json!({"label": "X", "hosts": ["api.x.test"]});
+        // no `grants`: the ref keeps its one token (ADR-036 §1)
+        assert!(declared_grants("connector.oauth.x", &about, &Value::Null).is_none());
+        let read = json!([{"name": "read", "scopes": ["s"],
+                           "admit": [{"methods": ["GET"], "host": "api.x.test"}]}]);
+        let got = declared_grants("connector.oauth.x", &about, &read).unwrap();
+        assert_eq!(got[0].name, "read");
+        // a rule field from a newer deploy: no grant, so no request is admitted
+        let newer = json!([{"name": "read", "scopes": ["s"],
+                            "admit": [{"methods": ["GET"], "query": "q"}]}]);
+        assert_eq!(
+            declared_grants("connector.oauth.x", &about, &newer),
+            Some(vec![])
         );
     }
 
