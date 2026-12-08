@@ -141,16 +141,34 @@ work in §6, not to grow this table.
 - **Each consent asks for exactly the scopes of its grant.** The host
   never asks a provider to merge earlier grants into a new token. So a
   later consent for one grant does not widen the token of another.
+  The identity scopes come from the provider descriptor
+  (`identity_scopes`).
+- **A name the ref does not declare** fails typed `unknown_grant`. The
+  message lists the declared names.
+- **Another grant needs the base grant, and the same account.** With
+  no base grant, `oauth.connect` for another grant fails
+  `not_connected` and opens no consent. The consent sends the
+  connected address in the descriptor's `login_hint_param`. If the
+  token response names another address, the host revokes that token,
+  stores nothing and fails typed `account_mismatch`. Stored under the
+  connected account, a token of another account would write to the
+  wrong one.
+- **One consent is pending per grant.** A second `connect` for the same
+  grant joins it (ADR-011 §5).
 - **`oauth.refresh`** payload and `meta.credential` gain `grant`.
   `invalid_grant` drops that one grant.
 - **`oauth.status`** lists the grants that hold a token:
   `grants: [{name, scopes}]`.
-- **`oauth.disconnect`** gains an optional `grant`. With no `grant` it
-  revokes at the provider and deletes every grant. With a `grant`
-  that is not the base grant it deletes that one token. It calls the
-  provider's revoke endpoint only when the descriptor says that a
-  revoke is limited to one token (`revoke_is_per_token`, default
-  false); else the result has `revoked: false`.
+- **`oauth.disconnect`** gains an optional `grant`. With no `grant`, or
+  with the base grant, it revokes at the provider and deletes every
+  grant. With a `grant` that is not the base grant it deletes that one
+  token. It calls the provider's revoke endpoint only when the
+  descriptor says that a revoke is limited to one token
+  (`revoke_is_per_token`, default false); else the result has
+  `revoked: false`.
+- **A declaration this runtime cannot read admits nothing.** A rule
+  field from a newer deploy makes the grant list empty: `oauth.connect`
+  fails `credential_request_refused`, and no request gets a token.
 
 ### 5. Phasing
 

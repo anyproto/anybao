@@ -5,9 +5,11 @@
     "revoke_url": "https://oauth2.googleapis.com/revoke",
     "auth_params": {
       "access_type": "offline",
-      "prompt": "consent",
-      "include_granted_scopes": "true"
+      "prompt": "consent"
     },
+    "identity_scopes": ["openid", "email"],
+    "login_hint_param": "login_hint",
+    "revoke_is_per_token": false,
     "default_scopes": [
       "openid",
       "email",

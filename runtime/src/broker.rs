@@ -22,8 +22,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 // module (record-mode main.rs keeps its module tree untouched; the
 // replay/serve wiring lifts them to top-level modules when it lands).
 
+use crate::admit::CredGrant;
 use crate::caps::GrantSet;
-use crate::oauth::{OauthState, OAUTH_REF_PREFIX};
+use crate::oauth::{ConsentScopes, OauthState, OAUTH_REF_PREFIX};
 use crate::replay::{
     never_mockable, resolve_blobs, DivergenceError, MockIndex, MockSpec, ReplayCursor, Unmatched,
 };
@@ -1162,10 +1163,12 @@ impl Broker {
             // this flag — and name the credential they serve
             meta.insert("hosted".into(), json!(true));
             if let Some(p) = payload.get("provider").and_then(|p| p.as_str()) {
-                meta.insert(
-                    "credential".into(),
-                    json!({"ref": format!("{OAUTH_REF_PREFIX}{p}")}),
-                );
+                let mut cred = json!({"ref": format!("{OAUTH_REF_PREFIX}{p}")});
+                // ADR-036 §4: the grant whose token this refresh renews
+                if let Some(g) = payload.get("grant").filter(|g| g.is_string()) {
+                    cred["grant"] = g.clone();
+                }
+                meta.insert("credential".into(), cred);
             }
         }
         let cell = self.current_cell.clone();
@@ -1343,19 +1346,87 @@ impl Broker {
         })
     }
 
+    /// The grants the provider's ref declares (ADR-036 §1), the base
+    /// grant first. None = it declares none.
+    fn declared_grants(&self, provider: &str) -> Option<Vec<CredGrant>> {
+        self.declared
+            .as_ref()?
+            .grants(&format!("{OAUTH_REF_PREFIX}{provider}"))
+    }
+
+    /// The grant a payload names, as its place in the declaration: 0 is
+    /// the base grant, which is also what no name means. A name the ref
+    /// does not declare fails typed `unknown_grant`.
+    fn named_grant(
+        provider: &str,
+        grants: Option<&[CredGrant]>,
+        name: Option<&str>,
+    ) -> Result<usize, EffectFailure> {
+        let Some(name) = name else { return Ok(0) };
+        let declared = grants.unwrap_or_default();
+        declared
+            .iter()
+            .position(|g| g.name == name)
+            .ok_or_else(|| EffectFailure {
+                type_: "unknown_grant".into(),
+                message: if declared.is_empty() {
+                    format!("{provider} declares no grants — call it without `grant`")
+                } else {
+                    format!(
+                        "{provider} has no grant {name:?} — its grants are {}",
+                        declared
+                            .iter()
+                            .map(|g| g.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                },
+            })
+    }
+
     /// `oauth.connect` (ADR-011 §5): consent as an effect that returns
-    /// no tokens — blocks while the human clicks (default 120s).
+    /// no tokens — blocks while the human clicks (default 120s). A ref
+    /// with declared grants is connected one grant at a time, and the
+    /// host takes the scopes from the declaration (ADR-036 §4).
     fn sys_oauth_connect(&mut self, payload: &Value) -> Result<Value, EffectFailure> {
         let state = self.oauth_state()?;
         let provider = payload
             .get("provider")
             .and_then(|p| p.as_str())
             .unwrap_or("");
-        let scopes = payload.get("scopes").and_then(|s| s.as_array()).map(|a| {
+        let guest_scopes = payload.get("scopes").and_then(|s| s.as_array()).map(|a| {
             a.iter()
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect()
         });
+        let grants = self.declared_grants(provider);
+        let name = payload.get("grant").and_then(|g| g.as_str());
+        let at = Self::named_grant(provider, grants.as_deref(), name)?;
+        let (grant, scopes) = match &grants {
+            None => (None, ConsentScopes::Undeclared(guest_scopes)),
+            Some(_) if guest_scopes.is_some() => {
+                return Err(EffectFailure {
+                    type_: "scopes_not_allowed".into(),
+                    message: format!(
+                        "{provider} declares its grants: connect takes `grant`, and the \
+                         host reads the scopes from the declaration (ADR-036 §4)"
+                    ),
+                })
+            }
+            Some(list) => match list.get(at) {
+                Some(g) => (Some(g), ConsentScopes::Declared(g.scopes.clone())),
+                // a declaration this runtime cannot read admits nothing
+                None => {
+                    return Err(EffectFailure {
+                        type_: "credential_request_refused".into(),
+                        message: format!(
+                            "{provider} declares grants this runtime cannot read — \
+                             update anyrt"
+                        ),
+                    })
+                }
+            },
+        };
         let timeout = payload.get("timeout").and_then(|t| t.as_f64());
         // the connector's bundled public client (ADR-011 §3) — not a
         // secret, recorded in the trace like the rest of the payload
@@ -1369,7 +1440,13 @@ impl Broker {
                     .to_string(),
             )
         });
-        state.connect(provider, scopes, timeout, client)
+        // the base grant has no part in its stored key
+        let part = grant.filter(|_| at > 0).map(|g| g.name.as_str());
+        let mut out = state.connect(provider, part, scopes, timeout, client)?;
+        if let Some(g) = grant {
+            out["grant"] = json!(g.name);
+        }
+        Ok(out)
     }
 
     fn sys_oauth_status(&mut self, payload: &Value) -> Result<Value, EffectFailure> {
@@ -1378,16 +1455,33 @@ impl Broker {
             .get("provider")
             .and_then(|p| p.as_str())
             .unwrap_or("");
-        state.status(provider)
+        state.status(provider, &self.grant_names(provider))
     }
 
+    fn grant_names(&self, provider: &str) -> Vec<String> {
+        self.declared_grants(provider)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|g| g.name)
+            .collect()
+    }
+
+    /// ADR-011 §8, ADR-036 §4: with no `grant` (or the base grant) the
+    /// whole connection ends; another grant ends alone.
     fn sys_oauth_disconnect(&mut self, payload: &Value) -> Result<Value, EffectFailure> {
         let state = self.oauth_state()?;
         let provider = payload
             .get("provider")
             .and_then(|p| p.as_str())
             .unwrap_or("");
-        state.disconnect(provider)
+        let grants = self.declared_grants(provider);
+        let name = payload.get("grant").and_then(|g| g.as_str());
+        let at = Self::named_grant(provider, grants.as_deref(), name)?;
+        state.disconnect(
+            provider,
+            &self.grant_names(provider),
+            name.filter(|_| at > 0),
+        )
     }
 
     /// The refresh-token exchange as its own recorded effect (ADR-011
@@ -1410,7 +1504,10 @@ impl Broker {
             .get("provider")
             .and_then(|p| p.as_str())
             .unwrap_or("");
-        state.refresh(provider)
+        let grants = self.declared_grants(provider);
+        let name = payload.get("grant").and_then(|g| g.as_str());
+        let at = Self::named_grant(provider, grants.as_deref(), name)?;
+        state.refresh(provider, name.filter(|_| at > 0))
     }
 
     /// ADR-011 §6: managed-ref resolution at injection time — cached
@@ -3599,6 +3696,9 @@ mod tests {
                 default_scopes: vec![],
                 rotates_refresh_token: false,
                 client_auth: "post_body".into(),
+                identity_scopes: vec![],
+                login_hint_param: String::new(),
+                revoke_is_per_token: false,
             },
         );
         let state = OauthState::new(providers, None);
@@ -3746,6 +3846,90 @@ mod tests {
             .call("oauth.refresh", json!({"provider": "testprov"}))
             .unwrap_err();
         assert_eq!(err.type_, "capability_denied");
+    }
+
+    /// ADR-036 §1: a declared table for `connector.oauth.testprov` with
+    /// a base grant and a `drafts` grant.
+    struct GrantTable(Vec<CredGrant>);
+    impl DeclaredCredentials for GrantTable {
+        fn about(&self, key: &str) -> Option<Value> {
+            (key == "connector.oauth.testprov")
+                .then(|| json!({"label": "Test", "hosts": ["127.0.0.1"]}))
+        }
+        fn grants(&self, key: &str) -> Option<Vec<CredGrant>> {
+            (key == "connector.oauth.testprov").then(|| self.0.clone())
+        }
+    }
+    fn declared_grants() -> Arc<GrantTable> {
+        let grants = crate::admit::parse_grants(
+            &["127.0.0.1".to_string()],
+            &json!([
+                {"name": "read", "scopes": ["r1"],
+                 "admit": [{"methods": ["GET", "HEAD"]}]},
+                {"name": "drafts", "scopes": ["w1"],
+                 "admit": [{"methods": ["POST"], "path": "/v1/drafts"},
+                           {"methods": ["PATCH"], "path": "/v1/events/bao*",
+                            "json_forbid": ["attendees"]}]}
+            ]),
+        )
+        .unwrap();
+        Arc::new(GrantTable(grants))
+    }
+
+    #[test]
+    fn oauth_effects_take_a_grant_name_on_a_ref_with_grants() {
+        let mut b = make_broker("run_oauth_grants");
+        b.oauth = Some(oauth_state("http://127.0.0.1:1/token", true));
+        b.declared = Some(declared_grants());
+        // the host owns the scopes of a declared grant (ADR-036 §4)
+        let err = b
+            .call(
+                "oauth.connect",
+                json!({"provider": "testprov", "scopes": ["everything"]}),
+            )
+            .unwrap_err();
+        assert_eq!(err.type_, "scopes_not_allowed");
+        let err = b
+            .call(
+                "oauth.connect",
+                json!({"provider": "testprov", "grant": "send"}),
+            )
+            .unwrap_err();
+        assert_eq!(err.type_, "unknown_grant");
+        assert!(err.message.contains("read, drafts"));
+
+        let st = b
+            .call("oauth.status", json!({"provider": "testprov"}))
+            .unwrap();
+        assert_eq!(st["grants"], json!([{"name": "read", "scopes": null}]));
+        let out = b
+            .call(
+                "oauth.disconnect",
+                json!({"provider": "testprov", "grant": "drafts"}),
+            )
+            .unwrap();
+        assert_eq!(out["grant"], json!("drafts"));
+        assert_eq!(out["revoked"], json!(false));
+        // the base grant is still there
+        let st = b
+            .call("oauth.status", json!({"provider": "testprov"}))
+            .unwrap();
+        assert_eq!(st["connected"], json!(true));
+
+        // a ref that declares no grants has no grant to name
+        let mut plain = make_broker("run_oauth_no_grants");
+        plain.oauth = Some(oauth_state("http://127.0.0.1:1/token", true));
+        let err = plain
+            .call(
+                "oauth.connect",
+                json!({"provider": "testprov", "grant": "drafts"}),
+            )
+            .unwrap_err();
+        assert_eq!(err.type_, "unknown_grant");
+        let st = plain
+            .call("oauth.status", json!({"provider": "testprov"}))
+            .unwrap();
+        assert_eq!(st["grants"], json!([]));
     }
 
     #[test]
