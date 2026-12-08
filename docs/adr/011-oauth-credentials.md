@@ -718,12 +718,14 @@ Google descriptor keeps `revoke_is_per_token` false (ADR-036 §4).
   `disable(grant, account=None)`. `connect` loses `scopes` (ADR-036
   §4). `_friendly` maps `grant_required` to: ask the user, then
   `connect(account=…, grant="drafts")`.
-- `gmail@v1`: `create_draft(to, subject, body, cc=None, bcc=None,
-  reply_to=None, account=None)` → `{ok, draftId, messageId, threadId}`.
-  The connector builds the message in the guest. `reply_to` is a Gmail
-  message id: the connector reads its `Message-ID`, `References` and
-  `threadId` and sets the reply headers. v1 sends plain text and no
-  attachments.
+- `gmail@v1`: `create_draft(to, subject=None, body="", cc=None,
+  bcc=None, reply_to=None, account=None)` → `{ok, id, message: {id,
+  threadId, labelIds}}`, Gmail's own names (the connectors' rule
+  "trim, don't rename"). The connector builds the message in the
+  guest and refuses a header value with a line break. `reply_to` is a
+  Gmail message id: the connector reads its `Message-ID`, `References`,
+  `Subject` and `threadId`, sets the reply headers, and defaults the
+  subject to "Re: …". v1 sends plain text and no attachments.
 - `googleCalendar@v1`: `create_tentative_event(summary, start, end,
   description=None, location=None, calendar_id=None, account=None)`
   with `status: "tentative"`; `update_tentative_event` and

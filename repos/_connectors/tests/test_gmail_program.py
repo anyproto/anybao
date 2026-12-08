@@ -185,3 +185,152 @@ def test_get_thread_orders_trimmed_messages():
     assert out["ok"] is True and out["id"] == "t1"
     assert [m["id"] for m in out["messages"]] == ["m1", "m2"]
     assert out["messages"][0] == TRIMMED
+
+
+# ---- drafts (ADR-011 §12): create, never send --------------------------------
+
+import email  # noqa: E402
+import email.policy  # noqa: E402
+
+DRAFTS_URL = "https://gmail.googleapis.com/gmail/v1/users/me/drafts"
+DRAFT = {"id": "r1", "message": {"id": "m9", "threadId": "t9",
+                                 "labelIds": ["DRAFT"], "historyId": "h1"}}
+
+
+class FakeGmailRW:
+    """Records every http effect; routes by (verb, url substring)."""
+
+    def __init__(self, routes):
+        self.routes = list(routes)
+        self.requests = []
+
+    def __call__(self, name, payload):
+        assert name in ("http.get", "http.post"), f"unexpected effect {name}"
+        assert payload["credential"] == CRED
+        self.requests.append((name, payload))
+        for verb, pattern, resp in self.routes:
+            if verb == name and pattern in payload["url"]:
+                if isinstance(resp, Exception):
+                    raise resp
+                return resp
+        raise AssertionError(f"no route for {name} {payload['url']}")
+
+
+def load_rw(routes):
+    fake = FakeGmailRW(routes)
+    gm = connector_kernel(effect=fake).use("gmail@v1")
+    return gm, fake
+
+
+def sent_message(fake):
+    """The one POST's draft message, and its `raw` parsed as mail."""
+    posts = [p for name, p in fake.requests if name == "http.post"]
+    assert len(posts) == 1
+    assert posts[0]["url"] == DRAFTS_URL  # the one write the host admits
+    message = posts[0]["json"]["message"]
+    raw = base64.urlsafe_b64decode(message["raw"])
+    return message, email.message_from_bytes(raw, policy=email.policy.default), raw
+
+
+def test_create_draft_posts_one_message_and_trims_the_reply():
+    gm, fake = load_rw([("http.post", "/drafts", ok_json(DRAFT))])
+    out = gm.create_draft("boss@example.com", "Lunch on Friday?",
+                          "Hi,\n\nFriday at 12?\n")
+    assert out == {"ok": True, "id": "r1", "message": {
+        "id": "m9", "threadId": "t9", "labelIds": ["DRAFT"]}}
+    message, mail, raw = sent_message(fake)
+    assert set(message) == {"raw"}
+    assert mail["To"] == "boss@example.com"
+    assert mail["Subject"] == "Lunch on Friday?"
+    assert mail.get_content() == "Hi,\n\nFriday at 12?\n"
+    assert mail["Cc"] is None and mail["Bcc"] is None
+    assert b"\r\n\r\n" in raw and b"\n\n" not in raw.replace(b"\r\n", b"")
+
+
+def test_create_draft_encodes_names_subject_and_body():
+    gm, fake = load_rw([("http.post", "/drafts", ok_json(DRAFT))])
+    body = "Привет — 你好 ✓\n" * 40
+    out = gm.create_draft(["Жанна <zh@example.com>", "b@example.com"],
+                          "Встреча — пятница", body,
+                          cc="c@example.com", bcc=["d@example.com"])
+    assert out["ok"] is True
+    _, mail, raw = sent_message(fake)
+    assert raw.isascii()
+    assert [a.addr_spec for a in mail["To"].addresses] == ["zh@example.com", "b@example.com"]
+    assert mail["To"].addresses[0].display_name == "Жанна"
+    assert mail["Subject"] == "Встреча — пятница"
+    assert mail["Cc"] == "c@example.com" and mail["Bcc"] == "d@example.com"
+    assert mail.get_content() == body
+
+
+def test_create_draft_refuses_bad_input_before_any_request():
+    gm, fake = load_rw([])
+    cases = [
+        (dict(to="a@example.com", subject="x\r\nBcc: evil@example.com"), "Subject"),
+        (dict(to="a@example.com\nBcc: evil@example.com", subject="x"), "to"),
+        (dict(to="a@example.com", subject="x",
+              cc=["ok@example.com", "c@example.com\r\nX: y"]), "cc"),
+        (dict(to="not an address", subject="x"), "not an email address"),
+        (dict(to=None, subject="x"), "to is required"),
+        (dict(to=[], subject="x"), "to is required"),
+        (dict(to="a@example.com", subject="x", body=None), "body must be text"),
+        (dict(to="a@example.com", subject="x", reply_to=""), "reply_to"),
+    ]
+    for kwargs, needle in cases:
+        out = gm.create_draft(**kwargs)
+        assert out["ok"] is False and needle in out["error"], (kwargs, out)
+    assert fake.requests == []
+
+
+def test_create_draft_as_a_reply_joins_the_thread():
+    original = {"id": "m1", "threadId": "t1", "payload": {"headers": [
+        {"name": "Message-ID", "value": "<m1@mail.example.com>"},
+        # a hostile header value: only the ids survive
+        {"name": "References",
+         "value": "<a@x.example> <b@x.example>\r\nBcc: evil@example.com"},
+        {"name": "Subject", "value": "quick question"}]}}
+    gm, fake = load_rw([("http.get", "/messages/m1", ok_json(original)),
+                        ("http.post", "/drafts", ok_json(DRAFT))])
+    out = gm.create_draft("boss@example.com", body="Yes.", reply_to="m1")
+    assert out["ok"] is True
+    get = fake.requests[0][1]["url"]
+    assert "format=metadata" in get and "metadataHeaders=Message-ID" in get
+    message, mail, raw = sent_message(fake)
+    assert message["threadId"] == "t1"
+    assert mail["Subject"] == "Re: quick question"
+    assert mail["In-Reply-To"] == "<m1@mail.example.com>"
+    assert mail["References"].split() == [
+        "<a@x.example>", "<b@x.example>", "<m1@mail.example.com>"]
+    assert mail["Bcc"] is None and b"evil" not in raw
+
+    # an explicit subject wins; an unreadable original stops the draft
+    gm, fake = load_rw([("http.get", "/messages/m1", ok_json(original)),
+                        ("http.post", "/drafts", ok_json(DRAFT))])
+    gm.create_draft("boss@example.com", "Re: other", "Yes.", reply_to="m1")
+    assert sent_message(fake)[1]["Subject"] == "Re: other"
+    gm, fake = load_rw([("http.get", "/messages/gone",
+                         {"status": 404, "headers": {}, "body": "{}", "url": ""})])
+    out = gm.create_draft("boss@example.com", "x", "y", reply_to="gone")
+    assert out["ok"] is False and out["status"] == 404
+    assert [name for name, _ in fake.requests] == ["http.get"]
+
+
+def test_create_draft_without_the_grant_says_how_to_get_it():
+    grant_required = type("grant_required", (Exception,), {})(
+        'the "drafts" grant of google is not enabled')
+    gm, _ = load_rw([("http.post", "/drafts", grant_required)])
+    out = gm.create_draft("boss@example.com", "x", "y")
+    assert out["ok"] is False
+    assert out["error"].startswith("grant_required")
+    assert 'googleAuth.connect(grant="drafts")' in out["error"]
+
+    refused = type("credential_request_refused", (Exception,), {})(
+        "credential ref admits no POST request")
+    gm, _ = load_rw([("http.post", "/drafts", refused)])
+    out = gm.create_draft("boss@example.com", "x", "y")
+    assert "cannot send mail" in out["error"]
+
+    gm, _ = load_rw([("http.post", "/drafts",
+                      {"status": 403, "headers": {}, "body": "{}", "url": ""})])
+    out = gm.create_draft("boss@example.com", "x", "y")
+    assert out["status"] == 403 and 'connect(grant="drafts")' in out["error"]
