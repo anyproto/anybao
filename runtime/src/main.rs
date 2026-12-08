@@ -405,14 +405,13 @@ fn run_cmd(spec: String, args: Value, opts: RunOpts, how: RunHow) -> Result<()> 
             )) as Box<dyn resolver::ModuleResolver + Send>
         });
     // the trace lands where serve's would (ADR-023 §1): the local
-    // store of the run's space — --from-space, else bao.space
+    // store of the run's space — --from-space, else bao.space, else
+    // the agent space. The last one files the trace only: the guest
+    // gets no `bao.space`, so a scratch run has no memory home
     let trace_space = match (&from, runtime.get("bao.space").and_then(Value::as_str)) {
         (Some((_, sid)), _) => sid.clone(),
         (None, Some(sid)) => sid.to_string(),
-        (None, None) => anyhow::bail!(
-            "run: the trace lands in a space's local store (ADR-023 §1) — \
-             pass --from-space, or bao.space in --config"
-        ),
+        (None, None) => serve::agent_trace_space(&anyapi::Client::new(&any_base), &host)?,
     };
     let trace_client = match &from {
         Some((client, _)) => client.clone(),
