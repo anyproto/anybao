@@ -63,8 +63,9 @@ dev` lists your runs).
   like serve: `any.base_url` from `--addr` (default
   `http://127.0.0.1:7001`), model-tier defaults.
   Pass `--config` only to override (the file wins over defaults).
-  The trace is filed under the account's agent space; an account
-  without one needs `--from-space` or `bao.space` in `--config`.
+  The trace is filed under the bao space. Use `--from-space` to
+  specify a different space, if you need it for some reason (usually
+  something exotic, like a test setup).
 - LLM-free programs need no API key; `use("llm@v1")` needs
   `llm.key.anthropic` from `.connectors.env` in cwd (env vars are NOT
   read) or a `--secrets-file` (same dotenv `ref=value` format).
