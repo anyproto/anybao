@@ -728,8 +728,13 @@ Google descriptor keeps `revoke_is_per_token` false (ADR-036 §4).
   subject to "Re: …". v1 sends plain text and no attachments.
 - `googleCalendar@v1`: `create_tentative_event(summary, start, end,
   description=None, location=None, calendar_id=None, account=None)`
-  with `status: "tentative"`; `update_tentative_event` and
-  `delete_tentative_event` for the events bao made.
+  with `status: "tentative"` → `{ok, calendarId, event}`;
+  `update_tentative_event(event_id, …)` and
+  `delete_tentative_event(event_id, calendar_id=None)` for the events
+  bao made. The connector refuses another event id before any request.
+  A calendar id goes into the path as it is, and one that needs a
+  percent-escape is refused: the host admits none in a write
+  (ADR-036 §3).
 - The module docstrings change from "read-only" to name the write
   methods and the grant they need.
 

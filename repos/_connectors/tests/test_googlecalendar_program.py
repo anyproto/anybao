@@ -235,3 +235,140 @@ def test_upcoming_time_min_is_now_rfc3339():
     url = fake.requests[0]["url"]
     assert "timeMin=" + STAMP.replace(":", "%3A") in url
     assert "maxResults=5" in url
+
+
+# ---- tentative events (ADR-011 §12): no guests, only bao's own ---------------
+
+EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+UUID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+OWN_ID = "baodraft" + UUID.replace("-", "")
+
+
+class FakeCalendarRW:
+    """Records every http effect as (verb, payload); answers each with
+    `reply` (an Exception raises host-side). uuid4 is fixed."""
+
+    def __init__(self, reply):
+        self.reply = reply
+        self.requests = []
+
+    def __call__(self, name, payload):
+        if name == "uuid4":
+            return {"hex": UUID}
+        assert name.startswith("http."), f"unexpected effect {name}"
+        assert payload["credential"] == CRED
+        self.requests.append((name, payload))
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return self.reply
+
+
+def load_rw(reply):
+    fake = FakeCalendarRW(reply)
+    gc = connector_kernel(effect=fake).use("googleCalendar@v1")
+    return gc, fake
+
+
+def made_event(**over):
+    return {"id": OWN_ID, "status": "tentative", "summary": "Lunch",
+            "htmlLink": "https://www.google.com/calendar/event?eid=own",
+            "start": {"dateTime": "2026-12-11T12:00:00+01:00"},
+            "end": {"dateTime": "2026-12-11T13:00:00+01:00"}, **over}
+
+
+def test_create_tentative_event_sends_no_guests_and_its_own_id():
+    gc, fake = load_rw(ok(made_event()))
+    out = gc.create_tentative_event(
+        "Lunch", "2026-12-11T12:00:00+01:00", "2026-12-11T13:00:00+01:00",
+        description="at the corner", location="Cafe")
+    assert out["ok"] is True and out["calendarId"] == "primary"
+    assert out["event"]["id"] == OWN_ID and out["event"]["status"] == "tentative"
+    assert out["event"]["htmlLink"].startswith("https://www.google.com/calendar/")
+    ((verb, req),) = fake.requests
+    # the exact request the host admits: this path, no query, no attendees
+    assert verb == "http.post" and req["url"] == EVENTS_URL
+    assert req["json"] == {
+        "id": OWN_ID, "status": "tentative", "summary": "Lunch",
+        "start": {"dateTime": "2026-12-11T12:00:00+01:00"},
+        "end": {"dateTime": "2026-12-11T13:00:00+01:00"},
+        "description": "at the corner", "location": "Cafe"}
+    # Google's rule for a client id: a-v and 0-9, 5 to 1024 characters
+    assert set(OWN_ID) <= set("abcdefghijklmnopqrstuv0123456789")
+
+
+def test_create_tentative_event_takes_dates_dicts_and_an_owned_calendar():
+    gc, fake = load_rw(ok(made_event()))
+    out = gc.create_tentative_event(
+        "Offsite", "2026-12-11", {"date": "2026-12-12", "timeZone": "Europe/Berlin", "x": 1},
+        calendar_id="me@example.com")
+    assert out["ok"] is True and out["calendarId"] == "me@example.com"
+    (_, req), = fake.requests
+    # the address goes into the path as it is: the host admits no escape
+    assert req["url"] == ("https://www.googleapis.com/calendar/v3/calendars/"
+                          "me@example.com/events")
+    assert req["json"]["start"] == {"date": "2026-12-11"}
+    assert req["json"]["end"] == {"date": "2026-12-12", "timeZone": "Europe/Berlin"}
+
+
+def test_tentative_event_writes_refuse_bad_input_before_any_request():
+    gc, fake = load_rw(ok(made_event()))
+    t0, t1 = "2026-12-11T12:00:00+01:00", "2026-12-11T13:00:00+01:00"
+    bad = [
+        gc.create_tentative_event("", t0, t1),
+        gc.create_tentative_event("Lunch", "tomorrow at noon", t1),
+        gc.create_tentative_event("Lunch", "2026-12-11T12:00:00", t1),  # no offset
+        gc.create_tentative_event("Lunch", t0, None),
+        gc.create_tentative_event("Lunch", t0, t1, calendar_id="a/b"),
+        gc.create_tentative_event("Lunch", t0, t1, calendar_id="en.usa#holiday@group.v"),
+        gc.create_tentative_event("Lunch", t0, t1, description=["x"]),
+        # not bao's: an id with no mark, a path inside an id, the mark alone
+        gc.update_tentative_event("ev_abc123", summary="x"),
+        gc.update_tentative_event(OWN_ID + "/move", summary="x"),
+        gc.update_tentative_event("baodraft", summary="x"),
+        gc.update_tentative_event(OWN_ID),  # nothing to change
+        gc.delete_tentative_event("ev_abc123"),
+        gc.delete_tentative_event(None),
+    ]
+    for out in bad:
+        assert out["ok"] is False and out["error"], out
+    assert "bao created" in bad[7]["error"]
+    assert fake.requests == []
+
+
+def test_update_and_delete_touch_only_the_event_bao_made():
+    gc, fake = load_rw(ok(made_event(summary="Lunch (moved)")))
+    out = gc.update_tentative_event(OWN_ID, summary="Lunch (moved)",
+                                    start="2026-12-11T12:30:00+01:00")
+    assert out["ok"] is True and out["event"]["summary"] == "Lunch (moved)"
+    ((verb, req),) = fake.requests
+    assert verb == "http.patch" and req["url"] == f"{EVENTS_URL}/{OWN_ID}"
+    # only what the caller changed; never a status, an id or attendees
+    assert req["json"] == {"summary": "Lunch (moved)",
+                           "start": {"dateTime": "2026-12-11T12:30:00+01:00"}}
+
+    gc, fake = load_rw({"status": 204, "headers": {}, "body": "", "url": ""})
+    out = gc.delete_tentative_event(OWN_ID)
+    assert out == {"ok": True, "calendarId": "primary", "id": OWN_ID}
+    ((verb, req),) = fake.requests
+    assert verb == "http.delete" and req["url"] == f"{EVENTS_URL}/{OWN_ID}"
+    assert "json" not in req
+
+
+def test_event_writes_without_the_grant_say_how_to_get_it():
+    grant_required = type("grant_required", (Exception,), {})(
+        'the "drafts" grant of google is not enabled')
+    gc, _ = load_rw(grant_required)
+    out = gc.create_tentative_event("Lunch", "2026-12-11", "2026-12-12")
+    assert out["ok"] is False and out["error"].startswith("grant_required")
+    assert 'googleAuth.connect(grant="drafts")' in out["error"]
+
+    refused = type("credential_request_refused", (Exception,), {})(
+        "credential ref admits no PATCH request")
+    gc, _ = load_rw(refused)
+    out = gc.update_tentative_event(OWN_ID, summary="x")
+    assert "invite people" in out["error"]
+
+    gc, _ = load_rw({"status": 403, "headers": {}, "body": "{}", "url": ""})
+    out = gc.create_tentative_event("Lunch", "2026-12-11", "2026-12-12",
+                                    calendar_id="team@group.calendar.google.com")
+    assert out["status"] == 403 and "owns" in out["error"]
