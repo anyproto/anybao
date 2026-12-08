@@ -10,6 +10,10 @@ own licenses; the project's MIT license does not replace them.
 | Embedded Python runtime and its Rust dependencies | [Kernel sources and notices](licenses/KERNEL_COMPONENTS.md) |
 | Beautiful Soup, Soup Sieve, markdownify, pypdf, six, typing_extensions | [Versions](runtime/guest/VENDORED.md) and [original notices](runtime/guest/licenses/) |
 
+The runtime uses the unmodified `option-ext` 0.2.0 crate under MPL-2.0.
+Its [corresponding source archive](https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate)
+is available from crates.io. The locked dependency notices include the license text.
+
 Binary release archives include this file, `LICENSE`, `licenses/`, and
 `runtime/guest/licenses/`. Preserve the applicable notices when
 redistributing the executable or vendored source. Agent and connector

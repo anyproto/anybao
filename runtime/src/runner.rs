@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wasmtime::component::{Component, Linker};
-use wasmtime::{Config, Engine, Store, UpdateDeadline};
+use wasmtime::{AsContext, Config, Engine, Store, UpdateDeadline};
 use wasmtime_wasi::p2::add_to_linker_sync;
 use wasmtime_wasi::{HostMonotonicClock, HostWallClock, ResourceTable, WasiCtxBuilder};
 
@@ -315,7 +315,7 @@ pub fn run_program(
     store.data_mut().broker.deadline = Some(deadline); // sh.run clamps to it (ADR-024 §1)
     let flag = interrupt.clone();
     store.epoch_deadline_callback(move |ctx| {
-        if let Ok(fuel) = ctx.get_fuel() {
+        if let Ok(fuel) = ctx.as_context().get_fuel() {
             gauge.store(fuel, Ordering::Relaxed);
         }
         if flag.load(Ordering::Relaxed) {

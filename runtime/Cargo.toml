@@ -16,18 +16,17 @@ name = "anyrt"
 path = "src/main.rs"
 
 [dependencies]
-# wasmtime + wasmtime-wasi move together (same major); sha2/base64
-# below track the versions wasmtime itself pulls, so the tree keeps one copy
-wasmtime = { version = "49", features = ["component-model"] }
-wasmtime-wasi = "49"
+# Upgrade Wasmtime and its WASI implementation together.
+wasmtime = { version = "51.0.1", features = ["component-model"] }
+wasmtime-wasi = "51.0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"          # default Map = BTreeMap → sorted keys = canonical JSON
 toml = "1"                # anybao.toml host config (ADR-009 §1)
-sha2 = "0.10"
+sha2 = "0.11.3"
 hex = "0.4"
 ureq = "3"
 url = "2"                # the wire form of a request url (ADR-021 §7.1)
-base64 = "0.22"          # http `response: "base64"` bodies (ADR-020 §1; already in-tree)
+base64 = "0.23.1"        # http `response: "base64"` bodies (ADR-020 §1; already in-tree)
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 uuid = { version = "1", features = ["v4"] }
