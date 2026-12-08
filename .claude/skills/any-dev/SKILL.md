@@ -12,8 +12,8 @@ with the §8 amendment) — the exact functions the agent calls. Every
 function takes `spaceConfig` first: a space NAME or id string, or a
 `list_spaces()` row. Never mutate the server with raw
 `curl` (reserve it for verifying what the UI would see). Every run
-leaves a trace in `traces/`, so your own interactions are debuggable
-with the same tools as the agent's.
+leaves a trace in the server's local store (ADR-023), so your own
+interactions are debuggable with the same tools as the agent's.
 
 ## Read the docs first
 
@@ -63,6 +63,8 @@ dev` lists your runs).
   like serve: `any.base_url` from `--addr` (default
   `http://127.0.0.1:7001`), model-tier defaults.
   Pass `--config` only to override (the file wins over defaults).
+  The trace is filed under the account's agent space; an account
+  without one needs `--from-space` or `bao.space` in `--config`.
 - LLM-free programs need no API key; `use("llm@v1")` needs
   `llm.key.anthropic` from `.connectors.env` in cwd (env vars are NOT
   read) or a `--secrets-file` (same dotenv `ref=value` format).

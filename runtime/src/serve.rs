@@ -108,6 +108,17 @@ pub fn resolve_agent_space(c: &Client, redefined: Option<&str>) -> Result<Option
     })
 }
 
+/// Where `anyrt run` files its trace when it names no space (ADR-023
+/// §1): the agent space, resolved only.
+pub fn agent_trace_space(c: &Client, cfg: &Config) -> Result<String> {
+    warn_redefined(cfg);
+    resolve_agent_space(c, cfg.agent_space.as_deref())?.context(
+        "run: the trace lands in a space's local store (ADR-023 §1) and this account has \
+         no agent space — pass --from-space or bao.space in --config, or run \
+         `anyrt bootstrap` first",
+    )
+}
+
 /// The warning for a config that names the agent space itself
 /// (ADR-006 §0). Every path that reads `Config::agent_space` logs it
 /// once: the setting is for tests, and a line left over from an older
@@ -6053,6 +6064,20 @@ mod tests {
     }
 
     // --- the bootstrap (ADR-006 §0) ---
+
+    #[test]
+    fn agent_trace_space_is_the_agent_space_and_creates_nothing() {
+        let c = fake_client();
+        let cfg = Config::default();
+        let err = agent_trace_space(&c, &cfg).unwrap_err();
+        assert!(format!("{err:#}").contains("anyrt bootstrap"), "{err:#}");
+        assert!(c.list_spaces(None).unwrap().is_empty());
+        let space = c.create_agent_space(AGENT_SPACE_NAME).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(agent_trace_space(&c, &cfg).unwrap(), space);
+    }
 
     #[test]
     fn bootstrap_creates_the_marked_space_and_seeds_it_once() {

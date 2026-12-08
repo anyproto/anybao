@@ -24,7 +24,8 @@ do that, below.
 | good for | dev loop on local source | **testing the deployed form**, scripted | the full loop, end to end |
 
 Every mode records a full trace in the local store of the run's space
-on `--addr` (`--from-space`, else `bao.space`; ADR-023 §1) — read it
+on `--addr` (`--from-space`, else `bao.space`, else the agent space;
+ADR-023 §1) — read it
 with `anyrt trace ls --addr …` / `trace show --addr …` (turns, cells,
 effects, `--stats`, `--boot`, `--seq` drill-down): see
 [`docs/debugging.md`](debugging.md).

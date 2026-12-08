@@ -70,7 +70,9 @@ depend on it is not a new dependency.
   change. There is no file store (amendment 2026-09-13): serve and
   `anyrt run` both require the any server — `run` lands its trace in
   the local store of the run's space (`--from-space`, else
-  `bao.space`) on `--addr` — and the trait's unit tests use an
+  `bao.space`, else the agent space, resolved only per ADR-006 §0;
+  amendment 2026-12-08) on `--addr`. The agent-space fallback files
+  the trace only and does not set the guest's `bao.space` — and the trait's unit tests use an
   in-memory double. `paths.traces` names only the raw-blob directory
   (ADR-026 §1).
 - **Summaries — synced, one record per run.** A small `agent_runs`
