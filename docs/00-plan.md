@@ -298,6 +298,10 @@ into the prompt — guidance + default overlays instead. Design:
   writer writes the USER space.
 
 ### Capabilities & trust — CapBAC model (new requirement)
+Current plan, state and open questions:
+[`signed-capabilities-plan.md`](signed-capabilities-plan.md)
+(2026-12-08).
+
 The manifest alone can't carry authority — in an editable space any
 writer can edit it. CapBAC reframe: **manifest = request, grant =
 authority**, and they live in different places:
