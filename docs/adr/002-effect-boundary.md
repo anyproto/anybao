@@ -46,8 +46,7 @@ read AND write timeout, so headers and the request body are bound too;
 connect is `min(total, 30)`) and `total` s overall (checked between
 chunks, so a stream can overrun `total` by up to one `idle`), defaults
 60 / 900 (a stream with no `timeout` gets 900 / 60); the read loop also
-ends at the run's wall deadline and on the interrupt flag, like `sh.run`
-(ADR-024 §1); every end is a `URLError`, and the total deadline's —
+ends at the run's wall deadline and on the interrupt flag; every end is a `URLError`, and the total deadline's —
 streamed or plain — says "exceeded the total timeout", which a caller
 tells from a stall worth retrying (llm@v1, ADR-005 §1.6); a timeout that is not a finite
 number of seconds in `(0, 86400]` is a `ValueError` before any request
@@ -173,12 +172,13 @@ Cells execute in a constructed namespace containing **only**:
      | `time` | `time()`/`sleep()` effect-backed |
      | `os` | `os.environ` as the `env.get` effect; `os.fspath`/`os.PathLike` pass through (the archive modules need them) |
      | `io` | pass through minus `open`, `open_code`, `FileIO` — the three that take a path |
-     | `tempfile` | `TemporaryFile`/`NamedTemporaryFile`/`SpooledTemporaryFile` return the blob writer (ADR-026 §4): a file-like object that becomes a Blob on close; `TemporaryDirectory`/`mkdtemp` refused pointing at ADR-024 |
+     | `tempfile` | `TemporaryFile`/`NamedTemporaryFile`/`SpooledTemporaryFile` return the blob writer (ADR-026 §4): a file-like object that becomes a Blob on close; `TemporaryDirectory`/`mkdtemp` refused: the kernel has no file system |
      | `sqlite3` | `connect(":memory:")` only — an in-memory database is pure; a path or `uri=True` is refused, and `Connection` (whose constructor takes a path) is not exposed |
      | `mimetypes` | the built-in table only: `knownfiles` emptied and `init()` run once at proxy build, `init` not exposed |
 
   Refused with a pointer, not a bare error: `pathlib`, `shutil`,
-  `glob`, `os.path` → the ADR-024 `fs.*` effects; `socket`, `select`,
+  `glob`, `os.path` → the kernel has no file system (data lives in the
+  any space, bytes in Blobs; ADR-024 `fs.*` was withdrawn 2026-12-09); `socket`, `select`,
   `subprocess`, `threading`, `multiprocessing`, `asyncio`, `signal` →
   the effect boundary; `urllib.request`, `http.client`, `ftplib`,
   `smtplib` → `http`; `pickle` → `json` (code execution on load, no

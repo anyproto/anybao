@@ -4,8 +4,8 @@
     "licenses/about-kernel.toml": "7e2c509b1f099b014a57b8f014bfd7cfcd7f605994455a3293f250c15fb29c33",
     "licenses/about.hbs": "5a6477fb92658777d465d9dc678d2b600fc7850f11fc9d05f66c24bf9bf657f2",
     "licenses/about.toml": "6c814523766c0c07dc422085e4a140f08213a120f7412ac4cf513eb74fedc1ce",
-    "runtime/Cargo.lock": "7a302c87b6702f2c2f2c6f5bac162c985ff8f22351ef7d2ae69f1c4023ff0519",
-    "runtime/Cargo.toml": "7ae696373bc2d151d503ce5b7b851d75b20027cd5dac6bceb772b34b2fb6b9b4",
+    "runtime/Cargo.lock": "8e2b728c222c7b7f831b13ca19b76d0910196c352acf7bb79269eb6c349f7c3c",
+    "runtime/Cargo.toml": "b850cf9b935e957488b87357723f782995a83b892fba66868ebecf5893cca32d",
     "runtime/guest/VENDORED.md": "d878d7db06cc1a7a307fd1772494e2ac7bc7a054ba48d0904d2524d1e1f23333"
   },
   "notices": {

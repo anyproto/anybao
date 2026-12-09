@@ -1,4 +1,4 @@
-.PHONY: api-drift kernel runtime runtime-shell runtime-check test test-runtime test-integration lint licenses-check model-check test-model
+.PHONY: api-drift kernel runtime runtime-check test test-runtime test-integration lint licenses-check model-check test-model
 
 # Componentized CPython guest (runtime/guest + runtime/wit -> bin/kernel.wasm).
 # ~1.4s build; the guest tests need it. Artifact is gitignored.
@@ -17,27 +17,16 @@ bin/kernel.wasm: runtime/guest/app.py runtime/wit/kernel.wit
 runtime: kernel
 	cargo build --release --manifest-path runtime/Cargo.toml
 
-# Same binary WITH shell effects (`sh.*`/`fs.*` syscalls + the `bash`
-# tool, ADR-024 §6). Off by default so any-ui's path dependency never
-# ships a shell; this is the build a coding bao runs.
-runtime-shell: kernel
-	cargo build --release --features shell --manifest-path runtime/Cargo.toml
-
 api-drift: runtime      ## vendored openapi vs coverage manifest (nonzero on drift)
 	./runtime/target/release/anyrt drift
 
-runtime-check: kernel     ## clippy + fmt gate for runtime/ (both feature sets, every workspace crate)
+runtime-check: kernel     ## clippy + fmt gate for runtime/ (every workspace crate)
 	cargo clippy --workspace --manifest-path runtime/Cargo.toml -- -D warnings
-	cargo clippy --features shell --manifest-path runtime/Cargo.toml -- -D warnings
 	cargo fmt --all --manifest-path runtime/Cargo.toml --check
 
-# Runtime unit tests for one feature set: `make test-runtime` (default
-# features) or `make test-runtime FEATURES=shell` (the shell effects +
-# their tests, ADR-024). CI runs both legs; `test` below runs the shell
-# one, the superset.
+# Runtime unit tests.
 test-runtime: kernel
-	cargo test $(if $(FEATURES),--features $(FEATURES)) --manifest-path runtime/Cargo.toml
-	cargo test -p anyrt-triggers --manifest-path runtime/Cargo.toml
+	cargo test --workspace --manifest-path runtime/Cargo.toml
 
 # The trigger model (ADR-037): runtime/model/spec/triggers.qnt. Both
 # targets need the `quint` CLI (the flake's dev shell has it; CI installs
@@ -74,7 +63,7 @@ test-model:     ## replay the Quint model against the Rust state machine
 # model and its replay, then the guest-module + wire pytest (rt_e2e
 # needs the release binary — build it with `make runtime` first).
 test: kernel
-	$(MAKE) test-runtime FEATURES=shell
+	$(MAKE) test-runtime
 	$(MAKE) model-check test-model
 	uv run pytest
 

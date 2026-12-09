@@ -94,7 +94,7 @@ def local_source(spec, programs_dir=None):
 
 
 def load_kernel(effect=None, any_client=None, llm_chat=None, programs_dir=None,
-                module_source=None, shell=None, on_span=None):
+                module_source=None, on_span=None):
     """A fresh kernel app module wired to test fakes. `effect(name,
     payload) -> output` serves pass-through effects; `any_client` /
     `llm_chat`, when given, shadow the real any@v1 / llm@v1 modules.
@@ -104,11 +104,7 @@ def load_kernel(effect=None, any_client=None, llm_chat=None, programs_dir=None,
     specs: return source text, `{"source", "marker"?}` (marker drives
     the guest probe cache — bump it to model an edited program,
     ADR-004 §4), or None to fall through to programs_dir.
-    `shell`, when given, is what `runtime.get("shell")` returns (the
-    binary has the feature → `sh`/`fs` bound in cells, ADR-024 §6);
-    the default models a binary without it — the probe reads null
-    and the names stay out of the namespace — unless `effect` chooses
-    to serve the key itself. `on_span(name, payload)`, when given, sees
+    `on_span(name, payload)`, when given, sees
     every span.begin / span.end (they are absorbed either way)."""
     def host_effect(name, payload_json):
         payload = json.loads(payload_json)
@@ -156,13 +152,6 @@ def load_kernel(effect=None, any_client=None, llm_chat=None, programs_dir=None,
                         out["__code__"] = e.code
             elif name == "test.llm":
                 out = llm_chat(**payload)
-            elif name == "runtime.get" and payload.get("key") == "shell":
-                if shell is not None:
-                    out = {"value": shell}
-                elif effect is not None:
-                    out = effect(name, payload)
-                else:
-                    out = {"value": None}   # a binary without the feature
             elif effect is not None:
                 out = effect(name, payload)
             else:

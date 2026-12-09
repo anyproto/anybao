@@ -223,13 +223,10 @@ let agent = anyrt::serve::start(cfg)?;   // non-blocking
 | `anyrt replay run_<id>` | strict replay of a recorded run |
 | `anyrt drift` | check the vendored `any` OpenAPI pin against the coverage manifest |
 
-`make runtime-shell` builds a variant with shell and filesystem effects
-and a `bash` tool for coding tasks. It is off by default.
-
 ## Develop
 
 ```sh
-make test       # kernel + cargo tests (shell feature) + pytest
+make test       # kernel + cargo tests + pytest
 make lint       # clippy -D warnings, fmt --check, ruff
 ```
 

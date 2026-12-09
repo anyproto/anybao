@@ -2244,14 +2244,7 @@ impl AgentHandle {
     /// on the next frame/heartbeat (or the sliced reconnect sleep).
     pub fn stop(mut self) -> Result<()> {
         self.shutdown.store(true, Ordering::Relaxed);
-        let joined = self.join_all();
-        // runs are detached and finish on their own; a run mid-command
-        // must not leave its child behind when the process goes
-        // (ADR-024 §1). A child spawned after this sweep is the
-        // PDEATHSIG/SIGPIPE case, not ours.
-        #[cfg(feature = "shell")]
-        crate::shell::kill_all();
-        joined
+        self.join_all()
     }
 
     /// Block until the service threads exit (the CLI path — they only
@@ -2895,10 +2888,6 @@ fn boot_on_space(
     // and nowhere else (ADR-017 §0); the guest memory verbs take no space
     runtime.insert("bao.space".into(), Value::String(space.clone()));
     runtime.insert("overlays.aliases".into(), serde_json::to_value(&aliases)?);
-    // `runtime.get("shell")`: the shell's whereabouts in a `--features
-    // shell` build, null otherwise (ADR-024 §4/§6); the guest binds
-    // `sh`/`fs` on a non-null value
-    runtime.insert("shell".into(), crate::shell_runtime_value());
 
     // kernel is embedded (ADR-009 §4) — the cage always boots eagerly;
     // the wait set (§8) only gates program runs

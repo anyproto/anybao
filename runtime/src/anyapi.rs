@@ -256,7 +256,7 @@ fn json_response(resp: HttpResponse) -> Result<(u16, Value), AnyError> {
     let status = resp.status().as_u16();
     // read the body through the reader: ureq's `read_to_string` refuses
     // anything over 10 MB, and a trace-store page of a long run (blob
-    // rows up to 1 MiB each, ADR-024 §1) legitimately is — the server is
+    // rows up to 1 MiB each) legitimately is — the server is
     // local and the sizes are bounded by what this runtime wrote
     let mut raw = String::new();
     resp.into_body()

@@ -112,13 +112,14 @@ def test_module_internal_imports_use_the_real_importer():
     ns = guest_exec("import io\nimport tarfile\n"
                     "ok = tarfile.open(fileobj=io.BytesIO(), mode='w') is not None\n")
     assert ns["ok"]
-    with pytest.raises(ImportError, match="ADR-024"):
+    with pytest.raises(ImportError, match="no file system"):
         guest_exec("import shutil\n")
 
 
 REFUSED = {
-    "pathlib": "ADR-024", "shutil": "ADR-024", "glob": "ADR-024", "os.path": "ADR-024",
-    "socket": "http", "select": "http", "subprocess": "sh.run", "threading": "http.get_many",
+    "pathlib": "no file system", "shutil": "no file system", "glob": "no file system",
+    "os.path": "no file system",
+    "socket": "http", "select": "http", "subprocess": "no processes", "threading": "http.get_many",
     "multiprocessing": "http.get_many", "asyncio": "http.get_many", "signal": "interrupt",
     "urllib.request": "http.get", "http.client": "http.get", "ftplib": "http",
     "smtplib": "connector",
@@ -170,5 +171,5 @@ def test_mimetypes_proxy_is_the_builtin_table():
 def test_os_proxy_exposes_fspath_and_pathlike():
     ns = guest_exec("import os\np = os.fspath('a/b')\nk = os.PathLike\n")
     assert ns["p"] == "a/b"
-    with pytest.raises(ImportError, match="ADR-024"):
+    with pytest.raises(ImportError, match="no file system"):
         guest_exec("import os.path\n")

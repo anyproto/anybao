@@ -236,8 +236,7 @@ arguments that fail to parse become a `ToolCall` with `args: None`
 carrying `error`; the loop answers it with an `is_error` ToolResult
 instead of a cell, up to `malformed_retries`, then wraps up (the run
 never dies on a malformed call). A call naming a tool the run did not
-offer (`llm(file=…)` meant as `llm.read` in a cell; `bash` without the
-shell feature) is malformed the same way: an `is_error` result naming
+offer (`llm(file=…)` meant as `llm.read` in a cell) is malformed the same way: an `is_error` result naming
 the offered tools, counted toward `malformed_retries` — never an
 empty cell (amended 2026-09-23; BOB-167). Reasoning text
 (`reasoning_content`/`reasoning`, unified by the backend) is captured
@@ -356,7 +355,8 @@ drain mailbox (mailbox.drain syscall) → use("llm@v1").chat → stop?
 ```
 
 **A second tool under the `shell` feature (amendment 2026-08-31,
-ADR-024 §4).** When the runtime is built with shell effects, the tool
+ADR-024 §4; withdrawn 2026-12-09 with ADR-024 — the tool set is
+`run_cell` alone).** When the runtime is built with shell effects, the tool
 set is `run_cell(code)` + `bash(command, as=None)`. `bash` is not a
 second executor: the toolcaller runs it as a subcell in the SAME
 kernel — `sh(command)` (ADR-024 §1) inside a `bash` span — and
@@ -546,8 +546,7 @@ the **tail** block is what a run's own actions or surroundings change:
 the skills index, the MCP server list (ADR-032 §5), the repo
 inventory, the memory categories, and the
 **runtime context** (agent space id, chat id, agent name, the apps of
-the agent space, the user's display name as its last line, the
-shell device — the ids must be stated because the model has no other
+the agent space, the user's display name as its last line — the ids must be stated because the model has no other
 source for them). Both
 go as a `system` list to every `use("llm@v1").chat`; each block ends in
 its own cache breakpoint, so a new skill, program or memory category,

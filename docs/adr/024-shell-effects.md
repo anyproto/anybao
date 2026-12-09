@@ -1,6 +1,12 @@
 # ADR-024: Shell effects — `sh.*` and `fs.*` on the serve's device
 
-Status: **Accepted** (2026-08-31; user go-ahead — implementation follows the sketch below, one topic per commit)
+Status: **Withdrawn** (2026-12-09). Accepted 2026-08-31 and implemented
+behind the `shell` cargo feature; removed from the code on 2026-12-09 by
+the user's decision. No build of `anyrt` has `sh.*`/`fs.*`, the `bash`
+tool, the `sh`/`fs`/`ShellError` cell globals, the `_coding` skill or the
+`runtime.get("shell")` key any more. The amendments this ADR made to
+ADR-002, ADR-003, ADR-005, ADR-006 and ADR-026 are withdrawn with it.
+The text below is kept as the record of the design.
 Date: 2026-08-31
 Builds on: ADR-002 (effect boundary: declaration, broker pipeline,
 deny-by-default namespace), ADR-001 §7 (blob spill), ADR-003 §2

@@ -115,8 +115,8 @@ One row per server, same store and seeding as `search.provider.*`
   takes. It is also the name of the server's skill (§5).
 - `transport`: `http` only in v1 — MCP's streamable HTTP, one
   endpoint for every message. `stdio` is refused typed: a child
-  process is a shell effect (ADR-024) and a long-lived one at that,
-  which the effect boundary has no shape for.
+  process is a long-lived process, which the effect boundary has no
+  shape for (ADR-024 shell effects were withdrawn 2026-12-09).
 - `url`: the MCP endpoint. The key is bound to its host (§3).
 - `api_key_ref`: a `mcp.key.*` ref — `mcp.key.<id>`, the row's own
   id — or `null` for a server with no authentication — then no

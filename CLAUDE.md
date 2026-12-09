@@ -53,9 +53,8 @@ uv run pytest          # guest-module + wire tests; rt_e2e skips w/o kernel+bina
 uv run ruff check .
 ```
 
-`make test` chains kernel + cargo test (shell features) + the trigger
-model + pytest;
-`make test-runtime [FEATURES=shell]` is one cargo leg — CI runs both;
+`make test` chains kernel + cargo test + the trigger model + pytest;
+`make test-runtime` is the cargo leg alone;
 `make lint` = ruff +
 runtime-check (clippy -D warnings + fmt --check). CI runs these through
 the flake.

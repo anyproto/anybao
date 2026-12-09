@@ -719,201 +719,6 @@ class _Http:
 
 http = _Http()
 
-# ---- shell facades (ADR-024 §4): sh / fs, bound only when the binary
-# has the `shell` feature (runtime.get("shell") resolves, §6) ---------------
-
-class ShellError(EffectError):
-    """`sh(cmd, check=True)` on a non-zero exit; `.result` is the
-    ShellResult."""
-    def __init__(self, result):
-        self.result = result
-        super().__init__(f"exit {result.code}: {result.err.strip() or result.out.strip()}"[:400])
-
-
-class ShellResult:
-    """One command's outcome. `.out` / `.err` are the captured streams
-    (up to 1 MiB each — `.truncated` says head+tail were kept), `.code`
-    the exit status (None when it timed out or was interrupted), `.ok`
-    is `code == 0`, `.lines()` splits stdout. Its repr prints stdout
-    raw, then stderr, then an `[exit N]` line only when non-zero — so a
-    cell ending in `sh("git status")` reads like a terminal."""
-    def __init__(self, cmd, raw):
-        self.cmd = cmd
-        self.out = raw.get("stdout") or ""
-        self.err = raw.get("stderr") or ""
-        self.code = raw.get("exit")
-        self.pid = raw.get("pid")
-        self.duration_ms = raw.get("durationMs")
-        self.timed_out = bool(raw.get("timedOut"))
-        self.interrupted = bool(raw.get("interrupted"))
-        self.truncated = bool(raw.get("truncated"))
-
-    @property
-    def ok(self):
-        return self.code == 0
-
-    def lines(self):
-        """stdout split into lines (no trailing empty line)."""
-        return self.out.splitlines()
-
-    def __repr__(self):
-        parts = []
-        if self.out:
-            parts.append(self.out.rstrip("\n"))
-        if self.err:
-            parts.append("[stderr]\n" + self.err.rstrip("\n"))
-        if self.timed_out:
-            parts.append(f"[timed out after {self.duration_ms} ms — partial output above]")
-        elif self.interrupted:
-            parts.append("[interrupted — partial output above]")
-        elif self.code != 0:
-            parts.append(f"[exit {self.code}]")
-        if self.truncated:
-            parts.append("[output over the capture cap — head and tail kept]")
-        return "\n".join(parts) or "(no output)"
-
-    __str__ = __repr__
-
-
-class _Shell:
-    """Run shell commands on the device bao runs on (ADR-024 §1).
-
-    `sh("cmd", cwd=None, timeout_s=120, stdin=None, env=None,
-    check=False)` runs ONE command line through the user's shell
-    (bash, in your login environment) and returns a ShellResult; the
-    command's own exit code and a timeout are DATA on the result, not
-    exceptions (`check=True` raises ShellError on non-zero instead).
-    Nothing the command leaves running survives the call — long-running
-    or interactive work (dev servers, REPLs, ssh) belongs in a tmux
-    session driven through here. Output is captured to 1 MiB per
-    stream; pipe through `head`/`tail`/`rg` rather than dumping files.
-    `sh.last` is the most recent result (also what the `bash` tool
-    ran); `sh.cwd`/`sh.home`/`sh.os` say where you are. Use ABSOLUTE
-    paths — there is no ambient working directory between calls."""
-    def __init__(self, info):
-        self.cwd = info.get("cwd")
-        self.home = info.get("home")
-        self.shell = info.get("shell")
-        self.os = info.get("os")
-        self.last = None
-
-    def __call__(self, cmd, cwd=None, timeout_s=None, stdin=None, env=None, check=False):
-        res = ShellResult(cmd, self.run(cmd, cwd=cwd, timeout_s=timeout_s, stdin=stdin, env=env))
-        self.last = res
-        if check and not res.ok:
-            raise ShellError(res)
-        return res
-
-    def run(self, cmd, **kw):
-        """The raw `sh.run` effect: `{pid, exit, stdout, stderr,
-        durationMs, truncated, timedOut}` as a dict (programs that want
-        the wire shape; cells prefer `sh(cmd)`)."""
-        payload = {"cmd": cmd}
-        payload.update({k: v for k, v in kw.items() if v is not None})
-        return _effect("sh.run", payload)
-
-    def lines(self, cmd, **kw):
-        """`sh(cmd, **kw).lines()` — stdout as a list of lines."""
-        return self(cmd, **kw).lines()
-
-
-class Text(str):
-    """A file's text (`fs.read`) — a plain str carrying `.path`,
-    `.size` (bytes on disk), `.lines` (total line count) and
-    `.truncated` (over the 1 MiB read cap — use offset/limit)."""
-    def __new__(cls, raw):
-        t = super().__new__(cls, raw.get("text") or "")
-        t.path = raw.get("path")
-        t.size = raw.get("size")
-        t.lines = raw.get("lines")
-        t.offset = raw.get("offset")
-        t.truncated = bool(raw.get("truncated"))
-        return t
-
-
-def _guess_mime(path):
-    """The built-in table only (ADR-002 §4: no host mime files) — the
-    same answer on every device and in replay."""
-    _mimetypes.knownfiles = []
-    return _mimetypes.guess_type(str(path))[0] or "application/octet-stream"
-
-
-class _Fs:
-    """Files on the device bao runs on (ADR-024 §2). Absolute paths.
-    `read` for a region of a file, `edit` for an exact-match
-    replacement (the trace records old → new: the diff), `write` for a
-    whole file; `list` for a directory. Searching (`rg`), diffs and git
-    stay in `sh`."""
-
-    def read(self, path, offset=None, limit=None, encoding="text", mime=None):
-        """Text of `path` (utf-8) as a str with `.size`/`.lines`/
-        `.truncated`; `offset` (1-based line) + `limit` (lines) read a
-        region — do that for big files. `encoding="blob"` reads ANY
-        file as a Blob (ADR-026 §4): a handle, no size cap, `mime`
-        guessed from the name unless given — pass it on (`attach_file`,
-        an http `body=`, a File part) or `bytes(b)` it in."""
-        if encoding == "blob":
-            payload = {"path": path, "encoding": "blob", "mime": mime or _guess_mime(path)}
-            return Blob.from_ref(_effect("fs.read", payload)["blob"])
-        if encoding != "text":
-            raise TypeError(f'encoding must be "text" or "blob", got {encoding!r}')
-        payload = {"path": path}
-        if offset is not None:
-            payload["offset"] = offset
-        if limit is not None:
-            payload["limit"] = limit
-        return Text(_effect("fs.read", payload))
-
-    def write(self, path, content, mkdirs=True):
-        """Write `content` as the whole file: a str is text (utf-8); a
-        Blob — or bytes, wrapped into one — is written byte for byte
-        (the host streams them, the trace keeps the ref). Creates parent
-        dirs by default. Returns `{path, bytes, created}`. Prefer `edit`
-        for a change inside an existing file."""
-        if not isinstance(content, str):
-            content = blob.of(content).ref()
-        return _effect("fs.write", {"path": path, "content": content, "mkdirs": bool(mkdirs)})
-
-    def edit(self, path, old, new, all=False):
-        """Replace `old` with `new` in `path`. `old` must occur EXACTLY
-        once (else `fs.edit_ambiguous` — widen it, or pass `all=True` to
-        replace every occurrence; `fs.edit_not_found` — re-read and copy
-        the exact text). Nothing is written on failure. Returns the
-        replacement count."""
-        out = _effect("fs.edit", {"path": path, "old": old, "new": new, "all": bool(all)})
-        return out["replacements"]
-
-    def list(self, path, glob=None, depth=1):
-        """Entries of a directory: `[{path, kind: file|dir|symlink,
-        size}]`, sorted; `glob` filters names (`*.rs`), `depth` recurses.
-        For a whole tree use `sh("rg --files …")`."""
-        payload = {"path": path, "depth": depth}
-        if glob:
-            payload["glob"] = glob
-        return _effect("fs.list", payload)["entries"]
-
-
-_shell_info = None      # None = not probed; False = binary lacks the feature
-
-
-def _bind_shell(ns):
-    """Bind `sh`/`fs` iff the runtime has the shell feature — probed
-    ONCE per kernel (one runtime.get record per run); absent, the names
-    are simply not in the namespace (ADR-024 §6)."""
-    global _shell_info
-    if _shell_info is None:
-        # the key always resolves: `{cwd, home, shell, os}` with the
-        # feature, null without (ADR-024 §4) — a clean read either way
-        try:
-            _shell_info = _effect("runtime.get", {"key": "shell"})["value"] or False
-        except EffectError:   # no runtime namespace at all (a bare double)
-            _shell_info = False
-    if _shell_info is not False:
-        ns["sh"] = _Shell(_shell_info)
-        ns["fs"] = _Fs()
-        ns["ShellError"] = ShellError
-
-
 # ---- proxied stdlib (tier 2: ambient authority -> effects) -----------------
 
 _proxy_cache: dict = {}
@@ -982,7 +787,7 @@ def _os_proxy():
 
 def _io_proxy():
     # the in-memory streams and wrappers; open/open_code/FileIO are the
-    # file openers — files are ADR-024 fs.* effects
+    # file openers — the kernel has no file system
     return types.SimpleNamespace(**{k: v for k, v in vars(_io).items()
                                     if not k.startswith("_")
                                     and k not in ("open", "open_code", "FileIO")})
@@ -994,8 +799,8 @@ def _sqlite3_proxy():
         if database != ":memory:" or kwargs.get("uri"):
             raise EffectError(
                 f"sqlite3.connect({database!r}): only ':memory:' databases are "
-                "inside the effect boundary — a database file is ADR-024 fs.* "
-                "territory; build it in memory and write bytes out if needed")
+                "inside the effect boundary — the kernel has no file system; "
+                "build it in memory")
         return _sqlite3.connect(":memory:", *args, **kwargs)
     ns = {k: v for k, v in vars(_sqlite3).items()
           if not k.startswith("_") and k not in ("connect", "Connection")}
@@ -1014,13 +819,13 @@ def _mimetypes_proxy():
 def _tempfile_proxy():
     """ADR-026 §4 / ADR-002 §4: a temporary FILE is a blob writer — what
     the guest writes becomes a Blob on close; temporary directories
-    wait for the ADR-024 fs surface."""
+    are refused (the kernel has no file system)."""
     def _file(mode="w+b", mime="application/octet-stream", **_kw):
         return _BlobWriter(mime, text="b" not in mode)
 
     def _no_dir(*_a, **_k):
         raise ImportError("tempfile directories are outside the effect boundary "
-                          "(ADR-024 fs surface); a temporary FILE is a blob writer: "
+                          "(the kernel has no file system); a temporary FILE is a blob writer: "
                           "tempfile.TemporaryFile(mime=...) → write → .blob on close")
 
     return types.SimpleNamespace(
@@ -1074,16 +879,19 @@ _ALLOWED = {
     "bs4", "soupsieve", "markdownify", "pypdf",
 }
 
+_NO_FS = ("the kernel has no file system: data lives in the any space (any@v1), "
+          "bytes in Blobs")
+
 # refused with a pointer (ADR-002 §4): the message names where the
 # capability actually lives, so a model never re-implements it
 _REFUSED = {
-    "pathlib": "files are the ADR-024 fs.* effects (fs.read/fs.list/fs.write)",
-    "shutil": "files are the ADR-024 fs.* effects (fs.read/fs.list/fs.write)",
-    "glob": "files are the ADR-024 fs.* effects (fs.list takes a glob)",
-    "os.path": "files are the ADR-024 fs.* effects; os.fspath/os.PathLike pass through",
+    "pathlib": _NO_FS,
+    "shutil": _NO_FS,
+    "glob": _NO_FS,
+    "os.path": _NO_FS + "; os.fspath/os.PathLike pass through",
     "socket": "the network is the effect boundary: http.* is the one outbound door",
     "select": "the network is the effect boundary: http.* is the one outbound door",
-    "subprocess": "processes are the effect boundary (sh.run under the shell feature)",
+    "subprocess": "the kernel runs no processes: side effects go through the effect boundary",
     "threading": "cells are single-threaded; concurrency is the host's (http.get_many)",
     "multiprocessing": "cells are single-threaded; concurrency is the host's (http.get_many)",
     "asyncio": "cells are synchronous; concurrency is the host's (http.get_many)",
@@ -1636,7 +1444,6 @@ def _run_cell(code: str, cell_id: str) -> dict:
     global _ns
     if not _ns:
         _ns = _fresh_ns()
-        _bind_shell(_ns)   # cell namespace only; use() modules go without
     store = _values.setdefault(cell_id, {"prints": []})
     prints: list[dict] = []
 
@@ -1696,13 +1503,12 @@ def _run_cell(code: str, cell_id: str) -> dict:
 # one at module scope (`effects = use(...)`) silently breaks every later
 # cell of the run and `del` cannot bring it back, so the parse step
 # refuses both. Derived from the namespace itself — no second list to
-# drift — plus the per-cell printer, the curated `help` builtin and the
-# shell globals a `--features shell` binary binds (ADR-024 §6).
+# drift — plus the per-cell printer and the curated `help` builtin.
 # datetime / tempfile are pre-bound conveniences, not kernel names:
 # `import datetime` rebinds the same proxy and must stay legal
 _PREBOUND_MODULES = frozenset({"datetime", "tempfile"})
 _KERNEL_NAMES: frozenset = (frozenset(_fresh_ns()) - _PREBOUND_MODULES) | {
-    "print", "help", "sh", "fs", "ShellError",
+    "print", "help",
 }
 _OWN_SCOPE = (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp,
               ast.GeneratorExp, ast.ClassDef)
@@ -1763,9 +1569,8 @@ class WitWorld:
         return json.dumps(_run_cell(code, cell_id))
 
     def reset_ns(self) -> None:
-        global _ns, _shell_info
+        global _ns
         _ns = {}
-        _shell_info = None
         _values.clear()
         _proxy_cache.clear()
         _module_cache.clear()

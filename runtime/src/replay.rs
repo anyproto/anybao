@@ -398,7 +398,7 @@ pub fn never_mockable(effect: &str) -> bool {
 }
 
 /// `*` matches any run of characters (including none); everything else
-/// is literal: `http.*`, `any.*`, `*`, `sh.run`.
+/// is literal: `http.*`, `any.*`, `*`, `llm.chat`.
 pub fn glob_match(pattern: &str, s: &str) -> bool {
     let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), s.chars().collect());
     let (mut pi, mut ti) = (0, 0);
@@ -880,8 +880,8 @@ mod spec_tests {
     fn glob_matches_prefix_star_and_literal() {
         assert!(glob_match("http.*", "http.get"));
         assert!(glob_match("*", "anything"));
-        assert!(glob_match("sh.run", "sh.run"));
-        assert!(!glob_match("sh.run", "sh.runx"));
+        assert!(glob_match("llm.chat", "llm.chat"));
+        assert!(!glob_match("llm.chat", "llm.chatx"));
         assert!(!glob_match("http.*", "any.query"));
         assert!(glob_match("*.get", "config.get"));
     }

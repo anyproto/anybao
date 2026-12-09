@@ -448,36 +448,6 @@ RUN_CELL_TOOL_COMPACT = {
         "cells. Returns printed output, the last expression, and a "
         "side-effects summary. Reply with text only (no tool call) to end."),
 }
-# The second tool, offered only when the runtime has shell effects
-# (ADR-024 §4, ADR-005 §2 amendment): one command, raw output, the
-# result bound in the kernel for run_cell.
-BASH_TOOL = {
-    "name": "bash",
-    "description": (
-        "Run ONE bash command line on the machine bao runs on (bash -c, in "
-        "the user's login environment) and read its output raw: stdout, then stderr, "
-        "then an [exit N] line only when non-zero (a timeout is reported, "
-        "not raised). The result is also bound in the kernel as `sh.last` "
-        "(and as `as`, when given) so a following run_cell can process it — "
-        "never paste output back into a cell. Absolute paths: no working "
-        "directory carries over between calls. Keep output bounded (`| head "
-        "-100`, `rg` rather than `cat`); default timeout 120 s. Long-running "
-        "or interactive work belongs in a tmux session driven from here."),
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "command": {"type": "string",
-                        "description": "The command line, exactly as typed in a terminal."},
-            "cwd": {"type": "string",
-                    "description": "Absolute working directory for this command."},
-            "timeout_s": {"type": "number",
-                          "description": "Seconds before the command is killed (default 120)."},
-            "as": {"type": "string",
-                   "description": "Also bind the result to this variable name for run_cell."},
-        },
-        "required": ["command"],
-    },
-}
 MAX_TURNS = 300
 MAX_TOKENS_TOTAL = 1_000_000
 TIER = "codegen"
@@ -488,34 +458,14 @@ INLINE_TOKEN_BUDGET = 1000
 # run_cell(full_output=true): a value is shown whole up to this (BOB-169)
 FULL_OUTPUT_TOKEN_BUDGET = 8000
 MAX_SIDE_EFFECT_LINES = 12
-# bash tool results are raw text, not values: a wider inline budget,
-# head + tail past it (the whole text stays on sh.last.out)
-BASH_HEAD_CHARS = 12000
-BASH_TAIL_CHARS = 4000
-BASH_STDERR_CHARS = 3000
 # Fixed order of the built-in system skills in the prompt; unknown _-skills
-# sort after these. `_coding` is composed only with the shell feature.
+# sort after these.
 # `_soul` is not in the band: it is the identity, rendered verbatim as
 # the first bytes of the system block (ADR-005 §5).
-SYSTEM_SKILL_ORDER = ["_core", "_any", "_coding", "_memory"]
+SYSTEM_SKILL_ORDER = ["_core", "_any", "_memory"]
 IDENTITY_SKILL = "_soul"
 # a pasted essay must not eat the prompt: head kept, a marker names the cut
 IDENTITY_TOKEN_CAP = 2000
-# The bash tool's `as=` pre-check only; the kernel is the authority
-# (`_KERNEL_NAMES`, ADR-003 §3) and refuses any cell that rebinds one.
-_RESERVED_NAMES = {"sh", "fs", "values", "effects", "use", "http", "print",
-                   "effect", "subcell", "span", "help", "getRef"}
-
-
-def _shell_info():
-    """`runtime.get("shell")` → `{cwd, home, shell, os}` when the binary
-    has shell effects, null without (ADR-024 §4/§6) → None: decides the
-    tool set and whether `_coding` is composed. One recorded read per
-    run, a clean one either way."""
-    try:
-        return effect("runtime.get", {"key": "shell"}).get("value") or None  # noqa: F821
-    except Exception:
-        return None
 
 
 def approx_tokens(text):
@@ -934,57 +884,6 @@ def _hints(entries):
             for name, n in counts.items() if n >= 4]
 
 
-def _clip(text, head, tail, where):
-    if len(text) <= head + tail:
-        return text
-    gone = len(text) - head - tail
-    return (text[:head] + f"\n[… {gone} chars elided — the full text is on {where} …]\n"
-            + text[-tail:])
-
-
-def _bash_code(a):
-    """The cell a bash tool call runs: `sh(command, cwd=, timeout_s=)`,
-    optionally bound to `as` (an identifier that isn't a kernel name);
-    the result is the cell's last value either way."""
-    kw = "".join(f", {k}={a[k]!r}" for k in ("cwd", "timeout_s") if a.get(k) is not None)
-    call = f"sh({a.get('command', '')!r}{kw})"
-    name = (a.get("as") or "").strip()
-    if name.isidentifier() and name not in _RESERVED_NAMES:
-        return f"{name} = {call}\n{name}", name
-    return call, None
-
-
-def render_bash(cr, res, bound):
-    """A bash tool result reads like a terminal (ADR-024 §4): stdout,
-    then stderr, an exit/timeout line only when there is one, and the
-    footer naming the kernel binding so the model reaches for
-    `sh.last` instead of re-pasting."""
-    if cr["error"]:
-        tb = "\n" + cr["error"].get("traceback", "") if cr["error"].get("traceback") else ""
-        return f"Error: {cr['error']['type']}: {cr['error']['message']}{tb}"
-    parts = []
-    out = (getattr(res, "out", "") or "").rstrip("\n")
-    err = (getattr(res, "err", "") or "").rstrip("\n")
-    if out:
-        parts.append(_clip(out, BASH_HEAD_CHARS, BASH_TAIL_CHARS, "sh.last.out"))
-    if err:
-        parts.append("[stderr]\n" + _clip(err, BASH_STDERR_CHARS, BASH_STDERR_CHARS,
-                                          "sh.last.err"))
-    if getattr(res, "timed_out", False):
-        parts.append(f"[timed out after {getattr(res, 'duration_ms', '?')} ms — "
-                     "partial output above]")
-    elif getattr(res, "interrupted", False):
-        parts.append("[interrupted — partial output above]")
-    elif getattr(res, "code", 0) != 0:
-        parts.append(f"[exit {getattr(res, 'code', None)}]")
-    if getattr(res, "truncated", False):
-        parts.append("[output over the 1 MiB capture cap — head and tail kept]")
-    if not parts:
-        parts.append("(no output)")
-    parts.append("→ sh.last" + (f" (also `{bound}`)" if bound else ""))
-    return "\n".join(parts)
-
-
 def render_digest(cell_id, cr, entries, mock=None, filter_hits=None, full=False):
     parts = []
     if mock is not None:
@@ -1133,30 +1032,6 @@ def _run_model_cells(parts, results, offered, effect_counts=None, turn=None):
                                         " call them inside run_cell(code)."),
                             "is_error": True})
             continue
-        if part.get("name") == "bash":
-            # a subcell in the same kernel (ADR-005 §2 amendment): the
-            # result lands in the namespace as sh.last / `as`; rendered
-            # raw from the stored object, not as a value digest
-            code, bound = _bash_code(part["args"])
-            bash_input = {"cell": cid, "command": part["args"].get("command", "")}
-            if turn is not None:
-                bash_input["turn"] = turn
-            effect("span.begin",  # noqa: F821 - guest global
-                   {"name": "bash", "input": bash_input})
-            cr = subcell(code, cid)  # noqa: F821
-            err = cr["error"]
-            res = values.get(cid, "last") if cr["ok"] and cr["last"] is not None else None  # noqa: F821
-            content = render_bash(cr, res, bound)
-            # the span's output is what the model reads back — the run
-            # activity stream shows it as the cell's result (ADR-034 §1)
-            effect("span.end", {"ok": cr["ok"],  # noqa: F821
-                                "output": {"digest": content},
-                                "error": ({"type": err["type"], "message": err["message"]}
-                                          if err else None)})
-            results.append({"type": "tool_result", "call_id": cid,
-                            "content": content,
-                            "is_error": not cr["ok"]})
-            continue
         code = part["args"].get("code", "")
         # `preview` rides into presence beats (ADR-025 §1 run.cell): the
         # status surfaces show what the cell is doing, one collapsed line
@@ -1294,13 +1169,9 @@ def _fingerprint(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
-def _compose_skills(skills, has_shell=False):
+def _compose_skills(skills):
     """Fixed order (SYSTEM_SKILL_ORDER first, unknown _-skills sorted
-    after), each trimmed, joined by blank lines. `_coding` rides only
-    with the shell feature (ADR-024 §4) — no prompt tax for tools the
-    binary lacks."""
-    if not has_shell:
-        skills = {n: s for n, s in skills.items() if n != "_coding"}
+    after), each trimmed, joined by blank lines."""
     known = [n for n in SYSTEM_SKILL_ORDER if n in skills]
     rest = sorted(n for n in skills if n not in SYSTEM_SKILL_ORDER)
     return "\n\n".join(skills[n].strip() for n in known + rest)
@@ -1544,7 +1415,7 @@ def _repo_inventory(c, overlays, code_space=None):
 
 
 def compose_system_parts(c, space, code_space=None, overlays=None, style="full",
-                         has_shell=False, identity=True):
+                         identity=True):
     """The system prompt loaded from the space(s), in two cache blocks:
     STABLE = identity (the `_soul` body, first, verbatim) + skills + tool
     docs (both two-tier: agent code overlay + working space, working
@@ -1562,7 +1433,7 @@ def compose_system_parts(c, space, code_space=None, overlays=None, style="full",
     if not identity:
         soul = ""
     stable = [soul,
-              _compose_skills(skills, has_shell),
+              _compose_skills(skills),
               _tool_docs(c, space, code_space, style)]
     tail = [_skill_index(c, space, code_space, overlays),
             _mcp_index(c, space),
@@ -1574,10 +1445,10 @@ def compose_system_parts(c, space, code_space=None, overlays=None, style="full",
 
 
 def compose_system(c, space, code_space=None, overlays=None, style="full",
-                   has_shell=False, identity=True):
+                   identity=True):
     """compose_system_parts joined into one text → `(system, soul)`."""
     stable, tail, soul = compose_system_parts(c, space, code_space, overlays,
-                                              style, has_shell, identity)
+                                              style, identity)
     return "\n\n".join(p for p in (stable, tail) if p), soul
 
 
@@ -1601,10 +1472,7 @@ def main(args):
     # loop-facing traits and never sees provider or wire
     traits = llm.profile(tier)["traits"]
     run_cell = RUN_CELL_TOOL_COMPACT if traits["prompt_style"] == "compact" else RUN_CELL_TOOL
-    # shell effects (ADR-024): the second tool + the _coding skill + a
-    # runtime-context line exist only when the binary has them
-    shell = _shell_info()
-    tools = [run_cell] + ([BASH_TOOL] if shell else [])
+    tools = [run_cell]
     context_window = traits["context_window"]
     boot_tokens = min(args.get("bootTokens", 40000), context_window // 4)
 
@@ -1613,7 +1481,7 @@ def main(args):
     # host injects no prompt wording. Runtime context (the ids the model must
     # never guess) is appended; stable per instance.
     stable, tail, soul = compose_system_parts(c, space, code_space, overlays,
-                                              traits["prompt_style"], bool(shell),
+                                              traits["prompt_style"],
                                               identity=not quiet)
     ui_ctx = _view(args.get("uiContext"))
     runtime_ctx = (
@@ -1640,11 +1508,6 @@ def main(args):
         user_suffix = ""
     else:
         user_suffix = runtime_ctx
-    if shell:
-        tail += (
-            f"\n- shell: this device (`{shell.get('os')}`), serve cwd "
-            f"`{shell.get('cwd')}`, home `{shell.get('home')}` — the `bash` tool "
-            "and the `sh`/`fs` cell globals run here")
     if quiet:
         tail += (
             "\n\n## Subagent\n\nYou are running as a subagent on a delegated "
