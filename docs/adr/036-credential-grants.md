@@ -1,6 +1,6 @@
 # ADR-036: Credential grants and `admit` rules — a managed credential declares what its tokens may do
 
-Status: **Proposed** (2026-12-08, not accepted)
+Status: **Accepted** (2026-12-09)
 Date: 2026-12-08
 Builds on: ADR-002 (effect boundary), ADR-011 (OAuth custody),
 ADR-021 §7/§8.1 (host binding, declared refs)
@@ -92,7 +92,11 @@ accepts gets the weaker token, which the provider refuses.
 
 The check runs after the effect is recorded and before the request is
 sent (ADR-021 §4). The refusal is in the trace and replays without the
-declaration. The http record carries `meta.credential: {ref, grant}`.
+declaration. The http record carries `meta.credential: {ref, grant}`;
+a refused request carries `{ref}`.
+
+A ref with no declared grants keeps the order it had: the token first,
+then `hosts`.
 
 ### 3. `admit` rules
 
@@ -103,7 +107,7 @@ A rule is data. v1 has four fields:
 | `methods` | Required. HTTP methods, upper case. |
 | `host` | Optional. Compared as `hosts` entries are (ADR-021 §7). Absent admits any host that `hosts` admits. |
 | `path` | Optional. Path pattern, below. Absent admits any path. |
-| `json_forbid` | Optional. The body must be a JSON object that has none of these top-level keys. A body that is not a JSON object is refused. |
+| `json_forbid` | Optional. The body must be a JSON object that has none of these top-level keys, compared without case. A body that is not a JSON object is refused. So is a request whose `Content-Type` is not `application/json`: the server must read the body as the check did. |
 
 Path patterns match whole segments of the parsed path:
 
@@ -111,10 +115,21 @@ Path patterns match whole segments of the parsed path:
 - `*` matches one segment;
 - a segment that ends in `*` matches a segment with that prefix.
 
-In a rule that admits a method other than GET and HEAD, a `*` matches
-only `[A-Za-z0-9._@-]+`. So a percent-escape cannot carry a `/` or a
-`..` past the pattern. The query is part of the view and no v1 rule
-reads it.
+A literal segment is compared with the segment on the wire, byte for
+byte. A percent-escape or another case does not match.
+
+A rule that admits a method other than GET and HEAD is a write rule.
+It is stricter in two ways:
+
+- A `*` matches only `[A-Za-z0-9._@-]+`. So a percent-escape cannot
+  carry a `/` or a `..` past the pattern.
+- The request has no query. No v1 rule reads the query, and a
+  parameter can change what a write does.
+
+No rule admits a request with a method-override header
+(`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`). A
+rule gates the method on the request line; such a header asks the
+server to run another one.
 
 The list stays short on purpose. A fifth field is a reason to do the
 work in §6, not to grow this table.
@@ -141,16 +156,34 @@ work in §6, not to grow this table.
 - **Each consent asks for exactly the scopes of its grant.** The host
   never asks a provider to merge earlier grants into a new token. So a
   later consent for one grant does not widen the token of another.
+  The identity scopes come from the provider descriptor
+  (`identity_scopes`).
+- **A name the ref does not declare** fails typed `unknown_grant`. The
+  message lists the declared names.
+- **Another grant needs the base grant, and the same account.** With
+  no base grant, `oauth.connect` for another grant fails
+  `not_connected` and opens no consent. The consent sends the
+  connected address in the descriptor's `login_hint_param`. If the
+  token response names another address, the host revokes that token,
+  stores nothing and fails typed `account_mismatch`. Stored under the
+  connected account, a token of another account would write to the
+  wrong one.
+- **One consent is pending per grant.** A second `connect` for the same
+  grant joins it (ADR-011 §5).
 - **`oauth.refresh`** payload and `meta.credential` gain `grant`.
   `invalid_grant` drops that one grant.
 - **`oauth.status`** lists the grants that hold a token:
   `grants: [{name, scopes}]`.
-- **`oauth.disconnect`** gains an optional `grant`. With no `grant` it
-  revokes at the provider and deletes every grant. With a `grant`
-  that is not the base grant it deletes that one token. It calls the
-  provider's revoke endpoint only when the descriptor says that a
-  revoke is limited to one token (`revoke_is_per_token`, default
-  false); else the result has `revoked: false`.
+- **`oauth.disconnect`** gains an optional `grant`. With no `grant`, or
+  with the base grant, it revokes at the provider and deletes every
+  grant. With a `grant` that is not the base grant it deletes that one
+  token. It calls the provider's revoke endpoint only when the
+  descriptor says that a revoke is limited to one token
+  (`revoke_is_per_token`, default false); else the result has
+  `revoked: false`.
+- **A declaration this runtime cannot read admits nothing.** A rule
+  field from a newer deploy makes the grant list empty: `oauth.connect`
+  fails `credential_request_refused`, and no request gets a token.
 
 ### 5. Phasing
 
@@ -214,6 +247,7 @@ Plan and open questions: [`docs/signed-capabilities-plan.md`](../signed-capabili
    `admit` list would also be useful for them (a read-only use of a
    full-access API key). Not in v1. The request view and the rule
    matcher do not depend on OAuth, so this is a later, small step.
-2. **The query.** No v1 rule reads the query. A provider that selects
-   an action by a query parameter needs a rule field or the predicate
-   of §6.
+2. **The query.** No v1 rule reads the query, so a write rule admits
+   none (§3). A write that needs a parameter, or a provider that
+   selects an action by one, needs a rule field or the predicate of
+   §6.

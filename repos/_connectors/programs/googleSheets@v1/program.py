@@ -90,7 +90,7 @@ def _get(url):
                 return {"ok": False, "status": 403,
                         "error": "Sheets denied access (HTTP 403) — the grant is likely "
                                  "missing the spreadsheets.readonly or "
-                                 "drive.metadata.readonly scope; re-run "
+                                 "drive.readonly scope; re-run "
                                  "googleAuth.connect() to extend consent."}
             try:
                 api_msg = (resp.json().get("error") or {}).get("message") or f"HTTP {resp.status}"

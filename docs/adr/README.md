@@ -49,7 +49,12 @@ line a future reader would "fix" (e.g. the NUL separator note).
 | 033 | The AI brain — a plugin in the connectors overlay: setup, people, promises, facts, cards and drafts, the reply hand-off, the caretaker, chats (Parts 1–7; code points at `§<part>.<section>`) | Accepted |
 | 034 | Run activity stream — self-describing `bao.run.*` events for the chat UI (plain line + extended mode) | Accepted |
 | 035 | Semantic refs — names for the ids a conversation touched, derived from the trace at run start; short handles on the wire to the model | Accepted |
-| 036 | Credential grants and `admit` rules — a managed credential declares what its tokens may do | Proposed |
+| 036 | Credential grants and `admit` rules — a managed credential declares what its tokens may do | Accepted |
+
+Accepted 2026-12-09: ADR-011 §12 (the Google `drafts` grant, on
+ADR-036). Proposed amendments (2026-12-08, not accepted): ADR-011 §11
+(several accounts per provider) and the ADR-012 §2 paragraph "Several
+mailboxes in one space".
 
 **Design phase complete (2026-07-07): ADRs 001–007 accepted; 008
 accepted 2026-07-17.** Implementation followed the

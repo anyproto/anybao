@@ -1,14 +1,14 @@
-"""Read-only Google Calendar connector — calendars, events, upcoming view.
+"""Google Calendar connector — read events; tentative events, no guests.
 
-The user's calendar list, events in a time window (recurrences
-expanded, ordered by start), one event in full, and an upcoming view
-from now. Events trim to the useful fields (summary, start/end,
-attendees, location, conferenceLink, htmlLink). Incremental sync:
-sync_token in, nextSyncToken out — a sync call sends ONLY token +
-paging (Google rejects mixing syncToken with timeMin/orderBy/q).
-Auth rides googleAuth@v1 (one consent covers the Google family) —
-not-connected errors say to run googleAuth.connect(). Methods return
-{ok, ...} or {ok: False, error}. Scope: calendar.readonly."""
+The calendar list, events in a time window (recurrences expanded,
+ordered by start), one event in full, an upcoming view. Incremental
+sync: sync_token in, nextSyncToken out — a sync call sends ONLY token
++ paging. Writes: create_tentative_event puts an event with status
+"tentative" and no guests on a calendar the user owns, for the user to
+review; update_/delete_tentative_event touch only events bao made. Bao
+cannot invite people. Writes need googleAuth's "drafts" grant
+(googleAuth.connect(grant="drafts"), ask the user first). Methods
+return {ok, ...} or {ok: False, error}."""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -23,6 +23,7 @@ __any_tool__ = True  # agent-callable (ADR-010 §4)
 # scalar for "the meeting link").
 
 import datetime
+import re
 
 _auth = use("googleAuth@v1")  # noqa: F821 - guest global
 _CRED = _auth._CRED
@@ -33,8 +34,16 @@ _HARD_MAX = 250  # recurrence expansion can fan out fast
 _MAX_RETRIES = 3
 _TIMEOUT_S = 60
 
+# The host changes or deletes an event only when its id starts with this
+# (ADR-011 §12.1): the mark of an event bao created. Google takes a
+# client id of a-v and 0-9, 5 to 1024 characters.
+_OWN_PREFIX = "baodraft"
+
+# the host's typed failures of the managed ref (ADR-011 §5/§6, ADR-036
+# §2): googleAuth turns each into what to do next
 _AUTH_PREFIXES = ("not_connected", "oauth_reconsent_required",
-                  "not_configured", "consent_timeout")
+                  "not_configured", "consent_timeout", "grant_required",
+                  "credential_request_refused")
 
 
 def _clamp(n):
@@ -64,12 +73,16 @@ def _qs(params):
     return "?" + "&".join(parts) if parts else ""
 
 
-def _get(path):
-    """One authed GET with bounded 429 backoff → {ok, body} |
-    {ok: False, error, status?}."""
+def _get(path, verb="get", json=None):
+    """One authed request (a GET unless `verb` says otherwise) with
+    bounded 429 backoff → {ok, body} | {ok: False, error, status?}.
+    body is None for an empty reply (a DELETE)."""
+    kw = {"timeout": _TIMEOUT_S, "credential": _CRED}
+    if json is not None:
+        kw["json"] = json
     for attempt in range(_MAX_RETRIES + 1):
         try:
-            resp = http.get(_BASE + path, timeout=_TIMEOUT_S, credential=_CRED)  # noqa: F821 - guest global
+            resp = getattr(http, verb)(_BASE + path, **kw)  # noqa: F821 - guest global
         except EffectError as e:  # noqa: F821 - guest global
             msg = str(e)
             if msg.startswith(_AUTH_PREFIXES):
@@ -87,6 +100,12 @@ def _get(path):
                 return {"ok": False, "status": 401,
                         "error": "Calendar rejected the token (HTTP 401) — run "
                                  "googleAuth.connect() in a user-facing turn to reauthorize."}
+            if resp.status == 403 and verb != "get":
+                return {"ok": False, "status": 403,
+                        "error": "Calendar denied the write (HTTP 403) — bao writes only "
+                                 "to a calendar the user owns, and only with the drafts "
+                                 "grant: ask the user, then run "
+                                 'googleAuth.connect(grant="drafts") again.'}
             if resp.status == 403:
                 return {"ok": False, "status": 403,
                         "error": "Calendar denied access (HTTP 403) — the grant is likely "
@@ -97,6 +116,8 @@ def _get(path):
             except (ValueError, AttributeError):
                 api_msg = f"HTTP {resp.status}"
             return {"ok": False, "status": resp.status, "error": f"Calendar error: {api_msg}"}
+        if resp.status == 204 or not (resp.text or "").strip():
+            return {"ok": True, "body": None}
         try:
             return {"ok": True, "body": resp.json()}
         except ValueError:
@@ -241,6 +262,134 @@ def upcoming(max_results=None, calendar_id=None, page_token=None):
         now(), datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: F821 - guest global
     return list_events(calendar_id=calendar_id or "primary", time_min=time_min,
                        max_results=max_results, page_token=page_token)
+
+
+def _when(value, field):
+    """A start or an end as Google takes it. A dict passes as it is
+    ({dateTime, timeZone} or {date}); "2026-12-11" is an all-day date;
+    any other string is an RFC3339 dateTime. Raises ValueError."""
+    if isinstance(value, dict) and (value.get("dateTime") or value.get("date")):
+        return {k: value[k] for k in ("dateTime", "date", "timeZone") if value.get(k)}
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return {"date": value}
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T[0-9:.]+(Z|[+-]\d{2}:\d{2})",
+                                               value):
+        return {"dateTime": value}
+    raise ValueError(
+        f'{field} must be an RFC3339 time with an offset ("2026-12-11T12:00:00+01:00"), '
+        f'a date ("2026-12-11"), or Google\'s {{dateTime, timeZone}} / {{date}}')
+
+
+def _events_path(calendar_id):
+    """(calendar id, the path of its events) for a write. The host
+    matches the path segment by segment and admits no percent-escape in
+    a write (ADR-036 §3), so the id goes in as it is or not at all.
+    Raises ValueError."""
+    calendar_id = calendar_id or "primary"
+    if not isinstance(calendar_id, str) or not re.fullmatch(r"[A-Za-z0-9._@-]+", calendar_id):
+        raise ValueError(f"calendar_id {calendar_id!r} is not a calendar bao can write to")
+    return calendar_id, f"/calendars/{calendar_id}/events"
+
+
+def _own_event_path(calendar_id, event_id):
+    """(calendar id, the path of one event bao created). Raises
+    ValueError for any other event id."""
+    calendar_id, path = _events_path(calendar_id)
+    if not isinstance(event_id, str) or not re.fullmatch(_OWN_PREFIX + "[a-v0-9]+", event_id):
+        raise ValueError(
+            f"event_id {event_id!r} is not an event bao created (their ids start with "
+            f"{_OWN_PREFIX!r}): bao changes and deletes only its own tentative events")
+    return calendar_id, f"{path}/{event_id}"
+
+
+def _event_fields(summary, start, end, description, location):
+    """The fields a caller gave, as Google names them. Never attendees."""
+    out = {}
+    if summary is not None:
+        if not isinstance(summary, str) or not summary.strip():
+            raise ValueError("summary must be text")
+        out["summary"] = summary
+    if start is not None:
+        out["start"] = _when(start, "start")
+    if end is not None:
+        out["end"] = _when(end, "end")
+    for key, value in (("description", description), ("location", location)):
+        if value is not None:
+            if not isinstance(value, str):
+                raise ValueError(f"{key} must be text")
+            out[key] = value
+    return out
+
+
+@span("googleCalendar.create_tentative_event", kind="mutator")  # noqa: F821 - guest global
+def create_tentative_event(summary, start, end, description=None, location=None,
+                           calendar_id=None):
+    """Put a tentative event with no guests on the user's calendar → {ok, calendarId, event}.
+
+    For the user to review: status is "tentative", nobody is invited —
+    bao cannot invite people; the user adds guests and confirms in
+    Google Calendar (event.htmlLink opens it). The status is inherited
+    from the iCalendar standard (RFC 5545 STATUS) and the Google
+    Calendar UI does not show it: there the event looks like any other
+    event. Needs the "drafts" grant: on grant_required ask the user,
+    then googleAuth.connect(grant="drafts"). start/end: RFC3339 with an
+    offset ("2026-12-11T12:00:00+01:00"), a date ("2026-12-11", all
+    day; end is the day after), or Google's {dateTime, timeZone}.
+    calendar_id defaults to "primary" and must be a calendar the user
+    owns. event has the shape of get_event; keep event.id to change or
+    delete it later."""
+    try:
+        calendar_id, path = _events_path(calendar_id)
+        body = _event_fields(summary, start, end, description, location)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    if not all(k in body for k in ("summary", "start", "end")):
+        return {"ok": False, "error": "summary, start and end are required"}
+    body["id"] = _OWN_PREFIX + uuid4().replace("-", "")  # noqa: F821 - guest global
+    body["status"] = "tentative"
+    r = _get(path, verb="post", json=body)
+    if not r["ok"]:
+        return r
+    return {"ok": True, "calendarId": calendar_id, "event": _trim_event(r["body"])}
+
+
+@span("googleCalendar.update_tentative_event", kind="mutator")  # noqa: F821 - guest global
+def update_tentative_event(event_id, summary=None, start=None, end=None,
+                           description=None, location=None, calendar_id=None):
+    """Change a tentative event bao created → {ok, calendarId, event}.
+
+    Only an event from create_tentative_event (its id starts with
+    "baodraft"); an event of the user or of somebody else cannot be
+    changed. Pass only the fields to change; guests cannot be added.
+    Same grant, same start/end forms as create_tentative_event."""
+    try:
+        calendar_id, path = _own_event_path(calendar_id, event_id)
+        body = _event_fields(summary, start, end, description, location)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    if not body:
+        return {"ok": False, "error": "nothing to change: pass summary, start, end, "
+                                      "description or location"}
+    r = _get(path, verb="patch", json=body)
+    if not r["ok"]:
+        return r
+    return {"ok": True, "calendarId": calendar_id, "event": _trim_event(r["body"])}
+
+
+@span("googleCalendar.delete_tentative_event", kind="mutator")  # noqa: F821 - guest global
+def delete_tentative_event(event_id, calendar_id=None):
+    """Delete a tentative event bao created → {ok, calendarId, id}.
+
+    Only an event from create_tentative_event (its id starts with
+    "baodraft"). Same grant as create_tentative_event."""
+    try:
+        calendar_id, path = _own_event_path(calendar_id, event_id)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    r = _get(path, verb="delete")
+    if not r["ok"]:
+        return r
+    return {"ok": True, "calendarId": calendar_id, "id": event_id}
 
 
 def main(args):
