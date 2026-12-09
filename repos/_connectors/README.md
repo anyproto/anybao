@@ -94,7 +94,10 @@ connectors space plants it there as the program `googleOAuthClient@v1`
 folder outside git — ADR-011 §3). A self-hosted override is the same
 .env path as before (`connector.oauth.google.client_id` /
 `.client_secret`); a missing grant surfaces as a typed
-`not_connected` error pointing at `googleAuth.connect()`.
+`not_connected` error pointing at `googleAuth.connect()`. The client of
+a space can change (ADR-011 §13): each account stays on the client it
+connected with until the user reconnects it, `accounts()` marks it
+`reconnect`, and a grant for it fails `client_changed` until then.
 
 The ref declares **grants** (ADR-036, ADR-011 §12): `read` (the base
 grant: GET, HEAD and the Gmail batch read) and `drafts` (create a Gmail

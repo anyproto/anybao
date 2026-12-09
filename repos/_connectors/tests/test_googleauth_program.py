@@ -294,3 +294,36 @@ def test_cred_names_the_account_of_the_running_call():
     ga, _ = load({"oauth.status": OLD_STATUS})
     out = ga._for_account(lambda account=None: {"ok": True})(account="work@example.com")
     assert out["ok"] is False and "older" in out["error"]
+
+
+def test_an_account_on_another_client_is_marked_reconnect():
+    # the space client is GOOGLE_CLIENT (ADR-011 §13.6)
+    here, earlier = GOOGLE_CLIENT["client_id"], "earlier.apps.example"
+    accounts = [{"account": "home@example.com", "default": True, "client": here},
+                {"account": "work@example.com", "default": False, "client": earlier},
+                {"account": "old@example.com", "default": False, "client": None}]
+    marked = [accounts[0], {**accounts[1], "reconnect": True}, accounts[2]]
+    ga, _ = load({"oauth.status": {"connected": True, "accounts": accounts}})
+    assert ga.accounts() == {"ok": True, "accounts": marked}
+    assert ga.status()["accounts"] == marked
+    # a space with no client of its own compares nothing
+    ga, _ = load({"oauth.status": {"connected": True, "accounts": accounts}},
+                 google_client=False)
+    assert ga.accounts() == {"ok": True, "accounts": accounts}
+
+
+def test_client_changed_says_it_takes_a_reconnect_first():
+    ga, _ = load({"oauth.connect": typed(
+        "client_changed", "google account u@example.com is connected through an "
+                          "earlier OAuth client")})
+    out = ga.connect(grant="drafts")
+    assert out["ok"] is False
+    assert out["error"].startswith("client_changed: ")
+    assert "two Google consents" in out["error"]
+
+
+def test_connect_passes_ended_through():
+    done = {"ok": True, "provider": "google", "grant": "read",
+            "grantedScopes": ["s1"], "account": "u@example.com", "ended": ["drafts"]}
+    ga, _ = load({"oauth.connect": done})
+    assert ga.connect() == done

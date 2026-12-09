@@ -52,8 +52,9 @@ line a future reader would "fix" (e.g. the NUL separator note).
 | 036 | Credential grants and `admit` rules — a managed credential declares what its tokens may do | Accepted |
 
 Accepted 2026-12-09: ADR-011 §11 (several accounts per provider),
-ADR-011 §12 (the Google `drafts` grant, on ADR-036) and the ADR-012 §2
-paragraph "Several mailboxes in one space".
+ADR-011 §12 (the Google `drafts` grant, on ADR-036), ADR-011 §13 (the
+OAuth client of each account) and the ADR-012 §2 paragraph "Several
+mailboxes in one space".
 
 **Design phase complete (2026-07-07): ADRs 001–007 accepted; 008
 accepted 2026-07-17.** Implementation followed the
