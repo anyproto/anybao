@@ -163,6 +163,10 @@ def test_typed_failures_map_to_actionable_messages():
          ("connected account",)),
         ("credential_request_refused", "admits no POST request",
          ("cannot send mail",)),
+        ("account_required", "google has more than one connected account",
+         ("ask them", "accounts()")),
+        ("consent_busy", "a consent for google account a@example.com is pending",
+         ("finish that consent",)),
     ]
     for type_name, message, needles in cases:
         ga, _ = load({"oauth.connect": typed(type_name, message)})
@@ -177,3 +181,116 @@ def test_unknown_failure_passes_through_verbatim():
     ga, _ = load({"oauth.status": typed("URLError", "transport down")})
     out = ga.status()
     assert out == {"ok": False, "error": "URLError: transport down"}
+
+
+# ---- several accounts (ADR-011 §11.5) ----------------------------------------
+
+ACCOUNTS = [
+    {"account": "home@example.com", "default": True, "scopes": ["s1"],
+     "grants": [{"name": "read", "scopes": ["s1"]}]},
+    {"account": "work@example.com", "default": False, "scopes": ["s1"],
+     "grants": [{"name": "read", "scopes": ["s1"]}, {"name": "drafts", "scopes": ["s2"]}]},
+]
+STATUS = {"connected": True, "pending": False, "scopes": ["s1"],
+          "account": "home@example.com", "expiresAt": None,
+          "grants": [{"name": "read", "scopes": ["s1"]}], "accounts": ACCOUNTS}
+# what a runtime older than several accounts answers: no `accounts`
+OLD_STATUS = {k: v for k, v in STATUS.items() if k != "accounts"}
+
+
+def test_an_account_rides_every_effect_trimmed_and_lowercase():
+    done = {"ok": True, "provider": "google", "account": "work@example.com"}
+    ga, fake = load({"oauth.status": STATUS, "oauth.connect": {**done, "grant": "drafts"},
+                     "oauth.disconnect": done, "oauth.set_default": done})
+    ga.connect(grant="drafts", account=" Work@Example.com ")
+    ga.status(account="work@example.com")
+    ga.disable("drafts", account="work@example.com")
+    ga.set_default("WORK@example.com")
+    ga.disconnect(account="work@example.com")
+    # the first call asks once whether this runtime knows accounts
+    assert fake.calls[0] == ("oauth.status", {"provider": "google"})
+    named = fake.calls[1:]
+    assert [name for name, _ in named] == [
+        "oauth.connect", "oauth.status", "oauth.disconnect", "oauth.set_default",
+        "oauth.disconnect"]
+    assert all(payload["account"] == "work@example.com" for _, payload in named)
+    assert named[2][1] == {"provider": "google", "grant": "drafts",
+                           "account": "work@example.com"}
+
+
+def test_no_account_sends_none_and_asks_nothing_first():
+    done = {"ok": True, "provider": "google"}
+    ga, fake = load({"oauth.status": STATUS, "oauth.disconnect": done})
+    ga.disconnect()
+    ga.status()
+    assert fake.calls == [("oauth.disconnect", {"provider": "google"}),
+                          ("oauth.status", {"provider": "google"})]
+
+
+def test_accounts_lists_them_and_falls_back_on_an_old_runtime():
+    ga, _ = load({"oauth.status": STATUS})
+    assert ga.accounts() == {"ok": True, "accounts": ACCOUNTS}
+    ga, _ = load({"oauth.status": OLD_STATUS})
+    assert ga.accounts() == {"ok": True, "accounts": [
+        {"account": "home@example.com", "default": True, "scopes": ["s1"],
+         "grants": [{"name": "read", "scopes": ["s1"]}]}]}
+    ga, _ = load({"oauth.status": {**OLD_STATUS, "connected": False}})
+    assert ga.accounts() == {"ok": True, "accounts": []}
+
+
+def test_an_old_runtime_refuses_a_named_account_instead_of_answering_from_another():
+    ga, fake = load({"oauth.status": OLD_STATUS})
+    for out in (ga.connect(account="work@example.com"),
+                ga.status(account="work@example.com"),
+                ga.disconnect(account="work@example.com"),
+                ga.set_default("work@example.com")):
+        assert out["ok"] is False and "older" in out["error"], out
+    # asked once; no effect carried the account to a runtime that ignores it
+    assert fake.calls == [("oauth.status", {"provider": "google"})]
+
+
+def test_a_value_that_is_not_an_address_is_refused():
+    ga, fake = load({"oauth.status": STATUS})
+    for bad in ("work", 7, "a b@example.com"):
+        out = ga.status(account=bad)
+        assert out["ok"] is False and "email address" in out["error"], bad
+    assert ga.set_default("")["ok"] is False
+    assert fake.calls == []
+
+
+def test_cred_names_the_account_of_the_running_call():
+    ga, fake = load({"oauth.status": STATUS})
+    assert ga.cred() == ga._CRED
+    assert ga.cred("Work@Example.com") == {**ga._CRED, "account": "work@example.com"}
+    seen = []
+
+    def inner(account=None):
+        seen.append(ga.cred())
+        return {"ok": True}
+
+    inner = ga._for_account(inner)
+
+    def outer(x, account=None):
+        seen.append(ga.cred())
+        inner()  # a method called by a method reads the same account
+        return {"ok": True, "x": x}
+
+    outer = ga._for_account(outer)
+    assert outer(1) == {"ok": True, "x": 1}
+    assert seen == [ga._CRED, ga._CRED]
+    del seen[:]
+    assert outer(1, account="Work@Example.com") == {
+        "ok": True, "x": 1, "account": "work@example.com"}
+    assert seen == [{**ga._CRED, "account": "work@example.com"}] * 2
+    # by position too: a missed account would read the default one
+    del seen[:]
+    assert outer(1, "work@example.com")["account"] == "work@example.com"
+    assert seen == [{**ga._CRED, "account": "work@example.com"}] * 2
+    # and nothing of it is left for the next call
+    assert ga.cred() == ga._CRED
+    assert outer(1, account="nope")["ok"] is False
+    assert [name for name, _ in fake.calls] == ["oauth.status"]
+
+    ga, _ = load({"oauth.status": OLD_STATUS})
+    out = ga._for_account(lambda account=None: {"ok": True})(account="work@example.com")
+    assert out["ok"] is False and "older" in out["error"]

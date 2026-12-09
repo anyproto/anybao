@@ -664,6 +664,17 @@ none.
 "One credential per provider account, not per connector" in §7 holds
 for each account.
 
+A runtime older than this section ignores `account`: it would answer
+from the one account it holds, with no error. So `googleAuth@v1` asks
+`oauth.status` once per run whether the runtime lists `accounts`, and a
+call that names an account fails on a runtime that does not. A call
+with no `account` works on both.
+
+One place decides which account a request names: the family's methods
+carry a decorator from `googleAuth@v1`, and each request takes
+`googleAuth.cred()`, the credential of the account of the running
+call. A method that another method calls reads the same account.
+
 #### 11.6 What clients read
 
 any-ui reads the rows, as today: `<handle>.account` (first slot),
