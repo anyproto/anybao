@@ -172,8 +172,15 @@ def _sync_state(space):
     # type the space lacks raises
     if not any(t.get("xKey") == "sync_state" for t in _any.list_types(space)):
         return None
-    rows = _any.query_objects(space, filter={"any.type": "sync_state"}, limit=10)
-    return max(rows, key=lambda r: ts_s(r.get("modifiedAt")) or 0) if rows else None  # noqa: F821
+    rows = _any.query_objects(space, filter={"any.type": "sync_state"}, limit=50)
+    if not rows:
+        return None
+    # one state per synced mailbox (ADR-012 §2): the brain reads the
+    # default account's — its own, or one from before accounts
+    default = ((use("googleAuth@v1").status() or {}).get("account") or "").lower()  # noqa: F821
+    mine = [r for r in rows
+            if ((r.get("sync_state") or {}).get("account") or "").lower() in ("", default)]
+    return max(mine or rows, key=lambda r: ts_s(r.get("modifiedAt")) or 0)  # noqa: F821
 
 
 def _credential():

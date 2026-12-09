@@ -1,13 +1,14 @@
-"""Read-only Gmail connector — search, messages, threads, labels.
+"""Gmail connector — search, messages, threads, labels; drafts, never send.
 
 Message stubs by Gmail query/labels, one message decoded (headers +
 snippet + text/plain body — never the raw MIME tree), whole threads
-in order, the label list, and a thin q: search wrapper. Auth rides
-googleAuth@v1 (one consent covers the Google family) — not-connected
-errors say to run googleAuth.connect(). Methods return {ok, ...} or
-{ok: False, error}; page sizes capped (messages.get costs 20 quota
-units each). Scope: gmail.readonly. Mail already synced into a space
-is read from its corpus, not from here: any's `get_skill("gmailSync")`."""
+in order, the label list, a q: search wrapper, and create_draft: a
+draft the USER reviews and sends — bao cannot send mail. Auth rides
+googleAuth@v1; create_draft needs its "drafts" grant (ask the user,
+then googleAuth.connect(grant="drafts")). Every method takes
+account="a@b.c" for one of several connected accounts
+(googleAuth.accounts()); none = the default. Returns {ok, ...} or
+{ok: False, error}. Synced mail: any's `get_skill("gmailSync")`."""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -21,6 +22,8 @@ __any_tool__ = True  # agent-callable (ADR-010 §4)
 
 import base64
 import re
+from email.header import Header  # tier-1 stdlib (ADR-012 §6)
+from email.utils import formataddr, getaddresses
 
 _auth = use("googleAuth@v1")  # noqa: F821 - guest global
 _CRED = _auth._CRED
@@ -32,8 +35,13 @@ _MAX_RETRIES = 3
 _TIMEOUT_S = 60
 _BODY_CAP = 20_000
 
+_DRAFT_BODY_CAP = 200_000
+
+# the host's typed failures of the managed ref (ADR-011 §5/§6, ADR-036
+# §2): googleAuth turns each into what to do next
 _AUTH_PREFIXES = ("not_connected", "oauth_reconsent_required",
-                  "not_configured", "consent_timeout")
+                  "not_configured", "consent_timeout", "grant_required",
+                  "credential_request_refused", "account_required")
 
 
 def _clamp(n):
@@ -63,12 +71,16 @@ def _qs(params):
     return "?" + "&".join(parts) if parts else ""
 
 
-def _get(path):
-    """One authed GET with bounded 429 backoff → {ok, body} |
-    {ok: False, error, status?}."""
+def _get(path, post=None):
+    """One authed GET — or, with `post`, a POST of that JSON — with
+    bounded 429 backoff → {ok, body} | {ok: False, error, status?}."""
     for attempt in range(_MAX_RETRIES + 1):
         try:
-            resp = http.get(_BASE + path, timeout=_TIMEOUT_S, credential=_CRED)  # noqa: F821 - guest global
+            if post is None:
+                resp = http.get(_BASE + path, timeout=_TIMEOUT_S, credential=_auth.cred())  # noqa: F821 - guest global
+            else:
+                resp = http.post(_BASE + path, json=post, timeout=_TIMEOUT_S,  # noqa: F821 - guest global
+                                 credential=_auth.cred())
         except EffectError as e:  # noqa: F821 - guest global
             msg = str(e)
             if msg.startswith(_AUTH_PREFIXES):
@@ -90,6 +102,11 @@ def _get(path):
                 return {"ok": False, "status": 401,
                         "error": "Gmail rejected the token (HTTP 401) — run "
                                  "googleAuth.connect() in a user-facing turn to reauthorize."}
+            if resp.status == 403 and post is not None:
+                return {"ok": False, "status": 403,
+                        "error": "Gmail denied the write (HTTP 403) — the drafts grant "
+                                 "is likely missing its scope; ask the user, then run "
+                                 'googleAuth.connect(grant="drafts") again.'}
             if resp.status == 403:
                 return {"ok": False, "status": 403,
                         "error": "Gmail denied access (HTTP 403) — the grant is likely "
@@ -185,12 +202,14 @@ def _trim_message(raw):
 
 
 @span("gmail.list_messages", kind="getter")  # noqa: F821 - guest global
-def list_messages(q=None, label_ids=None, max_results=None, page_token=None):
+@_auth._for_account
+def list_messages(q=None, label_ids=None, max_results=None, page_token=None, account=None):
     """Message stubs by Gmail query/labels → {ok, messages, nextPageToken, resultSizeEstimate}.
 
     messages are {id, threadId} stubs — fetch bodies one by one with
     get_message (20 quota units each; that's why pages cap at 100).
-    q uses Gmail search syntax (from:, newer_than:7d, is:unread…)."""
+    q uses Gmail search syntax (from:, newer_than:7d, is:unread…).
+    account: the address of a connected Google account; None = the default one."""
     r = _get("/messages" + _qs({"q": q, "labelIds": label_ids,
                                 "maxResults": _clamp(max_results),
                                 "pageToken": page_token}))
@@ -203,11 +222,13 @@ def list_messages(q=None, label_ids=None, max_results=None, page_token=None):
 
 
 @span("gmail.search", kind="getter")  # noqa: F821 - guest global
-def search(query, label_ids=None, max_results=None, page_token=None):
+@_auth._for_account
+def search(query, label_ids=None, max_results=None, page_token=None, account=None):
     """Gmail q: search → {ok, messages, nextPageToken, resultSizeEstimate}.
 
     Same as list_messages with a required query, e.g.
-    "from:boss newer_than:7d is:unread"."""
+    "from:boss newer_than:7d is:unread".
+    account: the address of a connected Google account; None = the default one."""
     if not query or not isinstance(query, str):
         return {"ok": False,
                 "error": 'query is required (Gmail q: syntax, e.g. "newer_than:7d from:boss")'}
@@ -216,7 +237,8 @@ def search(query, label_ids=None, max_results=None, page_token=None):
 
 
 @span("gmail.get_message", kind="getter")  # noqa: F821 - guest global
-def get_message(id):
+@_auth._for_account
+def get_message(id, account=None):
     """One message decoded → {ok, message} — headers + snippet + text body.
 
     message = {id, threadId, labelIds, internalDate, from, to, cc,
@@ -225,7 +247,8 @@ def get_message(id):
     list_unsubscribe/precedence are the bulk-mail signals (empty for
     most human mail). body is the first text/plain part
     (html-stripped fallback), capped at 20k chars; the raw MIME
-    payload tree never returns."""
+    payload tree never returns.
+    account: the address of a connected Google account; None = the default one."""
     if not id or not isinstance(id, str):
         return {"ok": False, "error": "id is required"}
     r = _get(f"/messages/{_quote(id)}" + _qs({"format": "full"}))
@@ -238,10 +261,12 @@ def get_message(id):
 
 
 @span("gmail.get_thread", kind="getter")  # noqa: F821 - guest global
-def get_thread(id):
+@_auth._for_account
+def get_thread(id, account=None):
     """Every message of a thread, in order → {ok, id, messages}.
 
-    messages carry the same trimmed shape as get_message."""
+    messages carry the same trimmed shape as get_message.
+    account: the address of a connected Google account; None = the default one."""
     if not id or not isinstance(id, str):
         return {"ok": False, "error": "id is required"}
     r = _get(f"/threads/{_quote(id)}" + _qs({"format": "full"}))
@@ -253,17 +278,132 @@ def get_thread(id):
 
 
 @span("gmail.list_labels", kind="getter")  # noqa: F821 - guest global
-def list_labels():
+@_auth._for_account
+def list_labels(account=None):
     """The account's labels → {ok, labels: [{id, name, type}]}.
 
     No pagination — Gmail returns the full set; also the cheapest
-    connectivity check."""
+    connectivity check.
+    account: the address of a connected Google account; None = the default one."""
     r = _get("/labels")
     if not r["ok"]:
         return r
     labels = [{"id": lb.get("id"), "name": lb.get("name"), "type": lb.get("type")}
               for lb in (r["body"] or {}).get("labels") or []]
     return {"ok": True, "labels": labels}
+
+
+def _addresses(value, field):
+    """`to`/`cc`/`bcc` (a string or a list of strings, each "a@b.c" or
+    "Name <a@b.c>") → the header value, one address per folded line.
+    Raises ValueError on a value that is not an address list."""
+    items = [value] if isinstance(value, str) else list(value or [])
+    for item in items:
+        # a line break inside a value would start a header of its own
+        if not isinstance(item, str) or "\r" in item or "\n" in item:
+            raise ValueError(f"{field} must be an address or a list of addresses")
+    out = []
+    for name, addr in getaddresses(items):
+        if not re.fullmatch(r"[^@\s<>,;:\"]+@[^@\s<>,;:\"]+\.[^@\s<>,;:\"]+", addr or ""):
+            raise ValueError(f"{field}: {addr or name!r} is not an email address")
+        out.append(formataddr((name, addr)))
+    return ",\r\n ".join(out)
+
+
+def _text_header(value, field):
+    """One unstructured header value; non-ASCII as RFC 2047 words."""
+    if not isinstance(value, str) or "\r" in value or "\n" in value:
+        raise ValueError(f"{field} must be one line of text")
+    if value.isascii():
+        return value
+    return Header(value, "utf-8", header_name=field).encode(linesep="\r\n")
+
+
+def _rfc822(headers, body):
+    """The message Gmail stores: the given (name, value) headers and a
+    utf-8 text/plain body, base64 on the wire so any text survives."""
+    lines = [f"{name}: {value}" for name, value in headers if value]
+    lines += ["MIME-Version: 1.0",
+              'Content-Type: text/plain; charset="utf-8"',
+              "Content-Transfer-Encoding: base64", ""]
+    encoded = base64.encodebytes(body.encode("utf-8")).decode("ascii")
+    return "\r\n".join(lines + encoded.splitlines()) + "\r\n"
+
+
+def _reply_headers(reply_to):
+    """What a reply to Gmail message `reply_to` needs → {ok, threadId,
+    in_reply_to, references, subject} | the failed read."""
+    r = _get(f"/messages/{_quote(reply_to)}" + _qs({
+        "format": "metadata",
+        "metadataHeaders": ["Message-ID", "References", "Subject"]}))
+    if not r["ok"]:
+        return r
+    raw = r["body"] or {}
+    found = {(h.get("name") or "").lower(): h.get("value") or ""
+             for h in (raw.get("payload") or {}).get("headers") or []}
+    msg_id = found.get("message-id", "").strip()
+    # ids only: nothing of the old message becomes a header line here
+    ids = re.findall(r"<[^<>\s]+>", found.get("references", "") + " " + msg_id)
+    subject = " ".join(found.get("subject", "").split())
+    if subject and not subject.lower().startswith("re:"):
+        subject = "Re: " + subject
+    return {"ok": True, "threadId": raw.get("threadId"),
+            "in_reply_to": ids[-1] if msg_id and ids else "",
+            "references": "\r\n ".join(ids), "subject": subject}
+
+
+@span("gmail.create_draft", kind="mutator")  # noqa: F821 - guest global
+@_auth._for_account
+def create_draft(to, subject=None, body="", cc=None, bcc=None, reply_to=None, account=None):
+    """Create a Gmail draft for the user to review and send → {ok, id, message}.
+
+    Nothing is sent: bao cannot send mail. Tell the user the draft is
+    in Gmail ▸ Drafts; they edit and send it. Needs the "drafts" grant:
+    on grant_required ask the user, then
+    googleAuth.connect(grant="drafts"). to/cc/bcc: "a@b.c",
+    "Name <a@b.c>", or a list of them. body: plain text (no HTML, no
+    attachments). reply_to: a Gmail message id — the draft joins that
+    thread, and subject defaults to "Re: …". A draft cannot be changed
+    or deleted from here; to revise, create a new one. id is the draft
+    id; message = {id, threadId, labelIds}, Gmail's own names.
+    account: the address of a connected Google account; None = the default one."""
+    if not isinstance(body, str):
+        return {"ok": False, "error": "body must be text"}
+    if len(body) > _DRAFT_BODY_CAP:
+        return {"ok": False, "error": f"body is over {_DRAFT_BODY_CAP} characters"}
+    reply = None
+    if reply_to is not None:
+        if not reply_to or not isinstance(reply_to, str):
+            return {"ok": False, "error": "reply_to must be a Gmail message id"}
+        reply = _reply_headers(reply_to)
+        if not reply["ok"]:
+            return reply
+        subject = subject or reply["subject"]
+    try:
+        headers = [("To", _addresses(to, "to")),
+                   ("Cc", _addresses(cc, "cc")),
+                   ("Bcc", _addresses(bcc, "bcc")),
+                   ("Subject", _text_header(subject or "", "Subject"))]
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    if not headers[0][1]:
+        return {"ok": False, "error": "to is required: an address or a list of addresses"}
+    message = {}
+    if reply:
+        headers += [("In-Reply-To", reply["in_reply_to"]),
+                    ("References", reply["references"])]
+        if reply["threadId"]:
+            message["threadId"] = reply["threadId"]
+    raw = _rfc822(headers, body).encode("ascii")
+    message["raw"] = base64.urlsafe_b64encode(raw).decode("ascii")
+    r = _get("/drafts", post={"message": message})
+    if not r["ok"]:
+        return r
+    draft = r["body"] or {}
+    made = draft.get("message") or {}
+    return {"ok": True, "id": draft.get("id"),
+            "message": {"id": made.get("id"), "threadId": made.get("threadId"),
+                        "labelIds": made.get("labelIds") or []}}
 
 
 def main(args):

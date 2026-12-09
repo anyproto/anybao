@@ -7,7 +7,8 @@ review and a replay on real windows, 2026-11-12 the collision rule
 stated as a set lookup, with its measured cost, and the link kinds of
 the server's registry, 2026-11-16 the key is the first five characters
 of the id after its header — the short object id of the server — and
-an id whose key is taken stays long)
+an id whose key is taken stays long, 2026-12-01 §5a: a span's object
+id is always the full id)
 Date: 2026-09-25
 Builds on: ADR-001 §4 (span records: `input` on begin, `output` on
 end), ADR-002 (the effect boundary: `http.post` is the one effect
@@ -666,6 +667,17 @@ the newest writes first; a bulk run gets five and no more (open
 question 2 stays open for a count). The user sees what changed; the next turn's
 history carries the links whether or not the model wrote them.
 
+The chips and the refs of §2 are read from the `object_id` input of
+the span records, so that input is always the full id. The model can
+pass a short object id that no wall expanded (a bare key, or a link
+that holds one), and the server accepts it (§1). So any@v1 expands a
+short id before the span opens: one `GET` of the object in the
+space, and the server's `404 object.not_found` or `409
+object.ambiguous_id` is the error of the call. A full id takes no
+read. Before 2026-12-01 the span held the short id, and the chip for
+it was a second link to an object the reply had linked: a dead link
+that any-ui showed as "Untitled" (BOB-242).
+
 ### 5b. Lifetime — a handle lives for one call, a uri lives forever
 
 A handle exists between the wall's two rewrites and nowhere else.
@@ -972,6 +984,12 @@ would change.
    object about once in 8.4 million tries per object of the space.
 
 ## Verification
+
+Unit-test the short object id in any@v1 (§5a): a short id, a link
+that holds one and the head with its `bafyrei` prefix reach the span
+as the full id, with one read each; a full id, an id that is not a
+short id and no object take no read; an unknown or an ambiguous short
+id raises the server's error and writes nothing.
 
 On the staging rig, with the wall in place: re-run S1–S6 and S10 of the probe suite (the series
 where lookups and lost links showed) on sonnet-5 AND one weaker model

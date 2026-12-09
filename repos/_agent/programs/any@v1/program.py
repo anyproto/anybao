@@ -805,6 +805,28 @@ class _Client:
         names = ", ".join(f'"{r.get("name") or r["id"]}"' for r in active)
         raise ValueError(f'no space named "{sid}" — spaces: {names}')
 
+    # --- short object ids (ADR-035 §5a) ---------------------------------------
+    # The server reads the head of an object id where a request names an
+    # object (any docs/03-api.md § Object ids): an optional `bafyrei`,
+    # then 5 to 52 of the characters after it. A full id is 59.
+    _SHORT_OBJECT_ID = re.compile(r"(?:bafyrei)?[a-z2-7]{5,52}")
+
+    @classmethod
+    def _is_short_object_id(cls, oid):
+        return (isinstance(oid, str) and cls._SHORT_OBJECT_ID.fullmatch(oid) is not None
+                and not (len(oid) == 59 and oid.startswith("bafyrei")))
+
+    def _resolve_object(self, space, oid):
+        """A short object id → the full id, with one read: the server
+        resolves the head within the space and answers its 404 / 409
+        (`object.ambiguous_id`, with the candidates) as for any request.
+        A full id, and anything that is not a short id, passes as it is."""
+        if not self._is_short_object_id(oid):
+            return oid
+        row = self._call("get", f"/v1/spaces/{space}/objects/{oid}")
+        full = row.get("objectId") if isinstance(row, dict) else None
+        return full if isinstance(full, str) and full else oid
+
     # --- outgoing link shape (ADR-010 §8) -------------------------------------
     # Names resolve in `space` ARGUMENTS only; inside an any:// URI the
     # space segment is always the id — `any://f/ta/<fid>` is a dead link
@@ -6721,6 +6743,12 @@ def _export(name, method):
         named = _named(bound)
         if isinstance(named.get("object_id"), str):
             named["object_id"] = _object_id_of(named["object_id"])
+            # the span's input holds the full id (ADR-035 §5a): what the
+            # run touched is read from it, and a short id there is a
+            # second, dead link to the same object (BOB-242)
+            if scoped and _Client._is_short_object_id(named["object_id"]):
+                named["object_id"] = _c()._resolve_object(
+                    _space(named["spaceConfig"]), named["object_id"])
         return facade(**named)
 
     fn.__name__ = fn.__qualname__ = name

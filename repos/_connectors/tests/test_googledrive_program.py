@@ -133,7 +133,8 @@ def test_403_maps_to_workspace_only_help():
     assert out["ok"] is False and out["status"] == 403
     assert "WORKSPACE-ONLY" in out["error"]
     assert "organizer" in out["error"]
-    assert "drive.readonly" in out["error"]
+    # an account from before the transcript scopes is told to reconnect
+    assert "drive.readonly" in out["error"] and "connect()" in out["error"]
     assert "The caller does not have permission" in out["error"]
 
 
@@ -195,3 +196,24 @@ def test_input_validation_no_request():
     out = gd.export_doc_text("")
     assert out["ok"] is False and "file_id" in out["error"]
     assert fake.requests == []
+
+
+# ---- several accounts (ADR-011 §11.5) ----------------------------------------
+
+from connectorenv import AccountFake, for_account  # noqa: E402
+
+
+def test_every_drive_request_names_the_account_of_the_call():
+    fake = AccountFake(ok({"conferenceRecords": [], "files": []}))
+    gd = connector_kernel(effect=fake).use("googleDrive@v1")
+    work = for_account("work@example.com")
+    out = gd.list_conferences(account="Work@Example.com")
+    assert out["ok"] is True and out["account"] == "work@example.com"
+    # recent_meeting_transcripts calls the listing: the same account
+    out = gd.recent_meeting_transcripts(account="work@example.com")
+    assert out["ok"] is True and out["account"] == "work@example.com"
+    gd.find_transcript_docs(account="work@example.com")
+    assert fake.credentials() == [work] * len(fake.requests)
+    assert len(fake.requests) >= 3
+    out = gd.list_conferences()
+    assert "account" not in out and fake.credentials()[-1] == CRED

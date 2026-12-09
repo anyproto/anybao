@@ -210,3 +210,24 @@ def test_read_sheet_as_objects_header_row_offset():
     out = gs.read_sheet_as_objects("1BxSheetA", "Sheet1", header_row=2)
     assert out["headers"] == ["Name", "Score"]
     assert out["records"] == [{"Name": "ada", "Score": "10"}]
+
+
+# ---- several accounts (ADR-011 §11.5) ----------------------------------------
+
+from connectorenv import AccountFake, for_account  # noqa: E402
+
+
+def test_every_sheets_request_names_the_account_of_the_call():
+    fake = AccountFake(ok({"files": [], "range": "A1:B2",
+                           "values": [["name", "n"], ["a", "1"]]}))
+    gs = connector_kernel(effect=fake).use("googleSheets@v1")
+    work = for_account("work@example.com")
+    out = gs.list_spreadsheets(account="Work@Example.com")
+    assert out["ok"] is True and out["account"] == "work@example.com"
+    # read_sheet_as_objects calls get_values: the same account
+    out = gs.read_sheet_as_objects("sheet1", "A1:B2", account="work@example.com")
+    assert out["ok"] is True and out["account"] == "work@example.com"
+    assert fake.credentials() == [work] * len(fake.requests)
+    assert len(fake.requests) >= 2
+    out = gs.list_spreadsheets()
+    assert "account" not in out and fake.credentials()[-1] == CRED

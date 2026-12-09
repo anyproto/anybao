@@ -154,7 +154,8 @@ pub fn summary_of(docstring: &str) -> String {
 /// The source declares itself an agent tool (ADR-010 §4).
 /// The refs a module declares it sends (ADR-021 §8.1): a module-level
 /// `__any_credentials__ = [{"ref", "about": {"label", "hosts", "help"?,
-/// "note"?}}]` written as a JSON literal (double quotes, no trailing
+/// "note"?}, "grants"?}]` (`grants`: ADR-036 §1, managed refs only)
+/// written as a JSON literal (double quotes, no trailing
 /// comma — Python reads it, and so does this scanner without a Python).
 /// Ok(vec![]) when the module declares nothing; Err names the fix.
 /// `local.key.*` is the open namespace and is never declared.
@@ -226,6 +227,23 @@ pub fn declared_credentials(code: &str) -> anyhow::Result<Vec<Value>> {
             if about.get(k).is_some_and(|v| !v.is_string()) {
                 anyhow::bail!("{MARKER}[{i}] ({r}): about.{k} must be a string");
             }
+        }
+        // ADR-036 §1: the grants of a managed ref, a sibling of `about`
+        if let Some(grants) = e.get("grants") {
+            if !r.starts_with(crate::oauth::OAUTH_REF_PREFIX) {
+                anyhow::bail!(
+                    "{MARKER}[{i}] ({r}): \"grants\" belongs to a managed ref \
+                     (`{}*`, ADR-036 §1)",
+                    crate::oauth::OAUTH_REF_PREFIX
+                );
+            }
+            let hosts: Vec<String> = hosts
+                .into_iter()
+                .flatten()
+                .filter_map(|h| h.as_str().map(str::to_string))
+                .collect();
+            crate::admit::parse_grants(&hosts, grants)
+                .map_err(|m| anyhow::anyhow!("{MARKER}[{i}] ({r}): {m} (ADR-036)"))?;
         }
     }
     Ok(entries.clone())
@@ -1692,6 +1710,25 @@ mod tests {
         assert!(
             err("__any_credentials__ = [{\"ref\": \"connector.key.x\"").contains("never closes")
         );
+
+        // ADR-036 §1: `grants` is validated, and only a managed ref has it
+        let with_grants = |r: &str, grants: &str| {
+            format!(
+                "__any_credentials__ = [{{\"ref\": \"{r}\", \"about\": \
+                 {{\"label\": \"X\", \"hosts\": [\"api.x.test\"]}}, \"grants\": {grants}}}]"
+            )
+        };
+        let read = "[{\"name\": \"read\", \"scopes\": [\"s\"], \
+                    \"admit\": [{\"methods\": [\"GET\"]}]}]";
+        let got = declared_credentials(&with_grants("connector.oauth.x", read)).unwrap();
+        assert_eq!(got[0]["grants"][0]["name"], "read");
+        assert!(err(&with_grants("connector.key.x", read)).contains("managed ref"));
+        assert!(err(&with_grants(
+            "connector.oauth.x",
+            "[{\"name\": \"read\", \"scopes\": [\"s\"], \
+              \"admit\": [{\"methods\": [\"GET\"], \"query\": \"q\"}]}]"
+        ))
+        .contains("unknown rule field"));
 
         // deploy refuses a bad declaration and writes a good one as the
         // `credentials` property (JSON text), "[]" when none
