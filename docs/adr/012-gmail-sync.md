@@ -173,25 +173,35 @@ state and the triggers change:
 - **One address through the whole tick.** An entry point with no
   `account` resolves the default account once (`oauth.status`, no
   network). After that, every request of the tick passes the account
-  in its credential. `_ensure_mailbox` refuses to continue when the
-  profile address differs from the account of the state. So the mail
-  of one account never lands in the mailbox of another, also when the
-  default account changes between ticks.
+  in its credential. When `_ensure_mailbox` resolves the mailbox of a
+  state for the first time, it refuses to continue if the profile
+  address differs from the account of the state. So the mail of one
+  account never lands in the mailbox of another, also when the default
+  account changes between ticks. A runtime older than several accounts
+  has one account and takes no `account` in a credential: there the
+  tick names none, and a call that names an account is refused.
 - **Entry points** `sync_now`, `start_backfill`, `stop_backfill` and
-  `retry_skipped` gain `account=None`. `status(space, account=None)`
-  returns today's fields for the resolved account, plus `mailboxes`:
-  one entry per state in the space.
+  `retry_skipped` gain `account=None`, and their results name the
+  `account` they worked for. `status(space, account=None)` returns
+  today's fields for the resolved account, plus `mailboxes`: one entry
+  per state in the space. `status` is a read: it stamps nothing, and a
+  state with no `account` answers for the default account.
 - **Triggers.** Cron and hop args gain `account`. A trigger with no
   `account` (armed before this amendment) follows the default account
   at each tick. Hop ids become
   `gmailSyncBackfill-<space>-<account>-g<gen>-h<hop>`, where
   `<account>` is 8 hex characters of the SHA-256 of the address.
-  `stop_backfill` also disables the ids of the old shape for the state
-  it stops. The progress job key and the chain-end message carry the
-  address.
+  `stop_backfill` also disables the ids of the old shape when it
+  stops the default account: a hop with no account follows the
+  default. The progress job is `gmail-backfill-<account>` with the
+  same 8 characters (a job key takes no `@`), its label and the
+  chain-end message carry the address. A chain armed before this
+  amendment keeps the job `gmail-backfill` until its next hop.
 
 Not changed: the algorithm, the checkpoint, the breaker, the skipped
-worklist. The AI brain (ADR-033) continues on the default account.
+worklist. The AI brain (ADR-033) continues on the default account: its
+cron has no `account`, and its caretaker grades the sync state of the
+default account.
 
 ### 3. Email objects
 
