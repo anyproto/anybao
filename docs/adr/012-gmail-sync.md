@@ -70,7 +70,7 @@ a batch commits.
 
 **Full sync** is chunked across cron ticks: each tick lists one
 bounded slice (≤200 messages) of the configured scope, hydrates via
-25-part batches with per-part 429 retry, writes objects, checkpoints
+25-part batches with per-part throttle retry, writes objects, checkpoints
 `page_token`; the run ends. Scope defaults to `newer_than:1y`
 (configurable q/labels); whole-history is opt-in. Rationale: trace
 size and crash-loss containment, not API quota — and **fuel**
@@ -144,6 +144,18 @@ credential, API down), never one weird email. `status` reports
 ids — no re-listing — through the current cleaner; successes land and
 leave the list, failures stay with the fresh reason, ids Gmail no
 longer has are dropped as gone.
+
+**Throttled parts** (amended 2026-12-09): each batch part carries its
+own HTTP status, mapped to its request by `Content-ID`. Gmail throttles
+a part with 429, or with 403 whose reason is `rateLimitExceeded` (the
+per-user "units per minute" quota). Hydration retries throttled,
+missing and 5xx parts three times: 2/4/8s, or 5/10/20s after a 403
+throttle. A part still throttled after that is not a failure: the
+tick stops without moving its checkpoint (a full slice keeps the page
+token it started from, an incremental tick keeps its cursor), reports
+`rateLimited`, and the next tick or hop fetches it again; the record-id
+check skips what already landed. A 404 part is gone and is not
+retried. `retry_skipped` keeps a throttled id on the worklist.
 
 **Scope changes** (amended 2026-08-13): `sync_state` records the
 scope that minted its checkpoint (`last_q`). `start_backfill` with

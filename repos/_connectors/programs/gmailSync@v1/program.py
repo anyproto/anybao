@@ -226,17 +226,64 @@ def clean_html(html):
 
 # --- hydration — own 25-part batch with per-part retry (§2) ----------------
 
-def _batch_get(ids, fmt):
-    """messages.get over multipart batch → {id: raw}; missing after
-    retries stay absent (inner 429s come back as absent parts)."""
+_PART_ITEM = re.compile(r"response-item(\d+)")
+_PART_STATUS = re.compile(r"HTTP/[\d.]+\s+(\d{3})")
+
+
+def _part_error(body):
+    """(reasons, message) of one part's Google error body."""
+    err = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(err, dict):
+        return (), ""
+    reasons = [e.get("reason") for e in err.get("errors") or [] if isinstance(e, dict)]
+    reasons += [d.get("reason") for d in err.get("details") or [] if isinstance(d, dict)]
+    return tuple(r for r in reasons if r), str(err.get("message") or "")
+
+
+def _batch_parts(text, boundary):
+    """A multipart batch reply → (by_item {index: (status, body)},
+    by_id {message id: body}). The index is the request's Content-ID
+    (Gmail answers <response-itemN>); by_id is the fallback for a part
+    without one."""
     import json as _json
 
-    raws, todo = {}, list(ids)
+    by_item, by_id = {}, {}
+    for chunk in text.split("--" + boundary):
+        chunk = chunk.strip()
+        if not chunk or chunk == "--":
+            continue
+        segs = chunk.split("\r\n\r\n", 2)
+        if len(segs) < 3:
+            segs = chunk.split("\n\n", 2)
+        if len(segs) < 3:
+            continue
+        m = _PART_STATUS.search(segs[1])
+        status = int(m.group(1)) if m else 200
+        try:
+            body = _json.loads(segs[2])
+        except ValueError:
+            body = {}
+        item = _PART_ITEM.search(segs[0])
+        if item:
+            by_item[int(item.group(1))] = (status, body)
+        if status == 200 and isinstance(body, dict) and body.get("id"):
+            by_id[body["id"]] = body
+    return by_item, by_id
+
+
+def _batch_get(ids, fmt):
+    """messages.get over multipart batch → (raws {id: raw}, miss {id:
+    why}). why: "gone" (404), "throttled" (429, or a 403 whose reason
+    is a rate limit, after the retries), "missing" (no part came
+    back), or "HTTP <n>: <message>". Throttled, missing and 5xx parts
+    are retried: 2/4/8s, or 5/10/20s after a 403 throttle (Gmail's
+    per-user unit quota counts per minute)."""
+    raws, miss, todo, wait = {}, {}, list(ids), 0
     for attempt in range(4):
         if not todo:
             break
         if attempt:
-            effect("sleep", {"seconds": 2 ** attempt})  # noqa: F821 - guest global
+            effect("sleep", {"seconds": wait})  # noqa: F821 - guest global
         parts = []
         for i, mid in enumerate(todo):
             parts.append(
@@ -253,26 +300,43 @@ def _batch_get(ids, fmt):
         # text is on the Blob, `.text` on the response would raise
         b = getattr(resp, "blob", None)
         text = b.text() if b is not None else resp.text
+        if resp.status == 429 or (resp.status == 403 and any(
+                r in text for r in _auth._RATE_REASONS)):
+            # the whole batch was throttled
+            miss.update({mid: "throttled" for mid in todo})
+            wait = 2 ** attempt * 5 if resp.status == 403 else 2 ** (attempt + 1)
+            continue
         if resp.status >= 300:
             raise RuntimeError(f"batch HTTP {resp.status}: {text[:200]}")
         rb = (resp.headers.get("content-type") or "").split("boundary=")[1].split(";")[0].strip()
-        for chunk in text.split("--" + rb):
-            chunk = chunk.strip()
-            if not chunk or chunk == "--":
+        by_item, by_id = _batch_parts(text, rb)
+        retry, rate_403 = [], False
+        for i, mid in enumerate(todo):
+            status, raw = by_item.get(i) or ((200, by_id[mid]) if mid in by_id
+                                             else (None, None))
+            if status == 200 and isinstance(raw, dict) and raw.get("id"):
+                raws[mid] = raw
+                miss.pop(mid, None)
                 continue
-            segs = chunk.split("\r\n\r\n", 2)
-            if len(segs) < 3:
-                segs = chunk.split("\n\n", 2)
-            if len(segs) < 3:
+            if status is None:
+                miss[mid] = "missing"
+                retry.append(mid)
                 continue
-            try:
-                msg = _json.loads(segs[2])
-            except ValueError:
-                continue
-            if msg.get("id"):
-                raws[msg["id"]] = msg
-        todo = [i for i in todo if i not in raws]
-    return raws
+            reasons, msg = _part_error(raw)
+            if status == 404:
+                miss[mid] = "gone"
+            elif status == 429 or (status == 403 and any(
+                    r in _auth._RATE_REASONS for r in reasons)):
+                miss[mid] = "throttled"
+                rate_403 = rate_403 or status == 403
+                retry.append(mid)
+            else:
+                miss[mid] = f"HTTP {status}: {msg or 'error'}"
+                if status >= 500:
+                    retry.append(mid)
+        todo = retry
+        wait = 2 ** attempt * 5 if rate_403 else 2 ** (attempt + 1)
+    return raws, miss
 
 
 def _trim_full(raw):
@@ -562,6 +626,7 @@ def _full_slice(space, state_id, state, mailbox_id, q, cap):
             return {**out, "error": prof.get("error")}
         cursor = str(prof["body"].get("historyId") or "")  # BEFORE listing: no gap
     token = state.get("page_token") or None
+    start_token = token or ""
     synced = int(state.get("synced_count") or 0)
     ids, skipped = [], []
     while len(ids) < cap and not _fuel_low():
@@ -585,11 +650,15 @@ def _full_slice(space, state_id, state, mailbox_id, q, cap):
         fresh = [m for m in chunk if m not in have]
         out["skipped"] += len(chunk) - len(fresh)
         if fresh:
-            raws = _batch_get(fresh, "full")
+            raws, miss = _batch_get(fresh, "full")
             records = []
             for mid in fresh:
                 if mid not in raws:
-                    out["failed"] += 1
+                    if miss.get(mid) == "throttled":
+                        # not failed: the slice re-lists (see below)
+                        out["rateLimited"] = True
+                    else:
+                        out["failed"] += 1
                     continue
                 if _fuel_low():
                     out["fuelStop"] = True
@@ -601,11 +670,17 @@ def _full_slice(space, state_id, state, mailbox_id, q, cap):
                 # a fuel-stopped chunk still lands what it built — the
                 # checkpoint stays honest (upsert precedes it)
                 _upsert(out, space, mailbox_id, records)
-        if out.get("fuelStop"):
+        if out.get("fuelStop") or out.get("rateLimited"):
             break
-    out["done"] = token is None and not out.get("fuelStop")
+    out["done"] = (token is None and not out.get("fuelStop")
+                   and not out.get("rateLimited"))
     synced += out["made"]
     _note_skipped(space, state_id, state, skipped, out)
+    if out.get("rateLimited"):
+        # Gmail throttled part of this slice: keep the page token the
+        # slice started from, so the next tick lists it again; the
+        # record-id check skips what already landed
+        token = start_token or None
     _checkpoint(space, state_id, cursor, "" if out["done"] else (token or ""),
                 synced)
     out["syncedCount"] = synced
@@ -693,11 +768,14 @@ def _incremental(space, state_id, state, mailbox_id, q):
         have = _existing_ids(space, mailbox_id, added)
         fresh = [m for m in added if m not in have]
         out["skipped"] += len(added) - len(fresh)
-        raws = _batch_get(fresh, "full")
+        raws, miss = _batch_get(fresh, "full")
         records, skipped = [], []
         for mid in fresh:
             if mid not in raws:
-                out["failed"] += 1
+                if miss.get(mid) == "throttled":
+                    out["rateLimited"] = True   # replayed next tick
+                else:
+                    out["failed"] += 1
                 continue
             if _fuel_low():
                 out["fuelStop"] = True
@@ -708,7 +786,7 @@ def _incremental(space, state_id, state, mailbox_id, q):
         if records:
             _upsert(out, space, mailbox_id, records)
         _note_skipped(space, state_id, state, skipped, out)
-        if out.get("fuelStop"):
+        if out.get("fuelStop") or out.get("rateLimited"):
             # cursor NOT advanced: this tick checkpoints nothing new,
             # the next one replays the history window and the
             # record-id check skips what already landed
@@ -722,12 +800,19 @@ def _incremental(space, state_id, state, mailbox_id, q):
         # (ADR-016 §3)
         have = _existing_ids(space, mailbox_id, labels)
         if have:
-            raws = _batch_get(sorted(have), "minimal")
+            raws, miss = _batch_get(sorted(have), "minimal")
             recs = [{"id": mid, "fields": {"labelIds": raw.get("labelIds") or []}}
                     for mid, raw in raws.items()]
             if recs:
                 rep = _any.upsert_records(space, mailbox_id, _DATASET, recs)
                 out["labels"] += int(rep.get("updated") or 0)
+            if "throttled" in miss.values():
+                # cursor NOT advanced: the next tick replays the window
+                out["rateLimited"] = True
+                _checkpoint(space, state_id, cursor, "",
+                            int(state.get("synced_count") or 0) + out["made"])
+                out["done"] = False
+                return out
 
     synced = int(state.get("synced_count") or 0) + out["made"] - out["deleted"]
     _checkpoint(space, state_id, new_cursor, "", synced)
@@ -896,6 +981,8 @@ def _chain_hop(address, space, q, agent_space, hop, gen, armed_for):
         "chain_processed": processed}})
     done = ok and not backlog   # a hop entered in steady state ends the chain
     hop_detail = f"hop {hop}: {out.get('mode')} made={out.get('made')}"
+    if out.get("rateLimited"):
+        hop_detail += " (Gmail throttled; the next hop retries)"
     if not ok:
         # transient hop failure — the next hop's tick reopens in place
         _prog.fail(space, job, error=str(out.get("error") or ""),
@@ -1114,11 +1201,16 @@ def _retry_skipped(address, space, out):
             still += entries[i:]          # untouched tail keeps its place
             break
         chunk = ids[i:i + _HYDRATE_CHUNK]
-        raws = _batch_get(chunk, "full")
+        raws, miss = _batch_get(chunk, "full")
         records, again = [], []
         for mid in chunk:
             if mid not in raws:
-                out["gone"] += 1          # deleted in Gmail — nothing to sync
+                why = miss.get(mid, "missing")
+                if why in ("gone", "missing"):
+                    out["gone"] += 1      # deleted in Gmail — nothing to sync
+                else:                     # throttled or another error: kept
+                    again.append({"id": mid, "error": why})
+                    out["rateLimited"] = out.get("rateLimited") or why == "throttled"
                 continue
             out["retried"] += 1
             rec = _record_or_skip(out, again, raws[mid])
@@ -1127,6 +1219,9 @@ def _retry_skipped(address, space, out):
         if records:
             _upsert(out, space, mailbox_id, records)
         still += again
+        if out.get("rateLimited"):
+            still += entries[i + _HYDRATE_CHUNK:]   # untouched tail keeps its place
+            break
     _any.update_object(space, state_id, {"sync_state": {
         "skipped": _json.dumps(still), "skipped_count": len(still),
         "synced_count": int(state.get("synced_count") or 0) + out["made"]}})
