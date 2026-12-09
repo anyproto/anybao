@@ -328,9 +328,11 @@ def create_tentative_event(summary, start, end, description=None, location=None,
 
     For the user to review: status is "tentative", nobody is invited —
     bao cannot invite people; the user adds guests and confirms in
-    Google Calendar (event.htmlLink opens it). Needs the "drafts" grant:
-    on grant_required ask the user, then
-    googleAuth.connect(grant="drafts"). start/end: RFC3339 with an
+    Google Calendar (event.htmlLink opens it). The status is inherited
+    from the iCalendar standard (RFC 5545 STATUS) and the Google
+    Calendar UI does not show it: there the event looks like any other
+    event. Needs the "drafts" grant: on grant_required ask the user,
+    then googleAuth.connect(grant="drafts"). start/end: RFC3339 with an
     offset ("2026-12-11T12:00:00+01:00"), a date ("2026-12-11", all
     day; end is the day after), or Google's {dateTime, timeZone}.
     calendar_id defaults to "primary" and must be a calendar the user
