@@ -4392,10 +4392,31 @@ fn trigger_ticker(
             // unowned records, refresh edited definitions, evict
             // repinned and deleted ones. Runs on standby too: pins are
             // election-independent.
-            match ctx
-                .client
-                .query(&ctx.space, &ctx.anchor, &ctx.triggers_ds, &json!({}))
-            {
+            //
+            // The read and the step share the device lock (ADR-037 §2):
+            // a read taken before another thread's step — a takeover
+            // that stamped the responder — is older than the registry,
+            // and reconciling on it would evict the entry that step
+            // just stamped until the next pass.
+            let pass = {
+                let mut dev = shared.device.lock().unwrap();
+                ctx.client
+                    .query(&ctx.space, &ctx.anchor, &ctx.triggers_ds, &json!({}))
+                    .map(|recs| {
+                        // adopt stamps, then the health pass: enabled-
+                        // but-inert definitions get marked on their
+                        // records (and the marks cleared once fixed)
+                        step_and_write(
+                            &mut dev,
+                            &ctx,
+                            Event::Reconcile {
+                                recs: &recs,
+                                now: now_s(),
+                            },
+                        )
+                    })
+            };
+            match pass {
                 Err(e) => {
                     if !reconcile_failing {
                         warn!(
@@ -4405,22 +4426,11 @@ fn trigger_ticker(
                         reconcile_failing = true;
                     }
                 }
-                Ok(recs) => {
+                Ok(writes) => {
                     if reconcile_failing {
                         info!("agent_triggers reconcile recovered");
                         reconcile_failing = false;
                     }
-                    // adopt stamps, then the health pass: enabled-but-
-                    // inert definitions get marked on their records
-                    // (and the marks cleared once fixed)
-                    let writes = drive(
-                        &shared,
-                        &ctx,
-                        Event::Reconcile {
-                            recs: &recs,
-                            now: now_s(),
-                        },
-                    );
                     for w in &writes {
                         if let Write::Set {
                             id,
@@ -4498,6 +4508,8 @@ fn finish_run(shared: &Shared, ctx: &RunCtx, trigger_id: &str, rr: &RunResult) {
 /// record writes it returns. The device lock is held across the
 /// writes: the ticker's next reconcile must read a record this step
 /// already stamped, or it would evict an entry the step just adopted.
+/// A step that takes records reads them under the same lock (the
+/// ticker's reconcile pass, `takeover`).
 /// A failed write is dropped — the dataset is the source of truth and
 /// the next reconcile converges on it.
 fn drive(shared: &Shared, ctx: &RunCtx, ev: Event) -> Vec<Write> {
@@ -4769,12 +4781,15 @@ fn election_thread(
 /// election flip. A failed read still takes the standing set over;
 /// the responder then waits for the next flip.
 fn takeover(shared: &Shared, ctx: &RunCtx) {
+    // the read and the step share the device lock, as in the ticker's
+    // reconcile pass (ADR-037 §2)
+    let mut dev = shared.device.lock().unwrap();
     let recs = ctx
         .client
         .query(&ctx.space, &ctx.anchor, &ctx.triggers_ds, &json!({}))
         .ok();
-    drive(
-        shared,
+    step_and_write(
+        &mut dev,
         ctx,
         Event::Takeover {
             recs: recs.as_deref(),

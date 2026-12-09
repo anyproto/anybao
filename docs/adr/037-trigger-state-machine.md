@@ -82,9 +82,14 @@ written alone, by `Adopt`, `Takeover` and `StandDown` only.
 `serve.rs` is the shell. It reads records, feeds events, performs the
 writes (`drive`). It holds the device lock across the writes of a
 step: the next reconcile must read a record the step already stamped,
-or it would evict an entry the step just adopted. The election thread
-still decides a flip from its own verdict; the device's gate follows
-through `Takeover` and `StandDown`.
+or it would evict an entry the step just adopted. A step that takes
+records (`Reconcile`, `Takeover`) reads them under the same lock, for
+the same reason from the other side: a read taken before another
+thread's step is older than the registry, and a reconcile on it gives
+up the responder that a takeover just stamped. So for the machine a
+read, its step and its writes are one atomic act, as in the model.
+The election thread still decides a flip from its own verdict; the
+device's gate follows through `Takeover` and `StandDown`.
 
 ### 3. The model: `runtime/model/spec/triggers.qnt`
 
