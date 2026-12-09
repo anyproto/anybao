@@ -6,9 +6,9 @@ sync: sync_token in, nextSyncToken out — a sync call sends ONLY token
 + paging. Writes: create_tentative_event puts an event with status
 "tentative" and no guests on a calendar the user owns, for the user to
 review; update_/delete_tentative_event touch only events bao made. Bao
-cannot invite people. Writes need googleAuth's "drafts" grant
-(googleAuth.connect(grant="drafts"), ask the user first). Methods
-return {ok, ...} or {ok: False, error}."""
+cannot invite people. Writes need googleAuth's "drafts" grant (ask the
+user, then googleAuth.connect(grant="drafts")). Every method takes
+account="a@b.c" (googleAuth.accounts()); none = the default account."""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -43,7 +43,7 @@ _OWN_PREFIX = "baodraft"
 # §2): googleAuth turns each into what to do next
 _AUTH_PREFIXES = ("not_connected", "oauth_reconsent_required",
                   "not_configured", "consent_timeout", "grant_required",
-                  "credential_request_refused")
+                  "credential_request_refused", "account_required")
 
 
 def _clamp(n):
@@ -77,7 +77,7 @@ def _get(path, verb="get", json=None):
     """One authed request (a GET unless `verb` says otherwise) with
     bounded 429 backoff → {ok, body} | {ok: False, error, status?}.
     body is None for an empty reply (a DELETE)."""
-    kw = {"timeout": _TIMEOUT_S, "credential": _CRED}
+    kw = {"timeout": _TIMEOUT_S, "credential": _auth.cred()}
     if json is not None:
         kw["json"] = json
     for attempt in range(_MAX_RETRIES + 1):
@@ -179,14 +179,16 @@ def _trim_events(items):
 
 
 @span("googleCalendar.list_calendars", kind="getter")  # noqa: F821 - guest global
-def list_calendars(max_results=None, min_access_role=None, page_token=None):
+@_auth._for_account
+def list_calendars(max_results=None, min_access_role=None, page_token=None, account=None):
     """The user's calendar list → {ok, calendars, nextPageToken}.
 
     calendars are {id, summary, primary, selected, hidden, accessRole, timeZone};
     selected and hidden default to False when omitted by Google.
     All returned calendars are kept; callers choose whether to filter.
     min_access_role filters (e.g. "writer"). Also the cheapest
-    connectivity check. Pages cap at 250."""
+    connectivity check. Pages cap at 250.
+    account: the address of a connected Google account; None = the default one."""
     r = _get("/users/me/calendarList" + _qs({"maxResults": _clamp(max_results),
                                              "minAccessRole": min_access_role,
                                              "pageToken": page_token}))
@@ -204,8 +206,9 @@ def list_calendars(max_results=None, min_access_role=None, page_token=None):
 
 
 @span("googleCalendar.list_events", kind="getter")  # noqa: F821 - guest global
+@_auth._for_account
 def list_events(calendar_id=None, time_min=None, time_max=None, q=None,
-                max_results=None, page_token=None, sync_token=None):
+                max_results=None, page_token=None, sync_token=None, account=None):
     """Events in a time window → {ok, calendarId, events, nextPageToken, nextSyncToken, timeZone}.
 
     calendar_id defaults to "primary"; time_min/time_max are RFC3339.
@@ -214,7 +217,8 @@ def list_events(calendar_id=None, time_min=None, time_max=None, q=None,
     timeMin/timeMax/orderBy/q, so a sync call sends only the token +
     paging. events carry the trimmed shape of get_event; the derived
     key conferenceLink is hangoutLink or the first video entryPoint.
-    Pages cap at 250 (default 50)."""
+    Pages cap at 250 (default 50).
+    account: the address of a connected Google account; None = the default one."""
     calendar_id = calendar_id or "primary"
     if sync_token:
         params = {"syncToken": sync_token, "pageToken": page_token,
@@ -235,14 +239,16 @@ def list_events(calendar_id=None, time_min=None, time_max=None, q=None,
 
 
 @span("googleCalendar.get_event", kind="getter")  # noqa: F821 - guest global
-def get_event(event_id, calendar_id=None):
+@_auth._for_account
+def get_event(event_id, calendar_id=None, account=None):
     """One event in full → {ok, event}.
 
     event is {id, summary, status, start, end, attendees, location,
     description, organizer, conferenceLink, htmlLink, updated,
     recurringEventId?} — names verbatim from Google (C1) except the
     derived conferenceLink (hangoutLink, else the first video
-    entryPoint uri). calendar_id defaults to "primary"."""
+    entryPoint uri). calendar_id defaults to "primary".
+    account: the address of a connected Google account; None = the default one."""
     if not event_id or not isinstance(event_id, str):
         return {"ok": False, "error": "event_id is required"}
     calendar_id = calendar_id or "primary"
@@ -253,11 +259,13 @@ def get_event(event_id, calendar_id=None):
 
 
 @span("googleCalendar.upcoming", kind="getter")  # noqa: F821 - guest global
-def upcoming(max_results=None, calendar_id=None, page_token=None):
+@_auth._for_account
+def upcoming(max_results=None, calendar_id=None, page_token=None, account=None):
     """Events from now forward on the primary calendar → {ok, calendarId, events, nextPageToken, …}.
 
     Convenience over list_events(timeMin=now); same return shape.
-    calendar_id overrides "primary"."""
+    calendar_id overrides "primary".
+    account: the address of a connected Google account; None = the default one."""
     time_min = datetime.datetime.fromtimestamp(
         now(), datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: F821 - guest global
     return list_events(calendar_id=calendar_id or "primary", time_min=time_min,
@@ -322,8 +330,9 @@ def _event_fields(summary, start, end, description, location):
 
 
 @span("googleCalendar.create_tentative_event", kind="mutator")  # noqa: F821 - guest global
+@_auth._for_account
 def create_tentative_event(summary, start, end, description=None, location=None,
-                           calendar_id=None):
+                           calendar_id=None, account=None):
     """Put a tentative event with no guests on the user's calendar → {ok, calendarId, event}.
 
     For the user to review: status is "tentative", nobody is invited —
@@ -337,7 +346,8 @@ def create_tentative_event(summary, start, end, description=None, location=None,
     day; end is the day after), or Google's {dateTime, timeZone}.
     calendar_id defaults to "primary" and must be a calendar the user
     owns. event has the shape of get_event; keep event.id to change or
-    delete it later."""
+    delete it later.
+    account: the address of a connected Google account; None = the default one."""
     try:
         calendar_id, path = _events_path(calendar_id)
         body = _event_fields(summary, start, end, description, location)
@@ -354,14 +364,16 @@ def create_tentative_event(summary, start, end, description=None, location=None,
 
 
 @span("googleCalendar.update_tentative_event", kind="mutator")  # noqa: F821 - guest global
+@_auth._for_account
 def update_tentative_event(event_id, summary=None, start=None, end=None,
-                           description=None, location=None, calendar_id=None):
+                           description=None, location=None, calendar_id=None, account=None):
     """Change a tentative event bao created → {ok, calendarId, event}.
 
     Only an event from create_tentative_event (its id starts with
     "baodraft"); an event of the user or of somebody else cannot be
     changed. Pass only the fields to change; guests cannot be added.
-    Same grant, same start/end forms as create_tentative_event."""
+    Same grant, same start/end forms as create_tentative_event.
+    account: the address of a connected Google account; None = the default one."""
     try:
         calendar_id, path = _own_event_path(calendar_id, event_id)
         body = _event_fields(summary, start, end, description, location)
@@ -377,11 +389,13 @@ def update_tentative_event(event_id, summary=None, start=None, end=None,
 
 
 @span("googleCalendar.delete_tentative_event", kind="mutator")  # noqa: F821 - guest global
-def delete_tentative_event(event_id, calendar_id=None):
+@_auth._for_account
+def delete_tentative_event(event_id, calendar_id=None, account=None):
     """Delete a tentative event bao created → {ok, calendarId, id}.
 
     Only an event from create_tentative_event (its id starts with
-    "baodraft"). Same grant as create_tentative_event."""
+    "baodraft"). Same grant as create_tentative_event.
+    account: the address of a connected Google account; None = the default one."""
     try:
         calendar_id, path = _own_event_path(calendar_id, event_id)
     except ValueError as e:

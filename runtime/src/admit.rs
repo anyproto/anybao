@@ -61,6 +61,9 @@ pub struct RequestView<'a> {
     pub body: Option<&'a str>,
     /// The credential the request names.
     pub cred_ref: &'a str,
+    /// The account of that credential the request names (ADR-011
+    /// §11.1). None = the default account.
+    pub account: Option<&'a str>,
 }
 
 /// Headers that ask the server to run another method than the one on
@@ -393,6 +396,7 @@ mod tests {
             headers: headers.as_object(),
             body,
             cred_ref: "connector.oauth.x",
+            account: None,
         };
         select(&grants, &view).map(|(_, g)| g.name.clone())
     }
@@ -568,6 +572,7 @@ mod tests {
             headers: None,
             body: None,
             cred_ref: "connector.oauth.x",
+            account: None,
         };
         assert!(select(&[], &view).is_none());
     }
@@ -591,6 +596,7 @@ mod tests {
             headers: None,
             body,
             cred_ref: "connector.oauth.google",
+            account: None,
         };
         select(&grants, &view).map(|(_, g)| g.name.clone())
     }

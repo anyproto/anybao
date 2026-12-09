@@ -10,6 +10,7 @@ records (ADR-016: batch upsert, label diff, no stub creation), the
 stale deleted), and the object-era→dataset one-shot migration."""
 
 import base64
+import hashlib
 import json
 import re
 
@@ -115,6 +116,8 @@ class FakeAny:
         f = filter or {}
         if f.get("any.type") == "sync_state":
             return list(self.states)
+        if f.get("any.type") == "mailbox":
+            return list(self.mailboxes)
         if "mailbox.address" in f:
             return [r for r in self.mailboxes
                     if r["mailbox"]["address"] == f["mailbox.address"]]
@@ -267,13 +270,46 @@ def batch_response(raws, requested_body):
             "body": "".join(parts) + "--BB--\r\n"}
 
 
-def gmail_fx(raws, pages=None, history=None, history_status=200, fuel=None):
+ME = "me@example.com"
+WORK = "work@example.com"
+
+
+def frag(address):
+    """The 8 hex characters that name an account in a trigger id and a
+    progress job key (ADR-012 §2)."""
+    return hashlib.sha256(address.encode()).hexdigest()[:8]
+
+
+JOB_ME = f"gmail-backfill-{frag(ME)}.sp"
+
+
+def google_status(default=ME, others=(), old_runtime=False, connected=True):
+    """What `oauth.status` answers (ADR-011 §11.4): the default account
+    and the list. old_runtime: a host from before several accounts."""
+    def answer(payload):
+        asked = payload.get("account") or default
+        known = [default, *others] if default else list(others)
+        out = {"connected": connected and asked in known, "pending": False,
+               "account": asked, "scopes": [], "grants": [], "expiresAt": None}
+        if not old_runtime:
+            out["accounts"] = [{"account": a, "default": a == default,
+                                "scopes": [], "grants": []} for a in known]
+        return out
+    return answer
+
+
+def gmail_fx(raws, pages=None, history=None, history_status=200, fuel=None,
+             google=None, profile="Me@Example.com"):
     """http/fuel/sleep effects for one scenario. pages: list of
-    {"messages":[ids], "nextPageToken"?}; history: reply dict."""
+    {"messages":[ids], "nextPageToken"?}; history: reply dict. google:
+    the `oauth.status` answer (default: one connected account, ME)."""
     calls = []
+    google = google or google_status()
 
     def fx(name, payload):
         calls.append((name, payload))
+        if name == "oauth.status":
+            return google(payload)
         if name == "fuel.state":
             return {"remaining": (fuel.pop(0) if fuel else 50_000_000_000),
                     "budget": 50_000_000_000}
@@ -285,8 +321,10 @@ def gmail_fx(raws, pages=None, history=None, history_status=200, fuel=None):
         if name == "http.get":
             if "/profile" in url:
                 return {"status": 200, "url": "", "headers": {},
-                        "body": json.dumps({"historyId": "H100",
-                                            "emailAddress": "Me@Example.com"})}
+                        "body": json.dumps({
+                            "historyId": "H100",
+                            "emailAddress": (profile(payload) if callable(profile)
+                                             else profile)})}
             if "/history" in url:
                 if history_status != 200:
                     return {"status": history_status, "url": "", "headers": {},
@@ -582,7 +620,7 @@ def test_tick_refuses_cleanly_when_run_budget_already_spent():
     fake = FakeAny()
     out = load(gmail_fx({}, fuel=[1_000_000_000] * 3), fake).sync_now("sp")
     assert out == {"mode": "none", "fuelStop": True, "made": 0,
-                   "done": False, "note": out["note"]}
+                   "done": False, "note": out["note"], "account": ME}
     assert "cron" in out["note"]
     assert fake.states == []                # nothing touched
 
@@ -707,10 +745,14 @@ def test_status_reports_state_and_counts():
     out = mod.status("sp")
     # q = the arm's last_q verbatim — the coverage field; empty when
     # the state predates the arm (never-armed / legacy checkpoint)
-    assert out == {"configured": True, "q": "newer_than:7d -from:x",
-                   "cursor": "H9", "pageToken": "PT",
-                   "syncedCount": 1, "skippedCount": 0, "skipped": [],
-                   "mailboxId": "mb1", "emailCount": 1}
+    box = {"q": "newer_than:7d -from:x", "cursor": "H9", "pageToken": "PT",
+           "syncedCount": 1, "skippedCount": 0, "skipped": [],
+           "mailboxId": "mb1", "emailCount": 1}
+    # a state from before accounts has no `account`: it answers for the
+    # default one, and a read stamps nothing
+    assert out == {"configured": True, **box, "account": ME,
+                   "mailboxes": [{**box, "account": ""}]}
+    assert fake.updates == []
 
 
 # --- per-message isolation + the skipped worklist (BOB-98) -------------------
@@ -813,8 +855,12 @@ def test_start_backfill_arms_hop_and_creates_progress():
     assert val["kind"] == "once" and val["args"]["chain"] is True
     assert val["args"]["triggerSpace"] == "agentsp"
     assert val["args"]["gen"] == 1
-    prog = fake.processes["gmail-backfill.sp"]
+    # the chain, its hops and its bar belong to one account
+    assert out["account"] == ME and val["args"]["account"] == ME
+    assert rid == f"gmailSyncBackfill-sp-{frag(ME)}-g1-h1"
+    prog = fake.processes[JOB_ME]
     assert prog["state"] == "running" and prog["kind"] == "agent"
+    assert prog["title"] == f"Gmail backfill {ME}"
 
 
 def test_start_backfill_accepts_spaceconfig_dicts():
@@ -831,7 +877,7 @@ def test_start_backfill_accepts_spaceconfig_dicts():
     assert out["armed"] is True
     (space, obj, ds, rid, val) = fake.records[-1]
     assert space == "agentsp"                    # normalized, not the dict
-    assert rid == "gmailSyncBackfill-ra6kbunt-g1-h1"
+    assert rid == f"gmailSyncBackfill-ra6kbunt-{frag(ME)}-g1-h1"
     assert val["args"]["space"] == "bafyreidra6kbuntXYZ"
     assert val["args"]["triggerSpace"] == "agentsp"
 
@@ -993,3 +1039,192 @@ def test_stale_generation_hop_exits_without_tick_or_arm():
     # the live generation still runs
     out = mod.main(chain_args(hop=3, gen=3))
     assert "stale" not in out
+
+
+# --- several mailboxes in one space (ADR-012 §2, ADR-011 §11) -----------------
+
+def two_accounts(**kw):
+    """Effects for a host with two connected accounts, ME the default.
+    Gmail's profile answers for the account the credential names."""
+    return gmail_fx(
+        kw.pop("raws", {}), google=google_status(default=ME, others=[WORK]),
+        profile=lambda payload: payload["credential"].get("account", ME), **kw)
+
+
+def accounts_named(fx):
+    """The account each Google request of the scenario named."""
+    return [payload["credential"].get("account") for name, payload in fx.calls
+            if name.startswith("http.")]
+
+
+def state_of(fake, address):
+    return next(r["sync_state"] for r in fake.states
+                if r["sync_state"].get("account") == address)
+
+
+def test_two_accounts_sync_into_two_mailboxes_with_their_own_state():
+    raws = {m: raw_msg(m) for m in ("m1", "w1", "w2")}
+    fake = FakeAny()
+    fx = two_accounts(raws=raws, pages=[{"messages": ["m1"]},
+                                        {"messages": ["w1", "w2"]}])
+    mod = load(fx, fake)
+    out = mod.sync_now("sp")
+    assert out["done"] is True and out["made"] == 1 and out["account"] == ME
+    n = len(fx.calls)
+    out = mod.sync_now("sp", account="Work@Example.com")
+    assert out["done"] is True and out["made"] == 2 and out["account"] == WORK
+    # one address through the whole tick: every request names it, also
+    # for the default account, which the caller did not name
+    assert set(accounts_named(fx)[:3]) == {ME}
+    work_calls = [p["credential"].get("account") for name, p in fx.calls[n:]
+                  if name.startswith("http.")]
+    assert work_calls and set(work_calls) == {WORK}
+    # one mailbox object and one state per address
+    boxes = {b["mailbox"]["address"]: b["id"] for b in fake.mailboxes}
+    assert set(boxes) == {ME, WORK}
+    assert state_of(fake, ME)["mailbox_id"] == boxes[ME]
+    assert state_of(fake, WORK)["mailbox_id"] == boxes[WORK]
+    assert state_of(fake, ME)["synced_count"] == 1
+    assert state_of(fake, WORK)["synced_count"] == 2
+    assert fake.deleted == []          # "newest wins" never crosses accounts
+    # each account's mail went to its own mailbox object
+    landed = {obj: [r["id"] for r in recs] for _, obj, _, recs in fake.upserts}
+    assert landed == {boxes[ME]: ["m1"], boxes[WORK]: ["w1", "w2"]}
+
+    st = mod.status("sp")
+    assert st["account"] == ME and st["syncedCount"] == 1
+    assert sorted(b["account"] for b in st["mailboxes"]) == [ME, WORK]
+    st = mod.status("sp", account=WORK)
+    assert st["configured"] is True and st["syncedCount"] == 2
+    assert st["mailboxId"] == boxes[WORK]
+    assert mod.status("sp", account="nobody@example.com")["configured"] is False
+
+
+def test_a_state_from_before_accounts_is_stamped_from_its_mailbox():
+    # the old state synced another address than today's default: it keeps
+    # that mailbox, and the default account gets a state of its own
+    fake = FakeAny(
+        states=[seeded_state(cursor="H9", synced_count=7)],
+        mailboxes=[{"id": "mb1", "createdAt": {"$date": 1},
+                    "mailbox": {"address": "old@example.com"}}])
+    mod = load(two_accounts(pages=[{"messages": []}]), fake)
+    out = mod.sync_now("sp")
+    assert out["mode"] == "full" and out["account"] == ME
+    old = next(r["sync_state"] for r in fake.states if r["id"] == "st1")
+    assert old["account"] == "old@example.com"
+    assert (old["cursor"], old["synced_count"]) == ("H9", 7)   # untouched
+    assert state_of(fake, ME)["mailbox_id"] != "mb1"
+    assert fake.deleted == []
+
+    # no mailbox to read the address from: the default account's
+    fake = FakeAny(states=[seeded_state(mailbox_id="")])
+    mod = load(two_accounts(pages=[{"messages": []}]), fake)
+    mod.sync_now("sp", account=WORK)
+    assert next(r["sync_state"] for r in fake.states
+                if r["id"] == "st1")["account"] == ME
+    assert state_of(fake, WORK)["account"] == WORK
+
+
+def test_several_accounts_and_no_default_ask_for_one():
+    fake = FakeAny()
+    fx = gmail_fx({}, google=google_status(default=None, others=[ME, WORK]))
+    out = load(fx, fake).sync_now("sp")
+    assert out["mode"] == "none" and out["done"] is False
+    assert "account=" in out["error"] and "set_default" in out["error"]
+    assert fake.states == [] and accounts_named(fx) == []
+
+
+def test_a_named_account_that_is_not_connected_syncs_nothing():
+    fake = FakeAny()
+    fx = two_accounts()
+    out = load(fx, fake).sync_now("sp", account="nobody@example.com")
+    assert out["error"] and out["done"] is False
+    assert fake.states == [] and accounts_named(fx) == []
+
+
+def test_a_profile_of_another_address_never_gets_this_accounts_mailbox():
+    # a runtime from before several accounts cannot pin a request to an
+    # address: the profile is the check that the mail is the state's
+    fake = FakeAny()
+    fx = gmail_fx({}, google=google_status(old_runtime=True),
+                  profile="someone.else@example.com")
+    out = load(fx, fake).sync_now("sp")
+    assert out["error"] and out["made"] == 0
+    assert fake.mailboxes == [] and fake.upserts == []
+
+
+def test_an_old_runtime_syncs_its_one_account_and_refuses_a_named_one():
+    raws = {"m1": raw_msg("m1")}
+    fake = FakeAny()
+    fx = gmail_fx(raws, pages=[{"messages": ["m1"]}],
+                  google=google_status(old_runtime=True))
+    mod = load(fx, fake)
+    out = mod.sync_now("sp")
+    assert out["done"] is True and out["account"] == ME
+    # it ignores `account`, so none is sent
+    assert set(accounts_named(fx)) == {None}
+    out = mod.sync_now("sp", account=WORK)
+    assert "older" in out["error"]
+    assert len(fake.states) == 1
+
+
+def test_a_cron_with_an_account_and_one_without():
+    raws = {m: raw_msg(m) for m in ("m1", "w1")}
+    fake = FakeAny()
+    fx = two_accounts(raws=raws, pages=[{"messages": ["w1"]}, {"messages": ["m1"]}])
+    mod = load(fx, fake)
+    assert mod.main({"space": "sp", "account": WORK})["account"] == WORK
+    # no account in the args (a trigger from before accounts, the brain's
+    # cron): the default account, resolved at this tick
+    assert mod.main({"space": "sp"})["account"] == ME
+    assert state_of(fake, WORK)["synced_count"] == 1
+    assert state_of(fake, ME)["synced_count"] == 1
+
+
+def test_each_account_has_its_own_chain_and_stop_touches_only_it():
+    fake = FakeAny()
+    fx = two_accounts(pages=[{"messages": ["a"]}, {"messages": ["b", "c"]}])
+    mod = load(fx, fake)
+    mine = mod.start_backfill("sp", "agentsp")
+    work = mod.start_backfill("sp", "agentsp", account=WORK)
+    assert mine["trigger"] == f"gmailSyncBackfill-sp-{frag(ME)}-g1-h1"
+    assert work["trigger"] == f"gmailSyncBackfill-sp-{frag(WORK)}-g1-h1"
+    assert fake.trigger(work["trigger"])["args"]["account"] == WORK
+    assert fake.processes[f"gmail-backfill-{frag(WORK)}.sp"]["title"] == (
+        f"Gmail backfill {WORK}")
+    # a hop that was armed before accounts: no account in its id or args.
+    # It follows the default account, so it is ME's, never WORK's.
+    legacy = "gmailSyncBackfill-sp-g1-h9"
+    fake.upsert_record("agentsp", "anchor1", "agent_triggers", legacy, {
+        "kind": "once", "program": "connectors:gmailSync@v1",
+        "args": chain_args(hop=9), "enabled": True})
+
+    out = mod.stop_backfill("sp", "agentsp", account=WORK)
+    assert out["stopped"] is True and out["disarmed"] == [work["trigger"]]
+    assert out["account"] == WORK
+    assert fake.trigger(mine["trigger"])["enabled"] is True
+    assert fake.trigger(legacy)["enabled"] is True
+    assert state_of(fake, WORK)["chain_gen"] == 2
+    assert state_of(fake, ME)["chain_gen"] == 1
+
+    out = mod.stop_backfill("sp", "agentsp")
+    assert sorted(out["disarmed"]) == sorted([mine["trigger"], legacy])
+    assert state_of(fake, ME)["chain_gen"] == 2
+
+
+def test_a_chain_hop_runs_for_the_account_it_was_armed_for():
+    raws = {"w1": raw_msg("w1")}
+    fake = FakeAny()
+    fx = two_accounts(raws=raws, pages=[{"messages": ["w1"]}, {"messages": ["w1"]}])
+    mod = load(fx, fake)
+    mod.start_backfill("sp", "agentsp", account=WORK)
+    n = len(fx.calls)
+    out = mod.main({**chain_args(), "account": WORK})
+    assert out["account"] == WORK and out["made"] == 1
+    hop_calls = [p["credential"].get("account") for name, p in fx.calls[n:]
+                 if name.startswith("http.")]
+    assert hop_calls and set(hop_calls) == {WORK}
+    # the next hop is armed for the same account, under its own id
+    nxt = f"gmailSyncBackfill-sp-{frag(WORK)}-g1-h2"
+    assert fake.trigger(nxt)["args"]["account"] == WORK
+    assert fake.processes[f"gmail-backfill-{frag(WORK)}.sp"]["done"] == 1

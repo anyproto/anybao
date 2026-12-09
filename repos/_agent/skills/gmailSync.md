@@ -32,6 +32,15 @@ there. "Add email to space X" = the steps below with `space=X`. A
 mailbox shows under Library in the UI and opens as the inbox. Mail is
 per space: `status(space)` and the corpus belong to the synced space.
 
+Several Google accounts: each connected account syncs into its own
+mailbox object, with its own checkpoint and backfill. Every gmailSync
+call takes `account="a@b.c"`; with none it works for the default
+account (`use("connectors:googleAuth@v1").accounts()` lists them and
+marks the default). More than one connected and the user did not say
+which mailbox → ask. `status(space).mailboxes` has one entry per
+mailbox synced there. A cron for a second account carries
+`"account"` in its args; a cron with none follows the default.
+
 1. Check the credential first:
    `use("connectors:gmail@v1").list_messages(max_results=1)`. Not
    connected → `use("connectors:googleAuth@v1").connect()` (opens

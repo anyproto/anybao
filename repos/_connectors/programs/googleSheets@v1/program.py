@@ -7,7 +7,8 @@ raw via unformatted=True), several ranges in one batch call (capped
 at 25), and a header-mapped records view. Auth rides googleAuth@v1
 (one consent covers the Google family) — not-connected errors say to
 run googleAuth.connect(). Methods return {ok, ...} or {ok: False,
-error}. Scopes: spreadsheets.readonly + drive.metadata.readonly."""
+error}. Every method takes account="a@b.c" (googleAuth.accounts());
+none = the default account."""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -33,7 +34,7 @@ _MAX_RETRIES = 3
 _TIMEOUT_S = 60
 
 _AUTH_PREFIXES = ("not_connected", "oauth_reconsent_required",
-                  "not_configured", "consent_timeout")
+                  "not_configured", "consent_timeout", "account_required")
 
 
 def _clamp_page_size(n):
@@ -68,7 +69,7 @@ def _get(url):
     → {ok, body} | {ok: False, error, status?}."""
     for attempt in range(_MAX_RETRIES + 1):
         try:
-            resp = http.get(url, timeout=_TIMEOUT_S, credential=_CRED)  # noqa: F821 - guest global
+            resp = http.get(url, timeout=_TIMEOUT_S, credential=_auth.cred())  # noqa: F821 - guest global
         except EffectError as e:  # noqa: F821 - guest global
             msg = str(e)
             if msg.startswith(_AUTH_PREFIXES):
@@ -105,13 +106,15 @@ def _get(url):
 
 
 @span("googleSheets.list_spreadsheets", kind="getter")  # noqa: F821 - guest global
-def list_spreadsheets(page_size=None, page_token=None, query=None):
+@_auth._for_account
+def list_spreadsheets(page_size=None, page_token=None, query=None, account=None):
     """The user's Google Sheets files, newest modified first → {ok, files, nextPageToken}.
 
     Discovery via Drive files.list; files are {id, name, modifiedTime}
     verbatim. query is an optional name substring ANDed into the Drive
     q filter. page_size 1..1000 (default 100). Also the cheapest
-    connectivity check."""
+    connectivity check.
+    account: the address of a connected Google account; None = the default one."""
     q = "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false"
     if query and isinstance(query, str):
         # Escape single quotes in the name fragment per Drive query grammar.
@@ -129,13 +132,15 @@ def list_spreadsheets(page_size=None, page_token=None, query=None):
 
 
 @span("googleSheets.get_spreadsheet", kind="getter")  # noqa: F821 - guest global
-def get_spreadsheet(spreadsheet_id):
+@_auth._for_account
+def get_spreadsheet(spreadsheet_id, account=None):
     """Metadata only: title + tabs with grid sizes → {ok, spreadsheetId, title, sheets}.
 
     sheets are {title, sheetId, rows, cols} — title/rows/cols are
     derived flattenings of properties.title and
     gridProperties.rowCount/columnCount (fields-masked request). No
-    cell values — cheap, safe to call before reading ranges."""
+    cell values — cheap, safe to call before reading ranges.
+    account: the address of a connected Google account; None = the default one."""
     if not spreadsheet_id or not isinstance(spreadsheet_id, str):
         return {"ok": False, "error": "spreadsheet_id is required"}
     r = _get(_SHEETS_BASE + "/" + _quote(spreadsheet_id) + _qs({
@@ -156,14 +161,16 @@ def get_spreadsheet(spreadsheet_id):
 
 
 @span("googleSheets.get_values", kind="getter")  # noqa: F821 - guest global
-def get_values(spreadsheet_id, range, unformatted=False):
+@_auth._for_account
+def get_values(spreadsheet_id, range, unformatted=False, account=None):
     """One A1 range as a 2-D array → {ok, range, values}.
 
     range is A1 notation ("Sheet1!A1:D50", or "Sheet1" for the whole
     tab); range and values return verbatim from the API. Trailing
     empty cells/rows are dropped by Google, so rows are ragged.
     unformatted=True → UNFORMATTED_VALUE (raw numbers/dates, for
-    computing); default is FORMATTED_VALUE (locale display strings)."""
+    computing); default is FORMATTED_VALUE (locale display strings).
+    account: the address of a connected Google account; None = the default one."""
     if not spreadsheet_id or not isinstance(spreadsheet_id, str):
         return {"ok": False, "error": "spreadsheet_id is required"}
     if not range or not isinstance(range, str):
@@ -180,13 +187,15 @@ def get_values(spreadsheet_id, range, unformatted=False):
 
 
 @span("googleSheets.batch_get_values", kind="getter")  # noqa: F821 - guest global
-def batch_get_values(spreadsheet_id, ranges, unformatted=False):
+@_auth._for_account
+def batch_get_values(spreadsheet_id, ranges, unformatted=False, account=None):
     """Several A1 ranges in one call → {ok, valueRanges: [{range, values}]}.
 
     Cheaper than N get_values — one request against the per-user read
     quota. ranges is a non-empty list of A1 strings, capped at 25.
     valueRanges keeps the upstream name; each entry trims to
-    {range, values}. unformatted as in get_values."""
+    {range, values}. unformatted as in get_values.
+    account: the address of a connected Google account; None = the default one."""
     if not spreadsheet_id or not isinstance(spreadsheet_id, str):
         return {"ok": False, "error": "spreadsheet_id is required"}
     if not isinstance(ranges, list) or not ranges:
@@ -207,14 +216,16 @@ def batch_get_values(spreadsheet_id, ranges, unformatted=False):
 
 
 @span("googleSheets.read_sheet_as_objects", kind="getter")  # noqa: F821 - guest global
-def read_sheet_as_objects(spreadsheet_id, range, header_row=None, unformatted=False):
+@_auth._for_account
+def read_sheet_as_objects(spreadsheet_id, range, header_row=None, unformatted=False, account=None):
     """A range as header-mapped records → {ok, range, headers, records}.
 
     headers/records are derived: header_row (1-based WITHIN the
     returned range, default 1) becomes the keys (empty cells fall back
     to col1, col2, …), rows after it become records. Short rows pad
     against the header length (Google drops trailing empties) so keys
-    never misalign. unformatted as in get_values."""
+    never misalign. unformatted as in get_values.
+    account: the address of a connected Google account; None = the default one."""
     got = get_values(spreadsheet_id, range, unformatted=unformatted)
     if not got["ok"]:
         return got

@@ -47,3 +47,37 @@ def connector_kernel(effect=None, any_client=None, llm_chat=None, google_client=
                                  llm_chat=llm_chat,
                                  programs_dir=PROGRAMS_DIR,
                                  module_source=source)
+
+
+GOOGLE_CRED = {"ref": "connector.oauth.google", "header": "Authorization",
+               "prefix": "Bearer "}
+
+
+class AccountFake:
+    """The effect boundary for the several-accounts tests (ADR-011
+    §11.5): `oauth.status` answers as a runtime that lists accounts,
+    every http effect gets `reply` (a dict, or a function of the
+    payload). Records (effect, payload) of the http effects."""
+
+    def __init__(self, reply):
+        self.reply = reply
+        self.requests = []
+
+    def __call__(self, name, payload):
+        if name == "oauth.status":
+            return {"connected": True, "accounts": []}
+        if name == "time.now":
+            return {"epoch": 1785456000.0}
+        if name == "uuid4":
+            return {"hex": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"}
+        assert name.startswith("http."), f"unexpected effect {name}"
+        self.requests.append((name, payload))
+        return self.reply(payload) if callable(self.reply) else self.reply
+
+    def credentials(self):
+        return [payload["credential"] for _, payload in self.requests]
+
+
+def for_account(account):
+    """The credential a request for `account` must name."""
+    return {**GOOGLE_CRED, "account": account}

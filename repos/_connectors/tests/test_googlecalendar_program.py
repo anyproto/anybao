@@ -372,3 +372,30 @@ def test_event_writes_without_the_grant_say_how_to_get_it():
     out = gc.create_tentative_event("Lunch", "2026-12-11", "2026-12-12",
                                     calendar_id="team@group.calendar.google.com")
     assert out["status"] == 403 and "owns" in out["error"]
+
+
+# ---- several accounts (ADR-011 §11.5) ----------------------------------------
+
+from connectorenv import AccountFake, for_account  # noqa: E402
+
+
+def test_every_calendar_request_names_the_account_of_the_call():
+    fake = AccountFake(ok({"items": [RAW_EVENT], **made_event()}))
+    gc = connector_kernel(effect=fake).use("googleCalendar@v1")
+    work = for_account("work@example.com")
+    # upcoming calls list_events: the same account
+    out = gc.upcoming(account="Work@Example.com")
+    assert out["ok"] is True and out["account"] == "work@example.com"
+    gc.get_event("ev_abc123", account="work@example.com")
+    out = gc.create_tentative_event("Lunch", "2026-12-11", "2026-12-12",
+                                    account="work@example.com")
+    assert out["account"] == "work@example.com"
+    gc.delete_tentative_event(OWN_ID, account="work@example.com")
+    assert [name for name, _ in fake.requests] == [
+        "http.get", "http.get", "http.post", "http.delete"]
+    assert fake.credentials() == [work] * 4
+    # the account is not part of any request but its credential
+    assert all("account" not in payload.get("json", {}) and "work" not in payload["url"]
+               for _, payload in fake.requests)
+    out = gc.list_calendars()
+    assert "account" not in out and fake.credentials()[-1] == CRED
