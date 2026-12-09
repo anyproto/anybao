@@ -662,6 +662,28 @@ def test_full_slice_fuel_governor_checkpoints_mid_chunk():
     assert fake.state()["synced_count"] == 10   # checkpointed before exit
 
 
+def test_full_slice_fuel_stop_keeps_the_page_it_started_from():
+    ids = [f"m{i}" for i in range(30)]
+    raws = {m: raw_msg(m) for m in ids}
+    fake = FakeAny(states=[seeded_state(page_token="P1")])
+    big, low = 50_000_000_000, 1_000_000_000
+    fx = gmail_fx(raws, pages=[{"messages": ids, "nextPageToken": "P2"},
+                               {"messages": []}],
+                  fuel=[big] * 14 + [low] * 10)
+    out = load(fx, fake).sync_now("sp")
+    assert out.get("fuelStop") is True and out["done"] is False
+    assert 0 < out["made"] < 30
+    st = fake.state()
+    assert st["page_token"] == "P1"     # not P2: the rest of the page lists again
+    assert st["synced_count"] == out["made"]
+    # the next tick re-lists P1: what landed is skipped, the rest lands
+    fx2 = gmail_fx(raws, pages=[{"messages": ids}])
+    out2 = load(fx2, fake).sync_now("sp")
+    assert out2["done"] is True
+    assert out2["skipped"] == out["made"] and out2["made"] == 30 - out["made"]
+    assert set(fake.mail) == set(ids)
+
+
 def sleeps(fx):
     return [p["seconds"] for n, p in fx.calls if n == "sleep"]
 

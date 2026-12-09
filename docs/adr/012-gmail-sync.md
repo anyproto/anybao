@@ -156,6 +156,8 @@ token it started from, an incremental tick keeps its cursor), reports
 `rateLimited`, and the next tick or hop fetches it again; the record-id
 check skips what already landed. A 404 part is gone and is not
 retried. `retry_skipped` keeps a throttled id on the worklist.
+A full slice that stops on the fuel floor also keeps the page token it
+started from: the rest of the page lists again next tick.
 
 **Scope changes** (amended 2026-08-13): `sync_state` records the
 scope that minted its checkpoint (`last_q`). `start_backfill` with

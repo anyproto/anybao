@@ -676,10 +676,11 @@ def _full_slice(space, state_id, state, mailbox_id, q, cap):
                    and not out.get("rateLimited"))
     synced += out["made"]
     _note_skipped(space, state_id, state, skipped, out)
-    if out.get("rateLimited"):
-        # Gmail throttled part of this slice: keep the page token the
-        # slice started from, so the next tick lists it again; the
-        # record-id check skips what already landed
+    if out.get("rateLimited") or out.get("fuelStop"):
+        # the slice stopped before its end (Gmail throttled a part, or
+        # the run's fuel ran low): keep the page token it started from,
+        # so the next tick lists the same page; the record-id check
+        # skips what already landed
         token = start_token or None
     _checkpoint(space, state_id, cursor, "" if out["done"] else (token or ""),
                 synced)
