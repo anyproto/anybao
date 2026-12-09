@@ -111,6 +111,10 @@ def test_the_declared_grants_are_what_adr_011_section_12_says():
     read, drafts = entry["grants"]
     assert read["name"] == "read"
     assert not any("compose" in s or "events" in s for s in read["scopes"])
+    # Meet transcripts (§12.1, amended): file content, not metadata only
+    assert [s.rsplit("/", 1)[-1] for s in read["scopes"]] == [
+        "gmail.readonly", "calendar.readonly", "drive.readonly",
+        "spreadsheets.readonly", "meetings.space.readonly"]
     assert read["admit"] == [
         {"methods": ["GET", "HEAD"]},
         {"methods": ["POST"], "host": "gmail.googleapis.com", "path": "/batch/gmail/v1"}]

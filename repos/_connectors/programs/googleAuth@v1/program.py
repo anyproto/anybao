@@ -44,7 +44,10 @@ _CLIENT_PROGRAM = "googleOAuthClient@v1"
 # gets no token, whoever sends it.
 # - `read` is the base grant: GET and HEAD, plus the Gmail batch POST
 #   gmailSync reads messages through (the read token cannot write,
-#   whatever the batch body says).
+#   whatever the batch body says). It holds `drive.readonly` and
+#   `meetings.space.readonly` for Meet transcripts: the narrower
+#   `drive.meet.readonly` lists the Meet files but cannot export a
+#   transcript Doc (ADR-011 §12.1, measured 2026-12-09).
 # - `drafts` holds `gmail.compose`, a scope that can also SEND: Google
 #   has none for drafts alone. So its rules admit the draft-create POST
 #   and nothing else of Gmail — no send, no upload, no update. For
@@ -59,8 +62,9 @@ __any_credentials__ = [{
         {"name": "read",
          "scopes": ["https://www.googleapis.com/auth/gmail.readonly",
                     "https://www.googleapis.com/auth/calendar.readonly",
-                    "https://www.googleapis.com/auth/drive.metadata.readonly",
-                    "https://www.googleapis.com/auth/spreadsheets.readonly"],
+                    "https://www.googleapis.com/auth/drive.readonly",
+                    "https://www.googleapis.com/auth/spreadsheets.readonly",
+                    "https://www.googleapis.com/auth/meetings.space.readonly"],
          "admit": [{"methods": ["GET", "HEAD"]},
                    {"methods": ["POST"], "host": "gmail.googleapis.com",
                     "path": "/batch/gmail/v1"}]},
@@ -146,9 +150,9 @@ def connect(grant=None, timeout=None):
     seconds (default 120) — call only from a user-facing turn. On
     consent_timeout the window stays open ~5 min; poll status().
     grant: None connects the account with read access (gmail, calendar,
-    drive metadata, sheets). "drafts" adds Gmail drafts and tentative
-    Calendar events for the connected account: a second consent, only
-    after the user agreed. The host picks the scopes of each grant."""
+    drive, sheets, meet transcripts). "drafts" adds Gmail drafts and
+    tentative Calendar events for the connected account: a second consent,
+    only after the user agreed. The host picks the scopes of each grant."""
     payload = {"provider": _PROVIDER, **_client()}
     if grant:
         payload["grant"] = str(grant)

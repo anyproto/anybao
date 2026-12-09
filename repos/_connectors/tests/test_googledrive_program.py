@@ -133,7 +133,8 @@ def test_403_maps_to_workspace_only_help():
     assert out["ok"] is False and out["status"] == 403
     assert "WORKSPACE-ONLY" in out["error"]
     assert "organizer" in out["error"]
-    assert "drive.readonly" in out["error"]
+    # an account from before the transcript scopes is told to reconnect
+    assert "drive.readonly" in out["error"] and "connect()" in out["error"]
     assert "The caller does not have permission" in out["error"]
 
 
