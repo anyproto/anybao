@@ -113,7 +113,7 @@ def test_from_bytes_and_tempfile_cross_as_blob_put():
                         "w.write(b'lost')\n", "c2d")
     assert res["ok"] is False and "closed" in res["error"]["message"]
     res = app._run_cell("import tempfile\ntempfile.mkdtemp()\n", "c3")
-    assert res["ok"] is False and "ADR-024" in res["error"]["message"]
+    assert res["ok"] is False and "no file system" in res["error"]["message"]
     del ns
 
 

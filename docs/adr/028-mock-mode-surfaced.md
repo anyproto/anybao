@@ -197,8 +197,7 @@ mocked was executed or written. Re-run without `mock` to do it for real.
   model does not re-run live to "verify".
 
 Where the model learns about it: the `run_cell` tool schema plus one
-paragraph in `_core` (the always-composed skill). Not `_coding`: that
-skill rides only with the shell feature (ADR-024 §4).
+paragraph in `_core` (the always-composed skill).
 
 ### 6. traceDiff views
 

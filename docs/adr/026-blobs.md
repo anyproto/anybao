@@ -191,10 +191,11 @@ c.attach_file(space, object_id, "rose.jpg", b)       # any@v1, §5
   from stdlib, taken because models pass text to it. The agent guidance teaches
   `from_bytes` only (over an `io.BytesIO` for zipfile/csv); the writer
   stays for code that reaches for `tempfile` by habit (amended
-  2026-11-16). Temporary *directories* are out of scope here — they arrive
-  with the ADR-024 fs surface as a scoped folder under the same
-  directory, and `glob` with them.
-- The ADR-024 fs surface (`--features shell`) rides the same handle
+  2026-11-16). Temporary *directories* are out of scope here: the
+  kernel has no file system (ADR-024, which planned one, was withdrawn
+  2026-12-09).
+- *(Withdrawn 2026-12-09 with ADR-024; kept as the record.)* The
+  ADR-024 fs surface (`--features shell`) rode the same handle
   (amends ADR-024 §1): `fs.read(path, encoding="blob", mime=None)`
   hashes and copies the device file into the directory in one streamed
   pass and returns a Blob — the record carries the ref, never the

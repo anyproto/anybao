@@ -35,7 +35,7 @@ jobs, skills) is loaded from a space at run time.
    read or mutate, derive the capability, check it against the run's
    grants, ask replay or mock for a canned reply, otherwise execute
    (`anyapi` for the server, `ureq` for HTTP, the LLM adapters, the
-   blob store, the shell arm when compiled in), then append the record
+   blob store), then append the record
    to the trace.
 4. The reply crosses back as JSON. When the cell returns, the runner
    hands `{ok, prints, last, error}` to whoever asked: the CLI, the
@@ -50,7 +50,7 @@ answered from the recorded trace; the first divergence is the finding.
 
 ```
 runtime/
-  Cargo.toml         lib + bin, `shell` feature (off by default)
+  Cargo.toml         lib + bin
   wit/kernel.wit     the component world: host-effect in, run-cell / reset-ns out
   guest/app.py       the CPython kernel that becomes bin/kernel.wasm
   guest/VENDORED.md  pure-Python libraries bundled into the kernel
@@ -63,7 +63,7 @@ Modules in `src/`, grouped by role:
 
 | role | modules |
 |---|---|
-| cage + effects | `runner` (engine, store, fuel, interrupt), `broker` (the effect pipeline), `caps` (grant policy), `routes` (read/mutate classification), `shell` (sh/fs syscalls, feature-gated) |
+| cage + effects | `runner` (engine, store, fuel, interrupt), `broker` (the effect pipeline), `caps` (grant policy), `routes` (read/mutate classification) |
 | trace | `trace` (format v2 records), `tracestore` (the one persistence seam), `replay`, `view` (`trace show`), `stats` (`trace stats`), `blob` (content-addressed bytes beside the trace) |
 | server client | `anyapi` (typed blocking client, injectable transport), `drift` (OpenAPI pin vs coverage manifest) |
 | agent host | `serve` (chat watcher, conversations, readiness), `triggers` (cron/event scheduler), `election` (active device), `oauth` (host-held tokens), `program_schema` (the `program` type) |
@@ -81,19 +81,13 @@ single artifact.
 ```sh
 make kernel                                   # componentize-py → bin/kernel.wasm
 cargo build --release --manifest-path runtime/Cargo.toml     # or: make runtime
-cargo build --release --features shell --manifest-path runtime/Cargo.toml   # or: make runtime-shell
 ```
-
-The `shell` feature adds the `sh.*`/`fs.*` syscalls and the `bash`
-tool (ADR-024). It is off by default so a path dependency from a
-desktop app never carries shell code.
 
 ## Test and lint
 
 ```sh
-cargo test --manifest-path runtime/Cargo.toml                    # default features
-cargo test --features shell --manifest-path runtime/Cargo.toml   # the superset
-make runtime-check                                               # clippy -D warnings (both feature sets) + fmt --check
+cargo test --manifest-path runtime/Cargo.toml   # unit + integration tests
+make runtime-check                              # clippy -D warnings + fmt --check
 ```
 
 `tests/repo_programs.rs` runs the deployer's validation over every

@@ -29,7 +29,6 @@ def _err(app, code, cid="c1"):
     ("try:\n    pass\nexcept Exception as print:\n    pass", "bind (except … as)"),
     ("def f():\n    global effects\n    effects = 1\nf()", "declare global"),
     ("match 1:\n    case help:\n        pass", "capture (match)"),
-    ("sh = 1", "assign to"),     # reserved even without the feature
     ("del __builtins__", "delete"),
 ])
 def test_module_scope_rebind_or_del_of_a_kernel_name_is_refused(code, how):
@@ -81,5 +80,5 @@ def test_kernel_names_are_derived_from_the_namespace():
     app = load_kernel()
     ns = set(app._fresh_ns()) - app._PREBOUND_MODULES
     assert ns <= app._KERNEL_NAMES
-    assert {"print", "help", "sh", "fs", "ShellError"} <= app._KERNEL_NAMES
+    assert {"print", "help"} <= app._KERNEL_NAMES
     assert "c" not in app._KERNEL_NAMES and "rec" not in app._KERNEL_NAMES

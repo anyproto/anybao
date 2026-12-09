@@ -67,7 +67,6 @@ const THINKING: [&str; 3] = ["llm.", "subagent.", "deepResearch."];
 const SEARCH: [&str; 2] = ["any.search", "any.list_search_scopes"];
 const WEB: [&str; 2] = ["webSearch.", "search.provider."];
 const MEMORY: [&str; 4] = ["recall.", "memory.", "history.", "autorecall."];
-const COMMAND: [&str; 2] = ["sh.", "fs."];
 const SELF_PREFIXES: [&str; 9] = [
     "progress.",
     "chain.",
@@ -137,8 +136,6 @@ pub fn describe(
         "memory"
     } else if name.starts_with("any.") {
         by_class
-    } else if starts_with_any(name, &COMMAND) || name == "bash" {
-        "command"
     } else if starts_with_any(name, &SELF_PREFIXES) || SELF_NAMES.contains(&name) {
         "self"
     } else if name.starts_with("http.") {
@@ -682,7 +679,7 @@ impl RunEmitter {
         matches!((&self.cell, span), (Some(c), Some(s)) if c.span == s)
     }
 
-    /// A span began. The outermost `cell`/`bash` span opens the cell
+    /// A span began. The outermost `cell` span opens the cell
     /// frame; its immediate children open `running` steps. Deeper
     /// spans are the trace's expand-on-demand level.
     pub fn span_begin(
@@ -711,7 +708,7 @@ impl RunEmitter {
         input: &Value,
     ) {
         if self.cell.is_none() {
-            if name != "cell" && name != "bash" {
+            if name != "cell" {
                 return;
             }
             self.cells += 1;
@@ -722,10 +719,8 @@ impl RunEmitter {
                     cell[key] = input[key].clone();
                 }
             }
-            for (key, max) in [("code", CODE_MAX), ("command", INPUT_MAX)] {
-                if let Some(text) = input[key].as_str() {
-                    cell[key] = json!(clip_text(text, max));
-                }
+            if let Some(text) = input["code"].as_str() {
+                cell["code"] = json!(clip_text(text, CODE_MAX));
             }
             self.cell = Some(ActiveCell {
                 span: sid.to_string(),
@@ -996,9 +991,6 @@ mod tests {
             ("autorecall.run", "read", "memory"),
             ("any.get_object", "read", "lookup"),
             ("any.update_object", "mutate", "change"),
-            ("sh.run", "mutate", "command"),
-            ("fs.read", "read", "command"),
-            ("bash", "mutate", "command"),
             ("progress.start", "mutate", "self"),
             ("chain.run", "read", "self"),
             ("status.set", "mutate", "self"),
@@ -1111,10 +1103,6 @@ mod tests {
             "Deleting"
         );
         assert_eq!(d("llm.chat", "read", json!({})).label, "Thinking");
-        assert_eq!(
-            d("sh.run", "mutate", json!({"command": "ls"})).label,
-            "Running {command}"
-        );
     }
 
     #[test]

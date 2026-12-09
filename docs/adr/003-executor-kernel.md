@@ -138,7 +138,7 @@ The setters (stop words in the chat, the control API's `POST
   every cell starts with — the namespace globals (`effect`, `effects`,
   `values`, `use`, `span`, `blob`, `Blob`, `http`, `now`, `env`,
   `describe`, `inferSchema`, `subcell`, …), the per-cell `print`, the
-  curated `help`, and `sh`/`fs`/`ShellError` (ADR-024 §6) — cannot be
+  curated `help` — cannot be
   rebound or deleted by a cell. The parse step (`_guard_kernel_names`)
   refuses, with `ReservedNameError` naming the line and the name, any
   module-scope assignment, `del`, `def`/`class`, import alias,
