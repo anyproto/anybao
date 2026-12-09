@@ -1,0 +1,71 @@
+name: model-nightly
+
+# The trigger model's replay on many fresh seeds (ADR-037 §4). A pull
+# request's `model` job replays ONE batch of 500 random traces; this
+# run replays 40, every batch on a new seed, so coverage adds up over
+# the days without slowing a pull request down.
+#
+# A failure must be seen, and nobody watches this tab: a batch that
+# fails on a state makes tools/model-replay-pr.sh open a PULL REQUEST
+# that pins the seed in runtime/model/seeds.txt. The pull request is
+# the regression case and the alarm at once — `pinned_seeds_pass`
+# replays the seed on every run, so the `model` check stays red on that
+# branch until the machine or the model is fixed. One alarm at a time:
+# while such a pull request is open, a new seed is a comment on it.
+#
+# Set the repository variable MODEL_REPLAY_REVIEWER to a GitHub login
+# to have every such pull request ask that person for a review.
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      batches:
+        description: batches of 500 traces, each on a new seed
+        default: "40"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency: model-nightly
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    env:
+      QUINT_VERSION: "0.33.0" # the flake's version, as in ci.yml
+      MODEL_BATCHES: ${{ inputs.batches || '40' }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: rust
+        run: echo "toolchain=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            runtime/model/target
+            ~/.quint
+          key: model-nightly-${{ runner.os }}-quint-${{ env.QUINT_VERSION }}-${{ hashFiles('runtime/model/Cargo.lock') }}
+      - run: npm install --global @informalsystems/quint@${{ env.QUINT_VERSION }}
+      - name: replay ${{ env.MODEL_BATCHES }} batches
+        id: replay
+        run: |
+          set -o pipefail
+          cargo test --manifest-path runtime/model/Cargo.toml --test replay \
+            machine_matches_the_model -- --nocapture 2>&1 | tee replay.log
+      - name: open a pull request that pins the failing seed
+        if: failure() && steps.replay.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWER: ${{ vars.MODEL_REPLAY_REVIEWER }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: tools/model-replay-pr.sh replay.log

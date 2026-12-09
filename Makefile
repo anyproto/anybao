@@ -1,4 +1,4 @@
-.PHONY: api-drift kernel runtime runtime-check test test-runtime test-integration lint licenses-check
+.PHONY: api-drift kernel runtime runtime-check test test-runtime test-integration lint licenses-check model-check test-model
 
 # Componentized CPython guest (runtime/guest + runtime/wit -> bin/kernel.wasm).
 # ~1.4s build; the guest tests need it. Artifact is gitignored.
@@ -20,19 +20,51 @@ runtime: kernel
 api-drift: runtime      ## vendored openapi vs coverage manifest (nonzero on drift)
 	./runtime/target/release/anyrt drift
 
-runtime-check: kernel     ## clippy + fmt gate for runtime/
-	cargo clippy --manifest-path runtime/Cargo.toml -- -D warnings
-	cargo fmt --manifest-path runtime/Cargo.toml --check
+runtime-check: kernel     ## clippy + fmt gate for runtime/ (every workspace crate)
+	cargo clippy --workspace --manifest-path runtime/Cargo.toml -- -D warnings
+	cargo fmt --all --manifest-path runtime/Cargo.toml --check
 
 # Runtime unit tests.
 test-runtime: kernel
-	cargo test --manifest-path runtime/Cargo.toml
+	cargo test --workspace --manifest-path runtime/Cargo.toml
 
-# Full offline suite: build the kernel, cargo unit tests, then the
-# guest-module + wire pytest (rt_e2e needs the release binary — build it
-# with `make runtime` first).
+# The trigger model (ADR-037): runtime/model/spec/triggers.qnt. Both
+# targets need the `quint` CLI (the flake's dev shell has it; CI installs
+# the same version from npm) and a JDK for the exhaustive checker.
+MODEL_SPEC := runtime/model/spec/triggers.qnt
+MODEL_SAMPLES ?= 20000
+QUINT_TLC := quint verify $(MODEL_SPEC) --backend tlc --invariant safety
+
+# The model on its own: types, the scripted tests (the 2026-12-09
+# incident among them), random simulation, then TLC over every state of
+# the two bounded models. The last line is the model's own regression
+# test: the whole-record design MUST violate the invariants.
+model-check:    ## the Quint model: typecheck, tests, simulation, exhaustive check
+	quint typecheck $(MODEL_SPEC)
+	quint test $(MODEL_SPEC)
+	quint run $(MODEL_SPEC) --invariant safety --max-samples $(MODEL_SAMPLES) --max-steps 30
+	$(QUINT_TLC) --init init --step stepFromStart
+	$(QUINT_TLC) --init initAdopted --step stepFromAdopted
+	@echo "the whole-record design must violate the invariants:"
+	$(QUINT_TLC) --init initAdoptedWholeRecord --step stepFromAdopted 2>&1 | grep -F '[violation]'
+
+# The model against the code: quint-connect replays random traces of
+# the spec through `anyrt_triggers::machine::Device`; the pinned seeds
+# of runtime/model/seeds.txt and the spec's scripted runs are replayed
+# too, and a machine with a known fault must fail. A failure prints the
+# seed; rerun with `QUINT_SEED=<seed> make test-model`. More random
+# batches: `MODEL_BATCHES=40 make test-model` (the nightly workflow).
+test-model:     ## replay the Quint model against the Rust state machine
+	cargo fmt --manifest-path runtime/model/Cargo.toml --check
+	cargo clippy --all-targets --manifest-path runtime/model/Cargo.toml -- -D warnings
+	cargo test --manifest-path runtime/model/Cargo.toml
+
+# Full offline suite: build the kernel, cargo unit tests, the trigger
+# model and its replay, then the guest-module + wire pytest (rt_e2e
+# needs the release binary — build it with `make runtime` first).
 test: kernel
 	$(MAKE) test-runtime
+	$(MAKE) model-check test-model
 	uv run pytest
 
 # Integration tests against a real any server. They create a space per

@@ -6149,6 +6149,8 @@ SOFTWARE.
 
 Applies to:
 - anyrt 0.14.1
+- anyrt 0.14.1
+- anyrt-triggers 0.1.0
 
 ```text
 MIT License

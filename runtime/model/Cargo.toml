@@ -1,0 +1,21 @@
+[package]
+name = "anyrt-triggers-model"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "The Quint model of trigger ownership (ADR-037) and its replay against anyrt-triggers"
+
+# Standalone on purpose: this lock holds quint-connect and its tree, the
+# runtime's lock (a reviewed license input, and what any-ui resolves)
+# does not.
+[workspace]
+
+[dev-dependencies]
+anyrt-triggers = { path = "../crates/triggers" }
+quint-connect = "0.1.2"
+anyhow = "1"          # quint-connect's `switch!` expands to it
+itf = "0.4"           # the trace format: the scripted runs are read directly
+tempfile = "3"        # where `quint test` writes a scripted run's trace
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

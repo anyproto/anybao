@@ -40,6 +40,10 @@ def notice_paths():
 def check_copies():
     license_text = (ROOT / "LICENSE").read_text()
     require((ROOT / "runtime/LICENSE").read_text() == license_text, "runtime/LICENSE differs")
+    require(
+        (ROOT / "runtime/crates/triggers/LICENSE").read_text() == license_text,
+        "runtime/crates/triggers/LICENSE differs",
+    )
     for overlay in ("_agent", "_connectors"):
         path = f"repos/{overlay}/README.md"
         require((ROOT / path).read_text().endswith(license_text), f"{path} omits the MIT text")

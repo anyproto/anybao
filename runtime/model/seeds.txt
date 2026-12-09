@@ -1,0 +1,9 @@
+# Seeds that once made the replay fail (ADR-037 §4).
+#
+# `tests/replay.rs` (`pinned_seeds_pass`) replays each one on every run,
+# as one batch of 500 traces of 30 steps — the batch the nightly
+# workflow (`.github/workflows/model-nightly.yml`) finds them with. That
+# workflow adds a line here, in a pull request, when a batch fails.
+#
+# One seed per line; `#` starts a comment. Keep a seed after the fix:
+# it is the regression case.

@@ -18,3 +18,5 @@ tools/eval/results/
 /scratch/
 /configs/
 tests/fixtures/bob86/
+# quint verify (make model-check) leaves its checker output where it runs
+_apalache-out/

@@ -34,6 +34,9 @@ pub struct Verdict {
     /// `active["bao"]` of the reply that produced the verdict; None
     /// when the registry names no claim holder
     pub winner: Option<String>,
+    /// The highest claim `seq` among the reply's rows (ADR-015 §3):
+    /// the claim behind `winner`. None without a registry or a claim.
+    pub claim_seq: Option<i64>,
 }
 
 impl Verdict {
@@ -42,6 +45,7 @@ impl Verdict {
         Verdict {
             active: true,
             winner: None,
+            claim_seq: None,
         }
     }
 
@@ -50,6 +54,7 @@ impl Verdict {
         Verdict {
             active: false,
             winner: None,
+            claim_seq: None,
         }
     }
 
@@ -57,7 +62,19 @@ impl Verdict {
         Verdict {
             active,
             winner: reply["active"][app].as_str().map(str::to_string),
+            claim_seq: top_claim_seq(reply, app),
         }
+    }
+
+    /// A renewed claim (ADR-015 §3): this device was the winner at
+    /// `last` and still is, and the claim behind it is a newer one —
+    /// someone chose "use this device" for the device that is already
+    /// active. No gate change, but an explicit act: serve runs the
+    /// takeover again.
+    pub fn renewed(&self, last: &Verdict) -> bool {
+        self.active
+            && last.active
+            && matches!((self.claim_seq, last.claim_seq), (Some(new), Some(old)) if new > old)
     }
 
     /// The log-line form: `ACTIVE` / `standby (the active bao is peer …)`.
@@ -107,6 +124,18 @@ impl Election {
             pruned: true,
         }
     }
+}
+
+/// The highest claim `seq` for `app` over the registry rows. The server
+/// picks the winner by it (then `at`, then peer id), so while the
+/// winner stays the same device, a higher value means a newer claim
+/// that names that device again.
+fn top_claim_seq(reply: &Value, app: &str) -> Option<i64> {
+    reply["devices"]
+        .as_array()?
+        .iter()
+        .filter_map(|d| d["activeClaims"][app]["seq"].as_i64())
+        .max()
 }
 
 /// A device row's peer id — row id IS the peer id (SYN-165), but the
@@ -281,6 +310,32 @@ mod tests {
             json!({"bao": "p1"}),
         );
         assert_eq!(decide(&r, "p1", "bao"), Decision::Active);
+    }
+
+    #[test]
+    fn a_newer_claim_for_the_same_winner_is_a_renewed_claim() {
+        let with_claims = |a: i64, b: i64, winner: &str| {
+            let mut row_a = dev("p1", json!({"bao": {}}));
+            row_a["activeClaims"] = json!({"bao": {"seq": a, "at": 1}});
+            let mut row_b = dev("p2", json!({"bao": {}}));
+            row_b["activeClaims"] = json!({"bao": {"seq": b, "at": 1}});
+            reply(json!([row_a, row_b]), json!({"bao": winner}))
+        };
+        let v =
+            |r: &Value, me: &str| Verdict::of(decide(r, me, "bao") == Decision::Active, r, "bao");
+        let before = v(&with_claims(4, 3, "p1"), "p1");
+        assert_eq!(before.claim_seq, Some(4));
+        // the same registry again: nothing renewed
+        assert!(!v(&with_claims(4, 3, "p1"), "p1").renewed(&before));
+        // p1 is chosen again while it is already active
+        assert!(v(&with_claims(5, 3, "p1"), "p1").renewed(&before));
+        // a newer claim for the OTHER device is a stand-down, not a renewal
+        let lost = v(&with_claims(4, 5, "p2"), "p1");
+        assert!(!lost.active && !lost.renewed(&before));
+        // coming back from standby is a takeover, not a renewal
+        assert!(!v(&with_claims(6, 5, "p1"), "p1").renewed(&lost));
+        // no registry, no claim numbers: never renewed
+        assert!(!Verdict::disabled().renewed(&Verdict::disabled()));
     }
 
     #[test]

@@ -16,7 +16,9 @@ guest's `list_devices` rows carry `self`/`active`/`bao` flags and the
 `_any` skill says where the user switches, BOB-117), amended 2026-09-25
 (§5: a switch can be made from any device — `activate` names the
 target and the claim lands on the claimer's own row, so `active` is
-the device the winning claim names, not the row holding it; SYN-273)
+the device the winning claim names, not the row holding it; SYN-273),
+amended 2026-12-09 (§3: a renewed claim — "use this device" on the
+device that is active already — runs the takeover's stamps again)
 Date: 2026-08-17
 Builds on: ADR-006 §4 (triggers: single-owner, missed-occurrence
 rule), ADR-009 §6 (serve/lib surface), ADR-009 §8 (snapshot backlog —
@@ -133,6 +135,16 @@ Transitions (election thread only):
   which still reads this peer id), let in-flight runs finish (same as
   shutdown — never interrupt a turn mid-flight). Device-pinned records
   keep firing through the transition.
+- **Renewed claim** (true→true, amended 2026-12-09): the device is the
+  winner before and after, and the highest claim `seq` in the registry
+  went up — someone chose "use this device" for the device that is
+  already active. The gate does not change, but the choice is an
+  explicit act: the takeover's stamps run again (`chat-watch` read back
+  and re-stamped, the standing records re-stamped). The crons keep
+  their schedule: nothing was missed. This is the manual repair when a
+  stamp of another device took `chat-watch` away from the winner
+  (ADR-037 §5): the new stamp is written after everything the device
+  has received, so it wins.
 
 ### 4. Cadence and degrade
 

@@ -53,11 +53,37 @@ uv run pytest          # guest-module + wire tests; rt_e2e skips w/o kernel+bina
 uv run ruff check .
 ```
 
-`make test` chains kernel + cargo test + pytest;
+`make test` chains kernel + cargo test + the trigger model + pytest;
 `make test-runtime` is the cargo leg alone;
 `make lint` = ruff +
 runtime-check (clippy -D warnings + fmt --check). CI runs these through
 the flake.
+
+**The trigger model (ADR-037).** Every decision about a trigger record
+write lives in the pure crate `runtime/crates/triggers`
+(`anyrt-triggers`, `machine::Device::step`) — no I/O dependency may
+enter it. `runtime/model/spec/triggers.qnt` is the Quint model of that
+machine and of the store around it. A change to a trigger decision
+changes three places together: the machine, the model action, and the
+driver arm in `runtime/model/tests/replay.rs`.
+
+```
+make model-check       # quint: typecheck, scripted tests, simulation, TLC over the bounded models
+make test-model        # quint-connect: replay the model against the Rust machine
+QUINT_SEED=<seed> make test-model   # reproduce a failed replay
+MODEL_BATCHES=40 make test-model    # more random batches (what the nightly run does)
+```
+
+Both need `quint` on PATH (the flake's dev shell has it). `runtime/model`
+has its own `Cargo.lock`, outside the runtime workspace.
+
+`make test-model` runs four kinds of test (`runtime/model/tests/replay.rs`):
+random traces on a new seed; every seed in `runtime/model/seeds.txt`;
+each scripted `run` of the spec, step for step (a new `run` in the spec
+needs its steps there); and a machine with a known fault, which must
+fail. The workflow `model-nightly` replays 40 random batches every
+night. When one fails it opens a pull request that adds the seed to
+`seeds.txt` — keep that line after the fix, it is the regression case.
 
 Gotcha: `tests/fixtures/*.jsonl` are JSONL — one record per line is the
 parse contract. View pretty with `jq . <file>`; never reformat the

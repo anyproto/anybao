@@ -390,7 +390,9 @@ Server side, `agentconfig` stays a dynamic dataset with a declared
   health marks) writes `lastRunAt / lastStatus /
   consecutiveFailures`, plus `enabled` only when a run left it false
   (a tripped breaker, a consumed `once`). The control plane writes
-  the fields its route changes. Live case: the old winner's
+  the fields its route changes. The rule is decided in one place, the
+  pure state machine `anyrt_triggers::machine::Device`, and checked
+  against a model of the store (ADR-037). Live case: the old winner's
   conversation-start write, concurrent with a manual switch, put its
   own peer id back into the chat responder's `owner`, and the new
   winner went silent.

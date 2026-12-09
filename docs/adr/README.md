@@ -50,6 +50,7 @@ line a future reader would "fix" (e.g. the NUL separator note).
 | 034 | Run activity stream — self-describing `bao.run.*` events for the chat UI (plain line + extended mode) | Accepted |
 | 035 | Semantic refs — names for the ids a conversation touched, derived from the trace at run start; short handles on the wire to the model | Accepted |
 | 036 | Credential grants and `admit` rules — a managed credential declares what its tokens may do | Accepted |
+| 037 | The trigger state machine — a pure crate (`anyrt-triggers`), a Quint model, and a replay that binds them | Proposed |
 
 Accepted 2026-12-09: ADR-011 §11 (several accounts per provider),
 ADR-011 §12 (the Google `drafts` grant, on ADR-036), ADR-011 §13 (the
