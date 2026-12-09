@@ -331,8 +331,7 @@ trace and replays deterministically.
 
 **The binding is per effect family.** http is the only carrier of a
 credential today, so the binding is `hosts`. A future carrier — a
-shell env value (ADR-024 masks credential-looking env today and
-injects nothing), a database or MCP effect — has its own notion of a
+shell env value (ADR-024, withdrawn 2026-12-09), a database or MCP effect — has its own notion of a
 destination and declares its own binding shape on the row
 (`{"sh": {...}}`, never a reuse of `hosts`). A row is injectable only
 through the families it names; every existing row names http
@@ -398,8 +397,6 @@ case-insensitively, with `ſ` and the Kelvin sign folded to `s` and
   http effect and follows no redirect (ADR-008 §2), so there is no
   hidden hop; a second request smuggled inside one body is still
   open.
-- A serve built with the `shell` feature: ADR-024 has no sandbox, and
-  a child process reaches loopback without the broker.
 
 ### 8. Trust model for agent-requested credentials — `local.key.*` (accepted 2026-09-14, BOB-94)
 

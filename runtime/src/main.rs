@@ -375,7 +375,6 @@ fn run_cmd(spec: String, args: Value, opts: RunOpts, how: RunHow) -> Result<()> 
     if let Some(v) = config.remove("bao.space") {
         runtime.insert("bao.space".into(), v);
     }
-    runtime.insert("shell".into(), anyrt::shell_runtime_value());
     // --from-space: serve's composition, one-shot (ADR-004 §6) —
     // space-backed resolver, no disk
     let from: Option<(Arc<anyapi::Client>, String)> = match &from_space {

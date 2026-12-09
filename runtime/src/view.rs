@@ -95,17 +95,14 @@ fn indent_block(text: &str, pad: &str, max_lines: usize) -> String {
 }
 
 /// Pair span begin/end records by id (end may be missing on a trap).
-/// A model tool call's span: `cell` (run_cell) or `bash` (the bash
-/// tool, ADR-024 §4) — both carry the tool-use id in `input.cell`.
+/// A model tool call's span: `cell` (run_cell) — it carries the
+/// tool-use id in `input.cell`.
 fn is_cell_span(r: &Value) -> bool {
-    r["name"] == "cell" || r["name"] == "bash"
+    r["name"] == "cell"
 }
 
 fn cell_spans(records: &[Value]) -> Vec<(&Value, Option<&Value>)> {
-    let mut out = spans_of(records, "cell");
-    out.extend(spans_of(records, "bash"));
-    out.sort_by_key(|(b, _)| b["seq"].as_i64().unwrap_or(0));
-    out
+    spans_of(records, "cell")
 }
 
 fn spans_of<'a>(records: &'a [Value], name: &str) -> Vec<(&'a Value, Option<&'a Value>)> {
@@ -680,17 +677,11 @@ fn llm_body(
                 let executed = cells
                     .iter()
                     .any(|(cb, _)| cb["input"]["cell"].as_str() == Some(id.as_str()));
-                let is_bash = block["name"] == "bash";
                 out.push_str(&format!(
-                    "{pad}{} {id}{}:\n",
-                    if is_bash { "bash" } else { "cell" },
+                    "{pad}cell {id}{}:\n",
                     if executed { "" } else { " — never executed" }
                 ));
-                let code = if is_bash {
-                    block["input"]["command"].as_str().unwrap_or("")
-                } else {
-                    block["input"]["code"].as_str().unwrap_or("")
-                };
+                let code = block["input"]["code"].as_str().unwrap_or("");
                 out.push_str(&indent_block(code, &format!("{pad}|   "), lim.code_lines));
                 out.push('\n');
             }
@@ -1476,7 +1467,7 @@ pub fn render(store: &dyn TraceStore, run_id: &str, opts: &ShowOpts) -> anyhow::
                     None => llm_error(&mut out, &inner, end, "  "),
                 }
             }
-            "cell" | "bash" => {
+            "cell" => {
                 let id = s(&rec["input"]["cell"]);
                 let (verdict, dur, neff) = match end {
                     Some(e) => (

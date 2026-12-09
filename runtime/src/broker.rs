@@ -97,10 +97,10 @@ const CELL_PREVIEW_CHARS: usize = 48;
 
 #[derive(Default)]
 pub struct RunActivity {
-    /// Tool calls so far: `cell` + `bash` spans begun this run.
+    /// Tool calls so far: `cell` spans begun this run.
     cells: std::sync::atomic::AtomicUsize,
-    /// Whitespace-collapsed head of the newest cell's code (bash: the
-    /// command) — what bao is doing RIGHT NOW, truncated to a glance.
+    /// Whitespace-collapsed head of the newest cell's code — what bao
+    /// is doing RIGHT NOW, truncated to a glance.
     preview: Mutex<Option<String>>,
 }
 
@@ -197,7 +197,7 @@ struct SpanFrame {
 
 /// The loop's structural spans are never substituted (ADR-028 §3a).
 fn never_substituted(span: &str) -> bool {
-    matches!(span, "cell" | "bash")
+    span == "cell"
 }
 
 /// The secrets store as the broker sees it (ADR-021 §4): the
@@ -328,12 +328,11 @@ pub struct Broker {
     /// ≤EPOCH_TICK_MS stale — a checkpoint signal, not an exact meter.
     pub fuel_gauge: Arc<std::sync::atomic::AtomicU64>,
     /// Shared interrupt flag for the serve loop (exposed for wiring;
-    /// not yet consulted by the pipeline — except by `sh.run`, which
-    /// kills its child on it, ADR-024 §1).
+    /// consulted by the streaming read loop between chunks).
     #[allow(dead_code)] // consulted by the serve wiring in main.rs (next round)
     pub interrupt: Arc<AtomicBool>,
-    /// The running cell's wall deadline, set by the runner; `sh.run`
-    /// clamps its timeout to it (ADR-024 §1). None = no cell budget.
+    /// The running cell's wall deadline, set by the runner; a streaming
+    /// read clamps its timeout to it. None = no cell budget.
     pub deadline: Option<Instant>,
     pub classifier: Classifier,
     /// Trace storage (ADR-001 §8) for the guest's past-run reads
@@ -611,14 +610,11 @@ impl Broker {
                 .expect_span_begin(name, &key)?;
         }
         // A tool call is starting (the toolcaller wraps each in a `cell`
-        // span; `bash` carries its command) — note it for presence beats
-        // (ADR-025 §1: `run.cells`/`run.cell`).
-        if name == "cell" || name == "bash" {
+        // span) — note it for presence beats (ADR-025 §1:
+        // `run.cells`/`run.cell`).
+        if name == "cell" {
             if let Some(activity) = &self.activity {
-                let preview = input
-                    .get("preview")
-                    .or_else(|| input.get("command"))
-                    .and_then(|v| v.as_str());
+                let preview = input.get("preview").and_then(|v| v.as_str());
                 activity.note_cell(preview);
             }
         }
@@ -997,11 +993,7 @@ impl Broker {
         };
         let class = self.classify(name, &payload);
         let cap = self.cap_of(name, &payload);
-        // ADR-024 §1: credential-looking `env` values on sh.* are masked
-        // before recording (deterministic → the replay key matches)
-        #[cfg(feature = "shell")]
-        let canonical = crate::shell::redact_input(name, &payload);
-        #[cfg(not(feature = "shell"))]
+        // the recorded input: an owned copy, the payload goes on to execute
         let canonical = payload.clone();
         let key = input_key(name, &canonical);
         let span = self.span_stack.last().map(|s| s.id.clone());
@@ -1227,10 +1219,6 @@ impl Broker {
             let url = payload.get("url").and_then(|u| u.as_str()).unwrap_or("");
             return self.classifier.kind(&verb.to_uppercase(), url);
         }
-        #[cfg(feature = "shell")]
-        if crate::shell::owns(name) {
-            return crate::shell::classify(name);
-        }
         match name {
             // ADR-011 §5: the token lifecycle mutates device state
             "oauth.connect" | "oauth.disconnect" | "oauth.refresh" | "oauth.set_default" => {
@@ -1319,14 +1307,6 @@ impl Broker {
             "blob.read" => self.sys_blob_read(payload),
             "blob.put" => Ok(payload.get("ref").cloned().unwrap_or(Value::Null)),
             "kernel.boot" => Ok(payload.clone()), // pins echo into the record
-            // ADR-024: shell effects, only in a `--features shell` build
-            #[cfg(feature = "shell")]
-            n if crate::shell::owns(n) => crate::shell::execute(
-                &crate::shell::Ctx::from_env(self.interrupt.clone(), self.deadline)
-                    .with_blob_dir(self.writer.blob_dir.clone()),
-                n,
-                payload,
-            ),
             other => Err(EffectFailure {
                 type_: "unknown_effect".into(),
                 // BOB-152: the model reaches for `effect("gmail.get_message")`
@@ -2072,7 +2052,7 @@ impl Broker {
         if stream {
             // chunk by chunk under the idle socket timeout; between
             // chunks: the total deadline (clamped to the run's wall
-            // deadline, like sh.run — ADR-024 §1), the interrupt flag
+            // deadline), the interrupt flag
             // (/break), the byte cap. Every end is a URLError.
             let mut deadline = std::time::Instant::now() + timeout_total;
             let mut run_bound = false;
@@ -3403,11 +3383,10 @@ mod tests {
         b.try_span_begin("cell", None, json!({"cell": "c1", "preview": "x = 1"}))
             .unwrap();
         b.span_end(true, None, None).unwrap();
-        // bash tool calls count too — their preview is the command
         b.try_span_begin(
-            "bash",
+            "cell",
             None,
-            json!({"cell": "c2", "command": "ls   -la\n /tmp"}),
+            json!({"cell": "c2", "preview": "ls   -la\n /tmp"}),
         )
         .unwrap();
         b.span_end(true, None, None).unwrap();
@@ -4519,122 +4498,6 @@ mod tests {
         b.try_cell_done("main", true, None, false, json!({}))
             .unwrap();
         assert!(b.cursor.as_ref().unwrap().exhausted());
-    }
-
-    /// ADR-026 §4 on the fs surface: `fs.read(encoding="blob")` puts
-    /// the file in the run's directory and records a ref (stamped in
-    /// `blobs`, class read); `fs.write` with that ref streams the bytes
-    /// out (class mutate, the ref stays in the record); replay serves
-    /// both from the trace without touching the disk.
-    #[cfg(feature = "shell")]
-    #[test]
-    fn fs_blob_legs_record_refs_and_replay_from_trace() {
-        let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("in.bin");
-        let bytes = b"\x89PNG\r\n\x1a\n";
-        std::fs::write(&src, bytes).unwrap();
-        let dst = dir.path().join("out/copy.bin");
-        let (srcs, dsts) = (
-            src.to_string_lossy().into_owned(),
-            dst.to_string_lossy().into_owned(),
-        );
-        let mut rec = make_broker("fsblob");
-        rec.writer.blob_dir = Some(crate::blob::BlobDir::new(&dir.path().join("traces")));
-        rec.current_cell = Some("main".into());
-        let out = rec
-            .call(
-                "fs.read",
-                json!({"path": srcs, "encoding": "blob", "mime": "image/png"}),
-            )
-            .unwrap();
-        let r = out["blob"].clone();
-        assert!(crate::blob::is_raw_ref(&r), "{out}");
-        let hash = r["__blob"].as_str().unwrap().to_string();
-        assert_eq!(hash, crate::blob::hash_of(bytes));
-        let record = rec.writer.records.last().unwrap();
-        assert_eq!(record["effect"], "fs.read");
-        assert_eq!(record["meta"]["class"], "read");
-        assert_eq!(record["blobs"], json!([hash]));
-        let out = rec
-            .call(
-                "fs.write",
-                json!({"path": dsts, "content": r, "mkdirs": true}),
-            )
-            .unwrap();
-        assert_eq!(out["bytes"], bytes.len());
-        assert_eq!(std::fs::read(&dst).unwrap(), bytes);
-        let record = rec.writer.records.last().unwrap();
-        assert_eq!(record["meta"]["class"], "mutate");
-        assert_eq!(record["input"]["content"], r); // the ref, never the bytes
-        assert_eq!(record["blobs"], json!([hash]));
-        rec.try_cell_done("main", true, None, false, json!({}))
-            .unwrap();
-
-        std::fs::remove_file(&dst).unwrap();
-        let mut rb = make_broker("fsblob2");
-        rb.mode = Mode::Replay;
-        rb.cursor = Some(ReplayCursor::new(&rec.writer.records));
-        rb.current_cell = Some("main".into());
-        let out = rb
-            .call(
-                "fs.read",
-                json!({"path": srcs, "encoding": "blob", "mime": "image/png"}),
-            )
-            .unwrap();
-        assert_eq!(out["blob"], r);
-        let out = rb
-            .call(
-                "fs.write",
-                json!({"path": dsts, "content": r, "mkdirs": true}),
-            )
-            .unwrap();
-        assert_eq!(out["bytes"], bytes.len());
-        assert!(!dst.exists()); // served from the trace, never re-run
-    }
-
-    /// ADR-024 §1: every sh.* is mutate and replay never re-runs a
-    /// command — the recorded result comes back even when the command
-    /// would produce something else now.
-    #[cfg(feature = "shell")]
-    #[test]
-    fn shell_effects_classify_and_replay_from_trace() {
-        let mut rec = make_broker("sh1");
-        rec.current_cell = Some("main".into());
-        let out = rec
-            .call(
-                "sh.run",
-                json!({"cmd": "echo recorded", "env": {"MY_TOKEN": "s3cret"}}),
-            )
-            .unwrap();
-        assert_eq!(out["stdout"], "recorded\n");
-        let r = &rec.writer.records[1]; // [0] = run header
-        assert_eq!(r["effect"], "sh.run");
-        assert_eq!(r["meta"]["class"], "mutate");
-        assert_eq!(r["input"]["env"]["MY_TOKEN"], "***"); // masked before recording
-        assert!(!crate::trace::canonical_json(r).contains("s3cret"));
-        rec.call("fs.list", json!({"path": "."})).unwrap();
-        assert_eq!(rec.writer.records[2]["meta"]["class"], "read");
-        rec.try_cell_done("main", true, None, false, json!({}))
-            .unwrap();
-
-        let mut rb = make_broker("sh2");
-        rb.mode = Mode::Replay;
-        rb.cursor = Some(ReplayCursor::new(&rec.writer.records));
-        rb.current_cell = Some("main".into());
-        // same guest payload (raw secret) → same masked key → served
-        // from the trace; `exit 7` would fail if it actually ran
-        let out = rb
-            .call(
-                "sh.run",
-                json!({"cmd": "echo recorded", "env": {"MY_TOKEN": "s3cret"}}),
-            )
-            .unwrap();
-        assert_eq!(out["stdout"], "recorded\n");
-        assert_eq!(out["exit"], 0);
-        assert_eq!(rb.writer.records[1]["meta"]["mocked"], true);
-        rb.call("fs.list", json!({"path": "."})).unwrap();
-        let err = rb.call("sh.run", json!({"cmd": "exit 7"})).unwrap_err();
-        assert_eq!(err.type_, "DivergenceError"); // not in the trace → never executed
     }
 
     #[test]
@@ -6185,8 +6048,8 @@ mod tests {
 
     #[test]
     fn http_stream_is_cut_at_the_run_deadline() {
-        // the read loop clamps to the run's wall deadline like sh.run
-        // (ADR-024 §1) — a dribbling provider cannot hold the host call
+        // the read loop clamps to the run's wall deadline — a dribbling
+        // provider cannot hold the host call
         // past the run
         let (url, _head) = pinging_server(3);
         let mut b = make_broker("run_wall");
