@@ -76,11 +76,12 @@ Every connector names an http-effect credential ref (anybao ADR-008):
 | `connector.oauth.google` | Authorization, Bearer (managed — see below) |
 
 The host injects the header after recording — secrets never enter
-guest code or the trace. Keys are seeded by importing a dotenv-style
-.env keyed by the ref itself (`connector.key.linear=…`): any-ui Help →
-Import connector keys, or a `.connectors.env` beside `anybao.toml`
-(rotation and revoke work the same way — see anybao
-docs/config-secrets.md; env vars are no longer read). A missing key
+guest code or the trace. In the app, a key is entered in Agent ▸
+Credentials, or when bao asks for it in chat (ADR-021). A serve also
+reads a dotenv-style `.connectors.env` beside `anybao.toml`, keyed by
+the ref itself (`connector.key.linear=…`; rotation and revoke work the
+same way — see anybao docs/config-secrets.md; env vars are no longer
+read). A missing key
 surfaces as an actionable `{ok: false, error}` from every method, not
 a traceback.
 
