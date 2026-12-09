@@ -139,6 +139,37 @@ matters only for where the browser and the redirect receiver run (§5.1). The
 "device-local" wording elsewhere in this ADR predates that amendment and is
 corrected in place.
 
+**Amended 2026-12-09: the OAuth client is a program of the connectors
+space, not a constant in the connector.** `googleAuth@v1` had the
+client id and secret of its Desktop client as two literals. That is
+the wrong home: every fork ships this project's client, and a change
+of the client is a change of the source. The pair now lives in the
+connectors space as the program `googleOAuthClient@v1`, with two
+constants, `CLIENT_ID` and `CLIENT_SECRET`. No file in git holds it.
+
+- **Who plants it.** The owner of a connectors space, with
+  `anyrt deploy --source <a folder outside git> --target connectors`.
+  A deploy never deletes a program that its source folder lacks, so
+  the repo deploy leaves the planted program alone. Each space (stable,
+  nightly, a test copy, a fork) holds its own client.
+- **Who reads it.** `googleAuth.connect()` reads the program with
+  `use()` and passes the pair to `oauth.connect`, as it passed the
+  literals. A space with no such program passes no pair: the host uses
+  the pair it stores from an earlier connect, else a seeded
+  `.client_id` row (the self-hosted override), else `not_configured`.
+- **Nothing else changes.** The pair is still a public-client pair
+  that proves nothing. The host still stores the pair it connected
+  with as metadata rows and refreshes with those.
+- **Not in this amendment: the switch of a connected account to a new
+  client.** The host stores the passed pair when `connect` starts,
+  before the consent completes. A refresh token works only with the
+  client that minted it. So a consent that the user cancels, and a
+  second grant made after the client changed, both leave a stored
+  token under the wrong client. The rule that fixes it (the pair is
+  stored only after a successful exchange; a grant never changes the
+  client of its account) is not written yet. Until it is, a space
+  whose users are connected must not get a different client.
+
 ### 4. Host binding deferred; guest shape stays `{ref, header, prefix}` (resolves review Q4)
 
 **Amended 2026-09-08 (ADR-027 §2):** the broker's guest-read guard keys on the secrets store's COLLECTION — every space's is `<typeId>_agent_secrets`, so the `_agent_secrets` suffix is the invariant — plus the secrets object id as before.

@@ -6,7 +6,7 @@ prefix-matched typed-failure → actionable-message mapping (ADR-011
 §5/§6 failure contract; managed refs do NOT use the static
 "no secret for credential ref" substring)."""
 
-from connectorenv import connector_kernel
+from connectorenv import GOOGLE_CLIENT, connector_kernel
 
 
 def typed(type_name, message):
@@ -34,9 +34,9 @@ class FakeOauth:
         return resp
 
 
-def load(routes):
+def load(routes, google_client=True):
     fake = FakeOauth(routes)
-    ga = connector_kernel(effect=fake).use("googleAuth@v1")
+    ga = connector_kernel(effect=fake, google_client=google_client).use("googleAuth@v1")
     return ga, fake
 
 
@@ -52,8 +52,8 @@ def test_connect_passes_grant_and_timeout_and_never_scopes():
     ga, fake = load({"oauth.connect": granted})
     out = ga.connect(grant="drafts", timeout=30)
     assert out == granted
-    client = {"client_id": ga._CLIENT_ID, "client_secret": ga._CLIENT_SECRET}
-    assert client["client_id"] and client["client_secret"]  # bundled, ADR-011 §3
+    # the client is the one planted in the connectors space (ADR-011 §3)
+    client = GOOGLE_CLIENT
     # the host owns the scopes of a grant (ADR-036 §4): none in the payload
     assert fake.calls == [("oauth.connect", {
         "provider": "google", "grant": "drafts", "timeout": 30.0, **client})]
@@ -61,6 +61,27 @@ def test_connect_passes_grant_and_timeout_and_never_scopes():
     ga, fake = load({"oauth.connect": {**granted, "grant": "read"}})
     assert ga.connect()["ok"] is True
     assert fake.calls == [("oauth.connect", {"provider": "google", **client})]
+
+
+def test_the_source_holds_no_oauth_client():
+    import connectorenv
+    src = (connectorenv.PROGRAMS_DIR / "googleAuth@v1" / "program.py").read_text()
+    assert "googleusercontent.com" not in src and "GOCSPX" not in src
+
+
+def test_connect_in_a_space_with_no_client_program_passes_none():
+    # the host then uses the pair it stores, or fails not_configured
+    ga, fake = load({"oauth.connect": {"ok": True, "provider": "google",
+                                       "grant": "read", "grantedScopes": ["s1"],
+                                       "account": "u@example.com"}},
+                    google_client=False)
+    assert ga.connect()["ok"] is True
+    assert fake.calls == [("oauth.connect", {"provider": "google"})]
+
+    ga, fake = load({"oauth.connect": typed("not_configured", "no OAuth client for google")},
+                    google_client=False)
+    out = ga.connect()
+    assert out["ok"] is False and "googleOAuthClient@v1" in out["error"]
 
 
 def test_connect_names_a_runtime_older_than_grants():
@@ -123,7 +144,7 @@ def test_status_and_disconnect_pass_through():
 def test_typed_failures_map_to_actionable_messages():
     cases = [
         ("not_configured", "no OAuth client for google",
-         ("ships its own OAuth client", "Credentials")),
+         ("googleOAuthClient@v1", "Credentials")),
         ("consent_timeout", "consent for google is still pending",
          ("status()",)),
         ("not_connected", "google is not connected",

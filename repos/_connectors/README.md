@@ -88,8 +88,11 @@ a traceback.
 no stored key — the host runs consent (`googleAuth.connect()`), holds
 the refresh token device-local, and refreshes/injects access tokens
 at request time. One consent covers gmail/googleCalendar/googleDrive/
-googleSheets. Seed the BYO Google Cloud *Desktop app* client through
-the same .env path (`connector.oauth.google.client_id` /
+googleSheets. The OAuth client is not in this repo: the owner of a
+connectors space plants it there as the program `googleOAuthClient@v1`
+(two constants, `CLIENT_ID` and `CLIENT_SECRET`; `anyrt deploy` from a
+folder outside git — ADR-011 §3). A self-hosted override is the same
+.env path as before (`connector.oauth.google.client_id` /
 `.client_secret`); a missing grant surfaces as a typed
 `not_connected` error pointing at `googleAuth.connect()`.
 

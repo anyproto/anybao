@@ -21,15 +21,19 @@ __any_tool__ = True  # agent-callable (ADR-010 §4)
 # not apply to managed refs).
 
 _PROVIDER = "google"
-# The OAuth client this connector ships with (ADR-011 §3): a Google
-# "Desktop app" client is a PUBLIC client — its id and "secret" are
-# bundled, extractable by design, and prove nothing; PKCE + the loopback
-# redirect are the protection. Only the refresh token is a secret, and
-# it never leaves the host. The host remembers these as non-secret
-# metadata rows so refresh keeps working across restarts; a self-hosted
-# override is a `connector.oauth.google.client_id` row in Credentials.
-_CLIENT_ID = "519847309896-if7o0qblp6dr4d5elr1ibuhkge8c2mc3.apps.googleusercontent.com"
-_CLIENT_SECRET = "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"
+# The OAuth client (ADR-011 §3) is NOT in this source. It is a program
+# of the connectors space, `googleOAuthClient@v1`, with two constants,
+# CLIENT_ID and CLIENT_SECRET; whoever owns the space plants it there,
+# so a fork never ships this project's client. A Google "Desktop app"
+# client is a PUBLIC client — its id and "secret" are extractable by
+# design and prove nothing; PKCE + the loopback redirect are the
+# protection. Only the refresh token is a secret, and it never leaves
+# the host. The host remembers the pair it connected with as
+# non-secret metadata rows, so refresh works across restarts and with
+# no guest call; a space with no client program falls back to those
+# rows, and a self-hosted override is a
+# `connector.oauth.google.client_id` row in Credentials.
+_CLIENT_PROGRAM = "googleOAuthClient@v1"
 # ADR-021 §8.1: the managed ref's declared destinations — the Google
 # API hosts the family (gmail/calendar/drive/sheets) sends the access
 # token to; the token endpoint is host-side and not listed here.
@@ -78,11 +82,26 @@ __any_credentials__ = [{
 _CRED = {"ref": "connector.oauth.google", "header": "Authorization", "prefix": "Bearer "}
 
 _CONFIGURE_HINT = (
-    " — this connector ships its own OAuth client, so this means the "
-    "runtime is older than the connector or the provider table lacks "
-    "google; a self-hosted override is a connector.oauth.google.client_id "
-    "row in Credentials in the app."
+    " — the connectors space holds no Google OAuth client (the program "
+    "googleOAuthClient@v1, planted by the owner of the space), or the "
+    "provider table lacks google; a self-hosted override is a "
+    "connector.oauth.google.client_id row in Credentials in the app."
 )
+
+
+def _client():
+    """The OAuth client of this connectors space → {client_id,
+    client_secret}, or {} when the space holds none: the host then
+    uses the pair it already stores, or fails not_configured."""
+    try:
+        mod = use(_CLIENT_PROGRAM)  # noqa: F821 - guest global
+    except Exception:  # noqa: BLE001 - a missing program is the normal miss
+        return {}
+    client_id = str(getattr(mod, "CLIENT_ID", "") or "")
+    if not client_id:
+        return {}
+    return {"client_id": client_id,
+            "client_secret": str(getattr(mod, "CLIENT_SECRET", "") or "")}
 
 
 def _friendly(msg):
@@ -130,8 +149,7 @@ def connect(grant=None, timeout=None):
     drive metadata, sheets). "drafts" adds Gmail drafts and tentative
     Calendar events for the connected account: a second consent, only
     after the user agreed. The host picks the scopes of each grant."""
-    payload = {"provider": _PROVIDER, "client_id": _CLIENT_ID,
-               "client_secret": _CLIENT_SECRET}
+    payload = {"provider": _PROVIDER, **_client()}
     if grant:
         payload["grant"] = str(grant)
     if timeout is not None:
