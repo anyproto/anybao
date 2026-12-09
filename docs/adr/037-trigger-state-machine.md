@@ -67,7 +67,7 @@ fn step(&mut self, ev: Event) -> Vec<Write>
 
 | `Event` | from |
 |---|---|
-| `Takeover { recs }` | the election thread, on a flip to active; `recs` is the records read for it |
+| `Takeover { recs }` | the election thread, on a flip to active and on a renewed claim (ADR-015 §3); `recs` is the records read for it |
 | `StandDown` | the election thread, on a flip to standby |
 | `Reconcile { recs, now }` | the ticker, every pass |
 | `ChatStart { now }` | the chat watch, on a new conversation |
@@ -99,8 +99,10 @@ trigger), and the world:
   one such choice; the model allows all of them.
 - **Delivery.** A change reaches another device at any later step, or
   never.
-- **The election.** The claim moves only by a switch. A device learns
-  of it when it polls, at any later step.
+- **The election.** The claim moves only by a switch, and every switch
+  takes the next claim number — also a switch to the device that is
+  active already. A device learns of it when it polls, at any later
+  step; a winner that sees a newer claim number takes over again.
 - **The user.** A repin: an `owner` write from a client of any device.
 
 Each `Event` of §2 is one action of the model. A state flag keeps the
@@ -126,11 +128,12 @@ cron timing. Unit tests cover those paths of the machine.
    design loses the responder, the field-scoped design keeps it.
 2. `quint run`: random simulation, 20,000 traces of 30 steps.
 3. `quint verify --backend tlc`: **every** reachable state of two
-   bounded models. From the start, with at most 3 writes (373 thousand
-   states). From the adopted account, with at most 3 more writes (674
-   thousand states) — the incident needs two. A bound stops writes
-   only; delivery, switches and reconciles go on, so each trace runs
-   to its settled end.
+   bounded models. From the start, with at most 3 writes and 2 clicks
+   (698 thousand states). From the adopted account, with at most 2
+   more writes and 2 clicks (22 thousand states) — enough for the
+   incident and for a switch away and back. The bound on writes stops
+   writes only; delivery and reconciles go on, so each trace runs to
+   its settled end.
 4. The same check on the whole-record design, which must report a
    violation. That line is the model's own regression test.
 
@@ -152,25 +155,33 @@ with `quint` from npm at the version the flake pins.
 ### 5. Known gap: a switch away and back
 
 The model finds one trace that the shipped rule allows and a user
-would call a failure (`switchBackTest`):
+would call a failure (`switchBackTest`; reproduced on a rig with two
+devices):
 
 1. A is active and holds the responder. A sleeps.
 2. The user switches to B. B takes over and stamps `owner = B`.
 3. The user goes back to A and switches to A before A learned of the
-   claim of B. A was active all along, so it does no takeover and
-   writes nothing.
-4. The stamp of B reaches A. A reads a record owned by another device
-   and gives the responder up.
-5. A answers again only after B polls and stands down. If B sleeps,
-   bao is silent on A.
+   claim of B. For A this is a renewed claim (ADR-015 §3): it stamps
+   `owner = A`.
+4. The stamp of B reaches A. The two stamps are concurrent, and the
+   store may rank the one of B higher. Then A reads a record owned by
+   another device and gives the responder up.
+5. A answers again after B polls and stands down — or after the user
+   switches to A once more: that stamp comes after the one of B, and
+   it wins.
 
 `settledWinnerAnswers` holds here: the stamp of B is an explicit act
 that A had not seen. The stricter property
-`settledWinnerAnswersUnlessRepinned` does not hold; the spec keeps it,
-unchecked, with the trace that breaks it. Closing the gap needs a way
-to tell a stale takeover stamp from a repin — for example the election
-claim sequence written beside `owner`, so that a winner may take back
-a stamp made under an older claim. That is a contract change and gets
+`settledWinnerAnswersUnlessRepinned` does not hold after step 4; the
+spec keeps it, unchecked, with the trace that breaks it and the second
+switch that repairs it.
+
+So the repair is manual, and a client must make it possible: it must
+show "this device is active but does not answer" and offer the switch
+on the device that is active already. A repair with no click needs a
+way to tell a stale takeover stamp from a repin — for example the
+claim number written beside `owner`, so that a winner may take back a
+stamp made under an older claim. That is a contract change and gets
 its own ADR.
 
 ## Consequences

@@ -4668,8 +4668,22 @@ fn election_thread(
                 info!("election: registry reads recovered");
                 read_failing = false;
             }
-            let was_active = ctx.verdict.lock().unwrap().active;
-            match (verdict.active, was_active) {
+            let last = ctx.verdict.lock().unwrap().clone();
+            match (verdict.active, last.active) {
+                // "use this device" on the device that is already
+                // active (ADR-015 §3): no gate change, but an explicit
+                // act — the takeover runs again and re-stamps the
+                // election-following records. This is the manual
+                // repair when a stamp of another device took the chat
+                // responder away from the winner.
+                (true, true) if verdict.renewed(&last) => {
+                    takeover(&shared, &ctx);
+                    *ctx.verdict.lock().unwrap() = verdict;
+                    info!(
+                        "election: claim renewed — this device, still the active bao, \
+                         takes the chat responder again"
+                    );
+                }
                 (true, false) => {
                     takeover(&shared, &ctx);
                     // the snapshot moves AFTER re-arm, gate and winner

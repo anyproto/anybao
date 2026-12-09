@@ -174,7 +174,12 @@ impl Device {
     /// stamp of an existing record is `owner` alone; a standing record
     /// the store does not hold (or cannot be shown to hold: the read
     /// failed) is created whole.
+    ///
+    /// On a device that is already active this is the renewed claim:
+    /// the same stamps, and the crons keep their schedule — nothing
+    /// was missed, so nothing re-arms.
     fn takeover(&mut self, recs: Option<&[Value]>) -> Vec<Write> {
+        let renewed = self.active;
         self.active = true;
         let stored: BTreeSet<&str> = recs
             .iter()
@@ -186,7 +191,7 @@ impl Device {
             if !self.standing.contains(&t.id) {
                 continue;
             }
-            if t.kind == "cron" {
+            if t.kind == "cron" && !renewed {
                 t.next_due = None; // next tick arms forward, no fire
             }
             t.owner = self.instance.clone();
@@ -392,6 +397,25 @@ mod tests {
         }
         assert_eq!(writes.len(), dev.standing.len() + 1);
         assert!(dev.answers_chat());
+    }
+
+    #[test]
+    fn a_renewed_claim_takes_the_responder_back_and_keeps_the_cron_schedule() {
+        let (mut dev, _) = boot("peer-A", true);
+        dev.registry.get_mut("rollup").unwrap().next_due = Some(500.0);
+        // another device's stamp took the responder: this device, still
+        // active, holds no responder entry
+        let rollup = dev.registry["rollup"].clone();
+        let recs = vec![record(&rollup), responder("peer-B")];
+        assert!(!dev.answers_chat());
+        let writes = dev.step(Event::Takeover { recs: Some(&recs) });
+        assert!(dev.active && dev.answers_chat());
+        assert!(writes.contains(&Write::Set {
+            id: CHAT_WATCH_ID.into(),
+            fields: json!({"owner": "peer-A"}).as_object().unwrap().clone(),
+            why: Why::Takeover,
+        }));
+        assert_eq!(dev.registry["rollup"].next_due, Some(500.0));
     }
 
     #[test]

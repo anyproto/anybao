@@ -36,6 +36,10 @@ module triggers {
   pure val RECORDS = Set(RESPONDER, PINNED)
   /// an empty `owner`: unassigned
   pure val NOBODY = ""
+  /// how many times the user may choose a device (keeps the claim
+  /// number, and so the state space, finite): the first claim, a switch
+  /// away, a switch back, and one more click
+  pure val MAX_CLAIMS = 4
 
   /// the acts that may write `owner` (ADR-006 §4)
   pure val EXPLICIT = Set("genesis", "adopt", "takeover", "standdown", "repin")
@@ -79,6 +83,11 @@ module triggers {
     fieldScoped: bool,
     // the election winner in the devices registry
     claim: str,
+    // the number of the claim behind the winner: every "use this
+    // device" takes the next one
+    claimSeq: int,
+    // the claim number each device last acted on (took over under)
+    acted: str -> int,
     // each device's gate: the election as it last saw it
     active: str -> bool,
     // each device's registry
@@ -182,8 +191,10 @@ module triggers {
   // ---------------------------------------------------------------- machine
   // One pure function per event of `machine::Device`.
 
-  /// The election named `d` the winner: it re-stamps the responder from
-  /// the record it reads back, and holds it.
+  /// The election named `d` the winner — or named it again, under a newer
+  /// claim, while it was active ("use this device" on the active device):
+  /// it re-stamps the responder from the record it reads back, and holds
+  /// it.
   pure def takeover(st: State, d: str, slot: int): State = {
     val v = view(st, d, RESPONDER)
     val st1 = commit(st, d, slot, {
@@ -196,6 +207,7 @@ module triggers {
       active: st2.active.set(d, true),
       dirty: st2.dirty.set(d, true),
       tookAt: st2.tookAt.set(d, st.seen.get(d)),
+      acted: st2.acted.set(d, st.claimSeq),
     }
   }
 
@@ -299,6 +311,8 @@ module triggers {
   pure def start(scoped: bool): State = settle({
     fieldScoped: scoped,
     claim: INITIAL,
+    claimSeq: 1,
+    acted: DEVICES.mapBy(d => if (d == INITIAL) 1 else 0),
     active: DEVICES.mapBy(d => d == INITIAL),
     reg: DEVICES.mapBy(d => RECORDS.mapBy(r => EMPTY)),
     dirty: DEVICES.mapBy(d => true),
@@ -315,13 +329,19 @@ module triggers {
   /// the design before 2026-12-09: whole-record writes
   action initWholeRecord = s' = start(false)
 
+  /// The user chooses device `d` ("use this device") — also when `d` is
+  /// the winner already: the registry takes the claim either way.
   action switchTo(d: str): bool = all {
-    s.claim != d,
-    s' = settle({ ...s, claim: d }),
+    s.claimSeq < MAX_CLAIMS,
+    s' = settle({ ...s, claim: d, claimSeq: s.claimSeq + 1 }),
   }
 
+  /// `d` learns that it is the winner: a flip from standby, or a newer
+  /// claim than the one it acted on (the renewed claim, ADR-015 §3).
   action takeoverBy(d: str, slot: int): bool = all {
-    s.claim == d, not(s.active.get(d)), slots(s, d).contains(slot),
+    s.claim == d,
+    not(s.active.get(d)) or s.acted.get(d) < s.claimSeq,
+    slots(s, d).contains(slot),
     s' = settle(takeover(s, d, slot)),
   }
 
@@ -424,11 +444,12 @@ module triggers {
     Switch, Takeover, StandDown, Reconcile, ChatStart, RunFinished, SetEnabled, Repin, Deliver,
   }
 
-  // The exhaustive check (`make model-check`) needs a finite state space,
-  // so it bounds the writes: once the store holds more than `limit`
-  // changes no device writes again, but delivery, switches and a
-  // reconcile that writes nothing go on — every trace still runs to its
-  // settled end.
+  // The exhaustive check (`make model-check`) needs a finite state space
+  // of a size CI can walk, so it bounds two things. The writes: once the
+  // store holds more than `limit` changes no device writes again, but
+  // delivery and a reconcile that writes nothing go on — every trace
+  // still runs to its settled end. The clicks: the claim number stops at
+  // `clicks`.
 
   action ReconcileQuiet = {
     nondet d = DEVICES.oneOf()
@@ -439,14 +460,19 @@ module triggers {
     }
   }
 
-  action stepWithin(limit: int): bool = any {
-    all { s.changes.keys().size() <= limit, step },
-    all { s.changes.keys().size() > limit, any { Switch, Deliver, ReconcileQuiet } },
+  action stepWithin(limit: int, clicks: int): bool = any {
+    all { s.claimSeq < clicks, Switch },
+    all {
+      s.changes.keys().size() <= limit,
+      any { Takeover, StandDown, Reconcile, ChatStart, RunFinished, SetEnabled, Repin, Deliver },
+    },
+    all { s.changes.keys().size() > limit, any { Deliver, ReconcileQuiet } },
   }
 
-  /// From the very start, 3 writes: every interleaving of the first
-  /// adoption with a switch, a repin, a late delivery.
-  action stepFromStart = stepWithin(4)
+  /// From the very start, 3 writes and 2 clicks: every interleaving of
+  /// the first adoption with a switch, a switch back or a renewed claim,
+  /// a repin, a late delivery.
+  action stepFromStart = stepWithin(4, 3)
 
   /// The account after `adoptionTest`: the initial winner holds both
   /// records and the other device knows it.
@@ -454,17 +480,20 @@ module triggers {
   action initAdopted = s' = ADOPTED
   action initAdoptedWholeRecord = s' = { ...ADOPTED, fieldScoped: false }
 
-  /// From the adopted account, 3 writes: the 2026-12-09 incident needs two
-  /// (a run stamp, a takeover), a full switch needs three.
-  action stepFromAdopted = stepWithin(6)
+  /// From the adopted account, 2 writes and 2 clicks. The 2026-12-09
+  /// incident needs a run stamp, a takeover and one click; a switch away
+  /// and back needs two takeovers and two clicks.
+  action stepFromAdopted = stepWithin(5, 3)
 
   // ------------------------------------------------------------- properties
 
-  /// `d` is the winner, knows it, has received every change and has
-  /// reconciled since: nothing is left for it to do on its own.
+  /// `d` is the winner, knows it, has acted on the newest claim, has
+  /// received every change and has reconciled since: nothing is left for
+  /// it to do on its own.
   def settled(d: str): bool = and {
     s.claim == d,
     s.active.get(d),
+    s.acted.get(d) == s.claimSeq,
     not(s.dirty.get(d)),
     s.seen.get(d) == s.changes.keys(),
   }
@@ -504,6 +533,7 @@ module triggers {
   /// reconciled
   val quiet = DEVICES.forall(d => and {
     s.active.get(d) == (s.claim == d),
+    s.claim == d implies s.acted.get(d) == s.claimSeq,
     not(s.dirty.get(d)),
     s.seen.get(d) == s.changes.keys(),
   })
@@ -592,11 +622,16 @@ module triggers {
       .expect(and { settled("B"), holdsResponder("B"), safety })
 
   /// KNOWN GAP (ADR-037 §5) — a switch away and back, while the first
-  /// device never learned of the switch away. It stays active, so it does
-  /// no takeover and writes nothing; the other device's takeover stamp
-  /// then reaches it and it gives the responder up. It answers again only
-  /// when the other device stands down. The shipped invariant allows this
-  /// (the stamp is an explicit act); the stricter rule does not.
+  /// device never learned of the switch away. The click on it is a renewed
+  /// claim, so it re-stamps the responder; but that stamp and the other
+  /// device's takeover stamp are concurrent, and the store may rank the
+  /// other one higher. Then the winner gives the responder up. The shipped
+  /// invariant allows this (the other stamp is an explicit act); the
+  /// stricter rule does not.
+  ///
+  /// THE REPAIR — a second click, once the other stamp has arrived: the
+  /// renewed claim stamps again, now after everything, and the winner
+  /// answers.
   run switchBackTest =
     init
       .then(reconcileBy("A", 2))
@@ -604,12 +639,30 @@ module triggers {
       .then(deliverTo("B", 3))
       .then(switchTo("B"))
       .then(takeoverBy("B", 4))    // A is asleep: it never sees this claim
-      .then(switchTo("A"))         // back, before A polled
+      .then(switchTo("A"))         // back, before A learned of it
+      .then(takeoverBy("A", 4))    // the renewed claim, ranked BELOW B's stamp
       .then(deliverTo("A", 4))     // B's takeover stamp arrives at A
-      .then(reconcileBy("A", 5))
+      .then(reconcileBy("A", 6))
       .expect(and {
         settled("A"), not(holdsResponder("A")),
         safety,
         not(settledWinnerAnswersUnlessRepinned),
       })
+      .then(switchTo("A"))         // the user sees it and clicks again
+      .then(takeoverBy("A", 6))
+      .then(reconcileBy("A", 7))
+      .expect(and {
+        settled("A"), holdsResponder("A"),
+        safety, settledWinnerAnswersUnlessRepinned,
+      })
+
+  /// A click on the device that is already active, with nothing wrong, is
+  /// harmless: one more stamp of its own id.
+  run renewedClaimTest =
+    init
+      .then(reconcileBy("A", 2))
+      .then(switchTo("A"))
+      .then(takeoverBy("A", 4))
+      .then(reconcileBy("A", 5))
+      .expect(and { settled("A"), holdsResponder("A"), safety })
 }
