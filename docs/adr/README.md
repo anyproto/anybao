@@ -50,6 +50,7 @@ line a future reader would "fix" (e.g. the NUL separator note).
 | 034 | Run activity stream — self-describing `bao.run.*` events for the chat UI (plain line + extended mode) | Accepted |
 | 035 | Semantic refs — names for the ids a conversation touched, derived from the trace at run start; short handles on the wire to the model | Accepted |
 | 036 | Credential grants and `admit` rules — a managed credential declares what its tokens may do | Proposed |
+| 037 | The trigger state machine — a pure crate (`anyrt-triggers`), a Quint model, and a replay that binds them | Proposed |
 
 **Design phase complete (2026-07-07): ADRs 001–007 accepted; 008
 accepted 2026-07-17.** Implementation followed the

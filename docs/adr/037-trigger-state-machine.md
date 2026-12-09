@@ -1,0 +1,190 @@
+# ADR-037: The trigger state machine — a pure crate, a Quint model, and a replay that binds them
+
+Status: **Proposed** (2026-12-09, not accepted)
+Date: 2026-12-09
+Builds on: ADR-006 §4 (triggers, field-scoped writes), ADR-015
+(active-instance election), ADR-018 §3 (the chat responder is a
+trigger record)
+Amends: ADR-006 §4 (where the write rule is decided)
+
+## Context
+
+On 2026-12-09 bao was silent for 1.5 hours on the device the user
+worked on. The device had won the election by a manual switch, and it
+did not own the chat responder. The cause was not in one function. It
+was in how three things meet:
+
+1. **What a device writes.** The previous active device wrote the
+   whole `chat-watch` record when it started a conversation, `owner`
+   included.
+2. **How the store merges.** The CRDT keeps one version per field, and
+   it orders concurrent changes by change id, not by time. The old
+   write and the new winner's takeover write were concurrent; the old
+   one won.
+3. **What a device does next.** The reconcile never adopts a record
+   that another device owns. Nothing gave the responder back.
+
+The fix (field-scoped writes, ADR-006 §4) is a rule about every write
+of every device. Two things made that rule hard to keep:
+
+- The decisions lived in `serve.rs`, between HTTP calls, mutexes and
+  threads. No test could call "takeover" without a server.
+- No test could put a late write next to a switch. The failure needs
+  two devices, a delay and an unlucky order. A unit test of one device
+  does not have them.
+
+## Decision
+
+Take the decisions out of the runtime, into a crate that can do no
+I/O. Describe the same decisions, and the world around them, in a
+Quint model. Check the model. Replay the model against the crate.
+
+### 1. `anyrt-triggers`: the pure trigger core
+
+`runtime/crates/triggers`, a workspace member, re-exported as
+`anyrt::triggers`. It holds the trigger definition and its record
+form, the scheduler, the dataset reconcile, the health pass, the
+standing built-ins and the device state machine (§2).
+
+- **No I/O crate may enter its dependencies.** Today: `serde_json`,
+  `cron`, `chrono`, `tracing`. `tracing` is the one side channel (two
+  warn lines); without a subscriber it does nothing.
+- **Time is an argument.** Every function takes `now`. The cron walk
+  starts at `now` (`next_due_after`), never at the wall clock.
+  `Scheduler` still carries the runtime's injected clock, for the
+  ticker's due computation.
+- What needs the runtime stays in `anyrt::triggers`: `RunResult`, the
+  event delivery state, the chat watcher.
+
+### 2. The machine: `machine::Device`
+
+One device's trigger state — its peer id, its election gate, its
+registry — and one entry point:
+
+```rust
+fn step(&mut self, ev: Event) -> Vec<Write>
+```
+
+| `Event` | from |
+|---|---|
+| `Takeover { recs }` | the election thread, on a flip to active; `recs` is the records read for it |
+| `StandDown` | the election thread, on a flip to standby |
+| `Reconcile { recs, now }` | the ticker, every pass |
+| `ChatStart { now }` | the chat watch, on a new conversation |
+| `RunFinished { id, status, now }` | the ticker and the event sources, after a run |
+| `Patch` / `Enable` / `Disable` | the control plane |
+
+A `Write` is `Create` (a whole record — creation only) or `Set` (some
+fields of an existing record, with the act behind it: `Why`). The
+write rule of ADR-006 §4 is decided here and nowhere else: `owner` is
+written alone, by `Adopt`, `Takeover` and `StandDown` only.
+
+`serve.rs` is the shell. It reads records, feeds events, performs the
+writes (`drive`). It holds the device lock across the writes of a
+step: the next reconcile must read a record the step already stamped,
+or it would evict an entry the step just adopted. The election thread
+still decides a flip from its own verdict; the device's gate follows
+through `Takeover` and `StandDown`.
+
+### 3. The model: `runtime/model/spec/triggers.qnt`
+
+Two devices, two records (the chat responder and one pinned user
+trigger), and the world:
+
+- **The store.** Each change names the fields it sets. A device's view
+  of a field is the change with the highest rank among those it has
+  received. A new change takes any rank above everything its writer
+  had seen. So concurrent changes can land in either order. The real
+  order (any-sync: topological, concurrent siblings by change id) is
+  one such choice; the model allows all of them.
+- **Delivery.** A change reaches another device at any later step, or
+  never.
+- **The election.** The claim moves only by a switch. A device learns
+  of it when it polls, at any later step.
+- **The user.** A repin: an `owner` write from a client of any device.
+
+Each `Event` of §2 is one action of the model. A state flag keeps the
+whole-record design (writes that carry every field) in the model, so
+the checks can show that the properties catch it.
+
+Not modelled: the standing built-ins (code-owned; their records are
+display only), record deletion, definition edits, the circuit breaker,
+cron timing. Unit tests cover those paths of the machine.
+
+### 4. The properties and the checks
+
+| property | says |
+|---|---|
+| `ownerByExplicitAct` | in every device's view, the change that decides `owner` is an adopt, a takeover, a stand-down or a repin |
+| `settledWinnerAnswers` | a winner that knows it won, has received every change and has reconciled, holds the responder — unless an explicit act that it had not seen when it became active gave the responder to another device |
+| `oneResponderWhenQuiet` | when every device knows the election result and has received and reconciled everything, at most one holds the responder |
+
+`make model-check` (needs `quint` and a JDK):
+
+1. `quint typecheck`, then `quint test`: the scripted runs. Among them
+   the incident, step for step, under both designs — the whole-record
+   design loses the responder, the field-scoped design keeps it.
+2. `quint run`: random simulation, 20,000 traces of 30 steps.
+3. `quint verify --backend tlc`: **every** reachable state of two
+   bounded models. From the start, with at most 3 writes (373 thousand
+   states). From the adopted account, with at most 3 more writes (674
+   thousand states) — the incident needs two. A bound stops writes
+   only; delivery, switches and reconciles go on, so each trace runs
+   to its settled end.
+4. The same check on the whole-record design, which must report a
+   violation. That line is the model's own regression test.
+
+This is exhaustive within the bounds and random beyond them. It is not
+a proof for traces of any length: that needs an inductive invariant,
+which this ADR does not provide.
+
+`make test-model`: quint-connect asks `quint run --mbt` for random
+traces (500 of 30 steps) and replays each through real `Device`
+values. The test holds a mirror of the model's world. After every step
+it compares, per device, the gate, the registry and the view of every
+record. A machine that writes a field the model does not write fails
+here; so does one that holds a trigger the model does not hold. A
+failure prints its seed (`QUINT_SEED=<seed> make test-model`).
+
+Both targets are part of `make test`. CI runs them in the `model` job,
+with `quint` from npm at the version the flake pins.
+
+### 5. Known gap: a switch away and back
+
+The model finds one trace that the shipped rule allows and a user
+would call a failure (`switchBackTest`):
+
+1. A is active and holds the responder. A sleeps.
+2. The user switches to B. B takes over and stamps `owner = B`.
+3. The user goes back to A and switches to A before A learned of the
+   claim of B. A was active all along, so it does no takeover and
+   writes nothing.
+4. The stamp of B reaches A. A reads a record owned by another device
+   and gives the responder up.
+5. A answers again only after B polls and stands down. If B sleeps,
+   bao is silent on A.
+
+`settledWinnerAnswers` holds here: the stamp of B is an explicit act
+that A had not seen. The stricter property
+`settledWinnerAnswersUnlessRepinned` does not hold; the spec keeps it,
+unchecked, with the trace that breaks it. Closing the gap needs a way
+to tell a stale takeover stamp from a repin — for example the election
+claim sequence written beside `owner`, so that a winner may take back
+a stamp made under an older claim. That is a contract change and gets
+its own ADR.
+
+## Consequences
+
+- A new trigger decision is a change in three places, kept in step by
+  the replay: the machine, the model action, the driver arm in
+  `runtime/model/tests/replay.rs`.
+- `runtime/` is a Cargo workspace. `anyrt` gains one path dependency,
+  so an embedder that builds `anyrt` with a locked lock file (any-ui)
+  needs the `anyrt-triggers` entry in its lock.
+- `runtime/model` is outside the workspace and has its own lock:
+  quint-connect and its dependencies never enter `runtime/Cargo.lock`
+  (a reviewed license input, and what embedders resolve).
+- The flake's dev shell carries `quint`. `make test` needs it.
+- Outside the flake's shell, the first exhaustive check downloads the
+  Apalache distribution (which ships TLC) into `~/.quint`; CI caches
+  it.

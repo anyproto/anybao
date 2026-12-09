@@ -26,10 +26,10 @@ runtime-shell: kernel
 api-drift: runtime      ## vendored openapi vs coverage manifest (nonzero on drift)
 	./runtime/target/release/anyrt drift
 
-runtime-check: kernel     ## clippy + fmt gate for runtime/ (both feature sets)
-	cargo clippy --manifest-path runtime/Cargo.toml -- -D warnings
+runtime-check: kernel     ## clippy + fmt gate for runtime/ (both feature sets, every workspace crate)
+	cargo clippy --workspace --manifest-path runtime/Cargo.toml -- -D warnings
 	cargo clippy --features shell --manifest-path runtime/Cargo.toml -- -D warnings
-	cargo fmt --manifest-path runtime/Cargo.toml --check
+	cargo fmt --all --manifest-path runtime/Cargo.toml --check
 
 # Runtime unit tests for one feature set: `make test-runtime` (default
 # features) or `make test-runtime FEATURES=shell` (the shell effects +
@@ -37,6 +37,7 @@ runtime-check: kernel     ## clippy + fmt gate for runtime/ (both feature sets)
 # one, the superset.
 test-runtime: kernel
 	cargo test $(if $(FEATURES),--features $(FEATURES)) --manifest-path runtime/Cargo.toml
+	cargo test -p anyrt-triggers --manifest-path runtime/Cargo.toml
 
 # Full offline suite: build the kernel, cargo unit tests, then the
 # guest-module + wire pytest (rt_e2e needs the release binary — build it

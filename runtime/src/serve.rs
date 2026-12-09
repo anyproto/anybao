@@ -16,12 +16,12 @@ use crate::routes::Classifier;
 use crate::runner::{run_program, Cage, RunOutcome};
 use crate::trace::TraceWriter;
 use crate::tracestore::TraceStore;
+use crate::triggers::machine::{Device, Event, Why, Write};
 use crate::triggers::{
     chat_watch_trigger, desired_event_sources, event_args, event_source, event_space,
-    finished_run_fields, health_pass, is_chat_watch, owned_chat_watch, reconcile_registry,
-    record_to_trigger, rollup, standing_triggers, trigger_fields, trigger_to_record, ChatInput,
+    is_chat_watch, owned_chat_watch, rollup, standing_triggers, trigger_to_record, ChatInput,
     EventSource, LiveRun, RunResult, Scheduler, Trigger, WatchAction, Watcher, CHAT_MESSAGES,
-    CHAT_WATCH_ID, OWNER_FIELD, RUN_FIELDS,
+    CHAT_WATCH_ID,
 };
 use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
@@ -1651,7 +1651,9 @@ impl crate::oauth::SecretPersist for ServeSecretStore {
 }
 
 struct Shared {
-    triggers: Mutex<BTreeMap<String, Trigger>>,
+    /// the trigger state machine (ADR-037): the registry and the
+    /// election gate change only through `Device::step`
+    device: Mutex<Device>,
     scheduler: Mutex<Scheduler>,
     watcher: Mutex<Watcher>,
     /// User texts awaiting readiness (ADR-009 §8): snapshot backlog,
@@ -1977,8 +1979,8 @@ fn presence_thread(
         let mut st = PresenceLoop::default();
         let mut answering = NotAnsweringLog::default();
         let role_now = || {
-            let reg = shared.triggers.lock().unwrap();
-            beat_role(&shared, &reg, &ctx)
+            let dev = shared.device.lock().unwrap();
+            beat_role(&shared, &dev.registry, &ctx)
         };
         loop {
             sliced_sleep(Duration::from_secs_f64(STATUS_POLL_S), &stop);
@@ -2889,25 +2891,18 @@ fn boot_on_space(
     let boot_active = election.verdict.active;
     let mut sched = Scheduler::new(&instance, Box::new(now_s));
     sched.arm();
-    let mut registry = BTreeMap::new();
     // The standing built-ins follow the ELECTION, not a pin: a standby
     // boot seeds them ownerless (not runnable) and takeover stamps
     // them; device-pinned records are the ticker's reconcile job.
-    let standing_owner = if boot_active { instance.as_str() } else { "" };
-    for t in standing_triggers(&space, &chat, standing_owner) {
-        if boot_active {
-            client.upsert_record(
-                &space,
-                &anchor,
-                &stores.triggers_ds,
-                &t.id,
-                &trigger_to_record(&t),
-            )?;
-        }
-        registry.insert(t.id.clone(), t);
-    }
+    let (device, boot_writes) = Device::boot(
+        &instance,
+        boot_active,
+        standing_triggers(&space, &chat, ""),
+        &chat_watch_id,
+    );
+    write_triggers(&client, &space, &anchor, &stores.triggers_ds, &boot_writes)?;
     let shared = Arc::new(Shared {
-        triggers: Mutex::new(registry),
+        device: Mutex::new(device),
         scheduler: Mutex::new(sched),
         watcher: Mutex::new(Watcher::new(&cfg.agent_name)),
         backlog: Mutex::new(Vec::new()),
@@ -4339,7 +4334,6 @@ fn trigger_ticker(
                     }
                 }
             }
-            let active = ctx.verdict.lock().unwrap().active;
             if answers_chat(&shared) {
                 // answer user messages deferred while overlays were syncing
                 let deferred: Vec<ChatInput> = std::mem::take(&mut *shared.backlog.lock().unwrap());
@@ -4371,38 +4365,35 @@ fn trigger_ticker(
                         info!("agent_triggers reconcile recovered");
                         reconcile_failing = false;
                     }
-                    let instance = shared.scheduler.lock().unwrap().instance_id().to_string();
-                    let standing: std::collections::BTreeSet<String> =
-                        standing_triggers(&ctx.space, "", "")
-                            .into_iter()
-                            .map(|t| t.id)
-                            .collect();
-                    let stamp = {
-                        let mut reg = shared.triggers.lock().unwrap();
-                        reconcile_registry(&mut reg, &recs, &instance, active, &standing)
-                    };
-                    for t in &stamp {
-                        write_trigger_fields(&ctx, t, OWNER_FIELD);
-                        info!("trigger adopted from dataset: {:?} ({})", t.id, t.kind);
-                    }
-                    // health pass: mark enabled-but-inert definitions on
-                    // their records (and clear the marks once fixed)
-                    let marked = {
-                        let mut reg = shared.triggers.lock().unwrap();
-                        let sched = shared.scheduler.lock().unwrap();
-                        health_pass(&sched, &mut reg, &standing)
-                    };
-                    for t in &marked {
-                        write_trigger_fields(&ctx, t, &["lastStatus"]);
+                    // adopt stamps, then the health pass: enabled-but-
+                    // inert definitions get marked on their records
+                    // (and the marks cleared once fixed)
+                    let writes = drive(
+                        &shared,
+                        &ctx,
+                        Event::Reconcile {
+                            recs: &recs,
+                            now: now_s(),
+                        },
+                    );
+                    for w in &writes {
+                        if let Write::Set {
+                            id,
+                            why: Why::Adopt,
+                            ..
+                        } = w
+                        {
+                            info!("trigger adopted from dataset: {id:?}");
+                        }
                     }
                     reconcile_event_sources(&shared, &ctx, &stop);
                 }
             }
             let due: Vec<Trigger> = {
-                let mut reg = shared.triggers.lock().unwrap();
+                let mut dev = shared.device.lock().unwrap();
                 let sched = shared.scheduler.lock().unwrap();
                 let mut out = Vec::new();
-                for t in reg.values_mut() {
+                for t in dev.registry.values_mut() {
                     if t.kind == "cron" && sched.cron_due(t) {
                         out.push(t.clone());
                         sched.advance_cron(t);
@@ -4443,32 +4434,73 @@ fn run_trigger_program(ctx: &RunCtx, trigger_id: &str, program: &str, args: &Val
 }
 
 /// Run bookkeeping (ADR-006 §4): the breaker + scheduler state on the
-/// registry entry, the run fields written to the record
-/// (`finished_run_fields`). Run history is the `agent_runs` summary
-/// the run itself published (ADR-023 §8). A no-op if the trigger was
-/// evicted mid-run.
+/// registry entry and the run fields on the record, decided by the
+/// machine. Run history is the `agent_runs` summary the run itself
+/// published (ADR-023 §8). A no-op if the trigger was evicted mid-run.
 fn finish_run(shared: &Shared, ctx: &RunCtx, trigger_id: &str, rr: &RunResult) {
-    let mut reg = shared.triggers.lock().unwrap();
-    let Some(live) = reg.get_mut(trigger_id) else {
-        return;
-    };
-    let sched = shared.scheduler.lock().unwrap();
-    sched.record_run(live, rr);
-    write_trigger_fields(ctx, live, &finished_run_fields(live));
+    drive(
+        shared,
+        ctx,
+        Event::RunFinished {
+            id: trigger_id,
+            status: &rr.status,
+            now: now_s(),
+        },
+    );
 }
 
-/// A field-scoped write of an existing trigger record (ADR-006 §4):
-/// only `keys`, each with its own CRDT version — so a write never
-/// carries a stale `owner` (or any other field it did not change) over
-/// a concurrent write. Whole-record writes are for creation only.
-fn write_trigger_fields(ctx: &RunCtx, t: &Trigger, keys: &[&str]) {
-    let _ = ctx.client.set_record_fields(
+/// Feed one event to the trigger machine (ADR-037) and perform the
+/// record writes it returns. The device lock is held across the
+/// writes: the ticker's next reconcile must read a record this step
+/// already stamped, or it would evict an entry the step just adopted.
+/// A failed write is dropped — the dataset is the source of truth and
+/// the next reconcile converges on it.
+fn drive(shared: &Shared, ctx: &RunCtx, ev: Event) -> Vec<Write> {
+    step_and_write(&mut shared.device.lock().unwrap(), ctx, ev)
+}
+
+/// `drive` for a caller that already holds the device lock.
+fn step_and_write(dev: &mut Device, ctx: &RunCtx, ev: Event) -> Vec<Write> {
+    let writes = dev.step(ev);
+    let _ = write_triggers(
+        &ctx.client,
         &ctx.space,
         &ctx.anchor,
         &ctx.triggers_ds,
-        &t.id,
-        &trigger_fields(t, keys),
+        &writes,
     );
+    writes
+}
+
+/// Perform the machine's record writes (ADR-006 §4): a `Create` is the
+/// whole record, a `Set` only its fields — each with its own CRDT
+/// version, so it never carries a field it did not change over a
+/// concurrent write. Every write is tried; the first error returns.
+fn write_triggers(
+    client: &Client,
+    space: &str,
+    anchor: &str,
+    dataset: &str,
+    writes: &[Write],
+) -> Result<()> {
+    let mut first: Option<AnyError> = None;
+    for w in writes {
+        let res = match w {
+            Write::Create { id, record } => {
+                client.upsert_record(space, anchor, dataset, id, record)
+            }
+            Write::Set { id, fields, .. } => {
+                client.set_record_fields(space, anchor, dataset, id, fields)
+            }
+        };
+        if let Err(e) = res {
+            first.get_or_insert(e);
+        }
+    }
+    match first {
+        Some(e) => Err(e.into()),
+        None => Ok(()),
+    }
 }
 
 // --- event sources (ADR-018 §2) ------------------------------------------------
@@ -4481,9 +4513,8 @@ fn write_trigger_fields(ctx: &RunCtx, t: &Trigger, keys: &[&str]) {
 /// get their thread stopped.
 fn reconcile_event_sources(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, stop: &Arc<AtomicBool>) {
     let desired = {
-        let reg = shared.triggers.lock().unwrap();
-        let instance = shared.scheduler.lock().unwrap().instance_id().to_string();
-        desired_event_sources(&reg, &instance, &ctx.space)
+        let dev = shared.device.lock().unwrap();
+        desired_event_sources(&dev.registry, &dev.instance, &ctx.space)
     };
     let mut live = shared.event_sources.lock().unwrap();
     let stale: Vec<(String, String)> = live
@@ -4578,10 +4609,10 @@ fn fire_event(shared: &Shared, ctx: &RunCtx, space: &str, object_id: &str, recor
         return;
     }
     let targets: Vec<Trigger> = {
-        let reg = shared.triggers.lock().unwrap();
-        let instance = shared.scheduler.lock().unwrap().instance_id().to_string();
-        reg.values()
-            .filter(|t| t.owner == instance && t.enabled && !is_chat_watch(&t.id))
+        let dev = shared.device.lock().unwrap();
+        dev.registry
+            .values()
+            .filter(|t| t.owner == dev.instance && t.enabled && !is_chat_watch(&t.id))
             .filter(|t| matches!(event_source(t), Some((CHAT_MESSAGES, oid)) if oid == object_id))
             .filter(|t| event_space(t, &ctx.space) == space)
             .cloned()
@@ -4653,30 +4684,11 @@ fn election_thread(
                     // the new active device answers these; in-flight
                     // runs finish on their own (never interrupt a turn)
                     shared.backlog.lock().unwrap().clear();
-                    // the standing built-ins follow the election: drop
-                    // their local ownership so they stop firing here
-                    // (the new winner's takeover stamps the records —
-                    // no write from the loser, no race). Device-pinned
+                    // the standing built-ins stop firing here and the
+                    // chat responder is released on its record — the
+                    // one stand-down write (ADR-018 §3). Device-pinned
                     // records stay runnable — that's the pin.
-                    let standing: std::collections::BTreeSet<String> =
-                        standing_triggers(&ctx.space, "", "")
-                            .into_iter()
-                            .map(|t| t.id)
-                            .collect();
-                    let mut reg = shared.triggers.lock().unwrap();
-                    for t in reg.values_mut() {
-                        if standing.contains(&t.id) {
-                            t.owner.clear();
-                        }
-                    }
-                    // the chat responder is released for real — owner
-                    // cleared ON THE RECORD (the one stand-down write,
-                    // ADR-018 §3): a local-only evict would be undone by
-                    // the next reconcile, which still reads our peer id
-                    if let Some(mut t) = reg.remove(&shared.chat_watch_id) {
-                        t.owner.clear();
-                        write_trigger_fields(&ctx, &t, OWNER_FIELD);
-                    }
+                    drive(&shared, &ctx, Event::StandDown);
                     info!("election: stand-down — {}", verdict.describe());
                 }
                 // no gate change; the claim holder may still have moved
@@ -4689,99 +4701,38 @@ fn election_thread(
     })
 }
 
-/// Takeover prep (ADR-015 §3), run BEFORE the gate flips. Only the
-/// STANDING built-ins move with the election: re-arm their crons
-/// strictly forward (a missed occurrence while standby does not exist
-/// — the ADR-006 §4 cold-sync rule; prevents the wake-and-replay
-/// burst), stamp + publish the records the standby boot skipped.
-/// Device-pinned records never move on an election flip — they were
-/// firing here all along (or belong to another device).
-///
-/// Every stamp of an existing record writes `owner` alone (ADR-006
-/// §4): a whole-record write here would race the old winner's last
-/// bookkeeping writes field by field and could lose `owner` to them.
-/// Only a standing record the store does not hold yet is written whole.
+/// Takeover prep (ADR-015 §3), run BEFORE the gate flips: read the
+/// trigger records, then let the machine move the election-following
+/// set — the standing built-ins re-arm strictly forward (a missed
+/// occurrence while standby does not exist — the ADR-006 §4 cold-sync
+/// rule; prevents the wake-and-replay burst) and the chat responder
+/// is re-stamped (ADR-018 §3). Device-pinned records never move on an
+/// election flip. A failed read still takes the standing set over;
+/// the responder then waits for the next flip.
 fn takeover(shared: &Shared, ctx: &RunCtx) {
-    let instance = shared.scheduler.lock().unwrap().instance_id().to_string();
-    let standing: std::collections::BTreeSet<String> = standing_triggers(&ctx.space, "", "")
-        .into_iter()
-        .map(|t| t.id)
-        .collect();
     let recs = ctx
         .client
         .query(&ctx.space, &ctx.anchor, &ctx.triggers_ds, &json!({}))
         .ok();
-    let stored: std::collections::BTreeSet<String> = recs
-        .iter()
-        .flatten()
-        .filter_map(|r| r.get("id").and_then(|v| v.as_str()).map(str::to_string))
-        .collect();
-    let mut reg = shared.triggers.lock().unwrap();
-    for t in reg.values_mut() {
-        if !standing.contains(&t.id) {
-            continue;
-        }
-        if t.kind == "cron" {
-            t.next_due = None; // next tick arms forward, no fire
-        }
-        t.owner = instance.clone();
-        if recs.is_some() && stored.contains(&t.id) {
-            write_trigger_fields(ctx, t, OWNER_FIELD);
-        } else {
-            // absent (or unknown: the read failed) — create it whole
-            let _ = ctx.client.upsert_record(
-                &ctx.space,
-                &ctx.anchor,
-                &ctx.triggers_ds,
-                &t.id,
-                &trigger_to_record(t),
-            );
-        }
-    }
-    // the chat responder follows the election too (ADR-018 §3): the
-    // new winner re-stamps the record — an explicit write, and the
-    // newest explicit act wins over an earlier repin. The record is
-    // read back rather than taken from the registry: a standby never
-    // held it (foreign-owned → not adopted).
-    let Some(recs) = recs else {
-        return;
-    };
-    for rec in recs {
-        let Some(id) = rec.get("id").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        if id != shared.chat_watch_id {
-            continue;
-        }
-        if let Some(mut t) = record_to_trigger(id, &rec) {
-            t.owner = instance.clone();
-            write_trigger_fields(ctx, &t, OWNER_FIELD);
-            reg.insert(id.to_string(), t);
-        }
-    }
+    drive(
+        shared,
+        ctx,
+        Event::Takeover {
+            recs: recs.as_deref(),
+        },
+    );
 }
 
 /// Does this device answer chat right now — own the enabled
 /// chat-responder record (ADR-018 §3)?
 fn answers_chat(shared: &Shared) -> bool {
-    let reg = shared.triggers.lock().unwrap();
-    let instance = shared.scheduler.lock().unwrap().instance_id().to_string();
-    owned_chat_watch(&reg, &instance).is_some()
+    shared.device.lock().unwrap().answers_chat()
 }
 
 /// A conversation start counts as one "run" on the responder's rollup
 /// (no per-message run records — turns are logged as agent_turns).
 fn note_chat_start(shared: &Shared, ctx: &RunCtx) {
-    let mut reg = shared.triggers.lock().unwrap();
-    let Some(t) = reg.get_mut(&shared.chat_watch_id) else {
-        return;
-    };
-    t.last_run_at = Some(now_s());
-    t.last_status = Some("ok".into());
-    t.consecutive_failures = 0;
-    // the run fields only: this write never carries the responder's
-    // `owner` over a concurrent switch or repin (ADR-006 §4)
-    write_trigger_fields(ctx, t, RUN_FIELDS);
+    drive(shared, ctx, Event::ChatStart { now: now_s() });
 }
 
 /// The id of the chat-responder record, when the store holds one.
@@ -4921,7 +4872,17 @@ fn handle_control(
     body: &str,
 ) -> Result<Value> {
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
-    let mut reg = shared.triggers.lock().unwrap();
+    let mut dev = shared.device.lock().unwrap();
+    // a mutating route: the machine decides the write, then the
+    // response is the entry as it stands
+    let mutate = |dev: &mut Device, id: &str, ev: Event| -> Result<Value> {
+        dev.registry.get(id).context("trigger not found")?;
+        step_and_write(dev, ctx, ev);
+        dev.registry
+            .get(id)
+            .map(trigger_to_record)
+            .context("trigger not found")
+    };
     match (method, parts.as_slice()) {
         // presence observability (ADR-025 §7): exactly what the next
         // beat would carry + the scheduler state, for "is it beating?"
@@ -4929,7 +4890,7 @@ fn handle_control(
             let run = current_run(&ctx.live_runs.lock().unwrap());
             let state = if run.is_some() { "working" } else { "idle" };
             Ok(json!({
-                "envelope": status_envelope(&presence_identity(ctx), &ctx.status, run, state, &beat_role(shared, &reg, ctx), now_s()),
+                "envelope": status_envelope(&presence_identity(ctx), &ctx.status, run, state, &beat_role(shared, &dev.registry, ctx), now_s()),
                 "beatSec": STATUS_BEAT_S,
             }))
         }
@@ -4965,9 +4926,9 @@ fn handle_control(
             on_break(run_id, &live, hard);
             Ok(json!({"run": run_id, "hard": hard}))
         }
-        ("GET", ["triggers"]) => Ok(Value::Array(reg.values().map(rollup).collect())),
+        ("GET", ["triggers"]) => Ok(Value::Array(dev.registry.values().map(rollup).collect())),
         ("GET", ["triggers", id]) => {
-            let t = reg.get(*id).context("trigger not found")?;
+            let t = dev.registry.get(*id).context("trigger not found")?;
             Ok(json!({"id": t.id})
                 .as_object()
                 .cloned()
@@ -4998,37 +4959,17 @@ fn handle_control(
         // the dataset is the source of truth — a registry-only edit
         // would be reverted by the next reconcile tick).
         ("PATCH", ["triggers", id]) => {
-            let t = reg.get_mut(*id).context("trigger not found")?;
+            dev.registry.get(*id).context("trigger not found")?;
             let patch: Map<String, Value> = serde_json::from_str(body)?;
-            let mut fields: Vec<&str> = Vec::new();
-            if let Some(spec) = patch.get("spec") {
-                t.spec = spec.clone();
-                t.next_due = None; // re-arm forward on the new schedule
-                fields.push("spec");
-            }
-            if let Some(en) = patch.get("enabled").and_then(|v| v.as_bool()) {
-                t.enabled = en;
-                fields.push("enabled");
-            }
-            if !fields.is_empty() {
-                write_trigger_fields(ctx, t, &fields);
-            }
-            Ok(trigger_to_record(t))
+            let ev = Event::Patch {
+                id,
+                spec: patch.get("spec"),
+                enabled: patch.get("enabled").and_then(|v| v.as_bool()),
+            };
+            mutate(&mut dev, id, ev)
         }
-        ("POST", ["triggers", id, "enable"]) => {
-            let t = reg.get_mut(*id).context("trigger not found")?;
-            t.enabled = true;
-            t.consecutive_failures = 0; // manual re-enable resets the breaker
-            t.next_due = None;
-            write_trigger_fields(ctx, t, &["enabled", "consecutiveFailures"]);
-            Ok(trigger_to_record(t))
-        }
-        ("POST", ["triggers", id, "disable"]) => {
-            let t = reg.get_mut(*id).context("trigger not found")?;
-            t.enabled = false;
-            write_trigger_fields(ctx, t, &["enabled"]);
-            Ok(trigger_to_record(t))
-        }
+        ("POST", ["triggers", id, "enable"]) => mutate(&mut dev, id, Event::Enable { id }),
+        ("POST", ["triggers", id, "disable"]) => mutate(&mut dev, id, Event::Disable { id }),
         // one-shot program run (ADR-009 §6): {program, args?} runs a
         // deployed program (serve resolver: space programs + overlay
         // aliases, alias-qualified specs); {source, args?, program?}
@@ -5040,7 +4981,7 @@ fn handle_control(
         // on the control thread; the trigger registry lock is released
         // first so a long run never stalls the ticker.
         ("POST", ["run"]) => {
-            drop(reg);
+            drop(dev);
             let req: Map<String, Value> = serde_json::from_str(body)
                 .context("body must be JSON: {program | source, args?}")?;
             let source = req.get("source").and_then(|v| v.as_str());
