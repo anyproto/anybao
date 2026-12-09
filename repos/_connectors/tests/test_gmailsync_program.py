@@ -38,8 +38,12 @@ class FakeAny:
     Progress rides the process registry (ADR-014 §2 swap): `processes`
     maps process id -> row, `process_frames` keeps every frame."""
 
-    def __init__(self, mail=None, states=None, mailboxes=None):
+    def __init__(self, mail=None, states=None, mailboxes=None, dataset_fields=None):
         self.mail = dict(mail or {})           # record id -> fields
+        # dataset_fields: the email_messages def already exists with
+        # these field keys (None: the first _create_dataset creates it)
+        self.dataset_fields = dataset_fields
+        self.fields_added = []
         self.states = list(states or [])       # sync_state object rows
         self.mailboxes = list(mailboxes or [])  # mailbox object rows
         self.types_created = []
@@ -108,8 +112,21 @@ class FakeAny:
     def _create_dataset(self, space, type_key, draft):
         self.datasets_created.append((type_key, draft["key"]))
         self.dataset_drafts.append(draft)
+        created = self.dataset_fields is None
+        if created:
+            self.dataset_fields = [f["key"] for f in draft["fields"]]
         return {"datasetDefId": "ds1", "collection": "T_MAILBOX_email_messages",
-                "created": True}
+                "created": created}
+
+    def _list_datasets(self, space, type_key):
+        return [{"id": "ds1", "key": "email_messages",
+                 "fields": [{"id": "f_" + k, "key": k} for k in self.dataset_fields]}]
+
+    def _add_dataset_field(self, space, type_key, def_id, field):
+        assert def_id == "ds1"
+        self.fields_added.append(field["key"])
+        self.dataset_fields.append(field["key"])
+        return {"fieldDefId": "f_" + field["key"]}
 
     # -- objects
     def query_objects(self, space, filter=None, limit=None, **kw):
@@ -245,7 +262,7 @@ def b64url(text):
     return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
 
 
-def raw_msg(mid, subject="s", html="<p>hello</p>", labels=("INBOX",)):
+def raw_msg(mid, subject="s", html="<p>hello</p>", labels=("INBOX",), headers=()):
     return {"id": mid, "threadId": "t" + mid, "labelIds": list(labels),
             "internalDate": "1786000000000", "snippet": "snip " + mid,
             "payload": {"mimeType": "multipart/alternative", "headers": [
@@ -253,18 +270,40 @@ def raw_msg(mid, subject="s", html="<p>hello</p>", labels=("INBOX",)):
                 {"name": "To", "value": "me@example.com"},
                 {"name": "Subject", "value": subject},
                 {"name": "Date", "value": "Tue, 12 Aug 2026 10:00:00 +0200"},
+                *({"name": k, "value": v} for k, v in headers),
             ], "parts": [{"mimeType": "text/html",
                           "body": {"data": b64url(html)}}]}}
 
 
-def batch_response(raws, requested_body):
+PART_ERRORS = {
+    403: {"error": {"code": 403, "message": "Quota exceeded for quota metric "
+                    "'Total Query Cost' and limit 'Units per minute per user'",
+                    "errors": [{"domain": "usageLimits", "reason": "rateLimitExceeded"}],
+                    "status": "PERMISSION_DENIED"}},
+    429: {"error": {"code": 429, "message": "Too many concurrent requests for user",
+                    "errors": [{"reason": "rateLimitExceeded"}]}},
+    404: {"error": {"code": 404, "message": "Requested entity was not found.",
+                    "errors": [{"reason": "notFound"}]}},
+}
+
+
+def batch_response(raws, requested_body, part_status=None):
+    """Gmail's multipart batch reply: one part per requested id, with
+    Content-ID <response-itemN>. part_status: {id: [status, ...]} — one
+    status per batch that asks for the id, the last one repeats; 200
+    serves raws[id]. An id with no raw and no status gets no part."""
     ids = re.findall(r"messages/(\w+)\?format=", requested_body)
     parts = []
-    for mid in ids:
-        if mid in raws:
-            parts.append("--BB\r\nContent-Type: application/http\r\n\r\n"
-                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
-                         + json.dumps(raws[mid]) + "\r\n")
+    for i, mid in enumerate(ids):
+        script = (part_status or {}).get(mid)
+        status = (script.pop(0) if len(script) > 1 else script[0]) if script else 200
+        if status == 200 and mid not in raws:
+            continue
+        body = raws[mid] if status == 200 else PART_ERRORS[status]
+        parts.append(f"--BB\r\nContent-Type: application/http\r\n"
+                     f"Content-ID: <response-item{i}>\r\n\r\n"
+                     f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\r\n"
+                     + json.dumps(body) + "\r\n")
     return {"status": 200, "url": "",
             "headers": {"content-type": "multipart/mixed; boundary=BB"},
             "body": "".join(parts) + "--BB--\r\n"}
@@ -299,7 +338,7 @@ def google_status(default=ME, others=(), old_runtime=False, connected=True):
 
 
 def gmail_fx(raws, pages=None, history=None, history_status=200, fuel=None,
-             google=None, profile="Me@Example.com"):
+             google=None, profile="Me@Example.com", part_status=None):
     """http/fuel/sleep effects for one scenario. pages: list of
     {"messages":[ids], "nextPageToken"?}; history: reply dict. google:
     the `oauth.status` answer (default: one connected account, ME)."""
@@ -340,7 +379,7 @@ def gmail_fx(raws, pages=None, history=None, history_status=200, fuel=None,
                             "nextPageToken": page.get("nextPageToken"),
                             "resultSizeEstimate": 201})}
         if name == "http.post" and "batch/gmail" in url:
-            return batch_response(raws, payload.get("body") or "")
+            return batch_response(raws, payload.get("body") or "", part_status)
         raise AssertionError(f"unhandled {name} {url}")
 
     fx.calls = calls
@@ -614,6 +653,32 @@ def test_full_slice_creates_skips_and_checkpoints():
                    for r in fake.mail.values())
 
 
+def test_records_keep_the_bulk_mail_headers():
+    raws = {"m1": raw_msg("m1", headers=[
+                ("List-Unsubscribe", "<https://news.example.com/u?x=1>"),
+                ("Precedence", "bulk")]),
+            "m2": raw_msg("m2")}
+    fake = FakeAny()
+    load(gmail_fx(raws, pages=[{"messages": ["m1", "m2"]}]), fake).sync_now("sp")
+    assert fake.mail["m1"]["list_unsubscribe"] == "<https://news.example.com/u?x=1>"
+    assert fake.mail["m1"]["precedence"] == "bulk"
+    assert fake.mail["m2"]["list_unsubscribe"] == "" and fake.mail["m2"]["precedence"] == ""
+    keys = [f["key"] for f in fake.dataset_drafts[0]["fields"]]
+    assert "list_unsubscribe" in keys and "precedence" in keys
+    assert fake.fields_added == []          # a fresh dataset declares them
+
+
+def test_an_older_dataset_gets_the_new_fields_added():
+    old = ["threadId", "from", "to", "cc", "subject", "date", "internalDate",
+           "snippet", "labelIds", "body", "signature", "participants",
+           "summary", "notes", "creator", "createdAt", "modifiedAt"]
+    fake = FakeAny(dataset_fields=list(old))
+    load(gmail_fx({"m1": raw_msg("m1")}, pages=[{"messages": ["m1"]}]), fake).sync_now("sp")
+    assert fake.fields_added == ["list_unsubscribe", "precedence"]
+    load(gmail_fx({}, history={"historyId": "H100"}), fake).sync_now("sp")
+    assert fake.fields_added == ["list_unsubscribe", "precedence"]   # once
+
+
 def test_tick_refuses_cleanly_when_run_budget_already_spent():
     # a conversation run can arrive nearly dry (seen live: two runs
     # died at the 50B wall) — entry check refuses before any write
@@ -641,6 +706,84 @@ def test_full_slice_fuel_governor_checkpoints_mid_chunk():
     assert fake.state()["synced_count"] == 10   # checkpointed before exit
 
 
+def test_full_slice_fuel_stop_keeps_the_page_it_started_from():
+    ids = [f"m{i}" for i in range(30)]
+    raws = {m: raw_msg(m) for m in ids}
+    fake = FakeAny(states=[seeded_state(page_token="P1")])
+    big, low = 50_000_000_000, 1_000_000_000
+    fx = gmail_fx(raws, pages=[{"messages": ids, "nextPageToken": "P2"},
+                               {"messages": []}],
+                  fuel=[big] * 14 + [low] * 10)
+    out = load(fx, fake).sync_now("sp")
+    assert out.get("fuelStop") is True and out["done"] is False
+    assert 0 < out["made"] < 30
+    st = fake.state()
+    assert st["page_token"] == "P1"     # not P2: the rest of the page lists again
+    assert st["synced_count"] == out["made"]
+    # the next tick re-lists P1: what landed is skipped, the rest lands
+    fx2 = gmail_fx(raws, pages=[{"messages": ids}])
+    out2 = load(fx2, fake).sync_now("sp")
+    assert out2["done"] is True
+    assert out2["skipped"] == out["made"] and out2["made"] == 30 - out["made"]
+    assert set(fake.mail) == set(ids)
+
+
+def sleeps(fx):
+    return [p["seconds"] for n, p in fx.calls if n == "sleep"]
+
+
+def test_full_slice_throttled_part_retries_then_lands():
+    raws = {m: raw_msg(m) for m in ("m1", "m2")}
+    fake = FakeAny()
+    fx = gmail_fx(raws, pages=[{"messages": ["m1", "m2"]}],
+                  part_status={"m2": [403, 200]})
+    out = load(fx, fake).sync_now("sp")
+    assert out["done"] is True and out["made"] == 2 and out["failed"] == 0
+    assert "rateLimited" not in out
+    assert sleeps(fx) == [5]                # the 403 throttle backoff
+
+
+def test_full_slice_still_throttled_keeps_the_page_and_counts_no_failure():
+    raws = {m: raw_msg(m) for m in ("m1", "m2", "m3")}
+    fake = FakeAny(states=[seeded_state(page_token="P1")])
+    fx = gmail_fx(raws, pages=[{"messages": ["m1", "m2", "m3"], "nextPageToken": "P2"},
+                               {"messages": []}],
+                  part_status={"m2": [403]})
+    out = load(fx, fake).sync_now("sp")
+    assert out["rateLimited"] is True and out["done"] is False
+    assert out["made"] == 2 and out["failed"] == 0
+    assert set(fake.mail) == {"m1", "m3"}   # the rest of the chunk landed
+    assert sleeps(fx) == [5, 10, 20]
+    st = fake.state()
+    assert st["page_token"] == "P1"         # not P2: the page lists again
+    assert st["synced_count"] == 2
+
+
+def test_first_slice_stop_stays_a_full_sync():
+    # a fresh sync's first slice stops: no page token to keep, so the
+    # cursor must stay empty too, or the next tick turns incremental
+    raws = {m: raw_msg(m) for m in ("m1", "m2")}
+    fake = FakeAny()
+    fx = gmail_fx(raws, pages=[{"messages": ["m1", "m2"]}], part_status={"m2": [403]})
+    out = load(fx, fake).sync_now("sp")
+    assert out["rateLimited"] is True
+    st = fake.state()
+    assert st["cursor"] == "" and st["page_token"] == ""
+    out2 = load(gmail_fx(raws, pages=[{"messages": ["m1", "m2"]}]), fake).sync_now("sp")
+    assert out2["mode"] == "full" and out2["done"] is True
+    assert set(fake.mail) == {"m1", "m2"} and fake.state()["cursor"] == "H100"
+
+
+def test_full_slice_gone_part_fails_without_retry():
+    raws = {"m1": raw_msg("m1")}
+    fake = FakeAny()
+    fx = gmail_fx(raws, pages=[{"messages": ["m1", "m2"]}],
+                  part_status={"m2": [404]})
+    out = load(fx, fake).sync_now("sp")
+    assert out["made"] == 1 and out["failed"] == 1 and out["done"] is True
+    assert sleeps(fx) == []
+
+
 # --- incremental tick --------------------------------------------------------
 
 def test_incremental_coalesces_and_applies():
@@ -665,6 +808,32 @@ def test_incremental_coalesces_and_applies():
     assert fake.mail["m1"]["labelIds"] == ["INBOX", "STARRED"]  # label diff
     st = fake.state()
     assert st["cursor"] == "H200" and st["synced_count"] == 2  # +1 -1
+
+
+def test_incremental_throttled_add_keeps_the_cursor():
+    raws = {"m9": raw_msg("m9")}
+    fake = FakeAny(states=[seeded_state(cursor="H100", synced_count=2)])
+    history = {"historyId": "H200", "history": [
+        {"messagesAdded": [{"message": {"id": "m9"}}]}]}
+    fx = gmail_fx(raws, pages=[{"messages": ["m9"]}], history=history,
+                  part_status={"m9": [403]})
+    out = load(fx, fake).sync_now("sp")
+    assert out["rateLimited"] is True and out["done"] is False
+    assert out["failed"] == 0 and "m9" not in fake.mail
+    assert fake.state()["cursor"] == "H100"     # the window replays next tick
+
+
+def test_incremental_throttled_label_change_keeps_the_cursor():
+    raws = {"m1": raw_msg("m1", labels=("INBOX", "STARRED"))}
+    fake = FakeAny(mail={"m1": {"labelIds": ["INBOX"]}},
+                   states=[seeded_state(cursor="H100")])
+    history = {"historyId": "H200", "history": [
+        {"labelsAdded": [{"message": {"id": "m1"}}]}]}
+    fx = gmail_fx(raws, history=history, part_status={"m1": [429]})
+    out = load(fx, fake).sync_now("sp")
+    assert out["rateLimited"] is True
+    assert sleeps(fx) == [2, 4, 8]              # a 429 keeps the short backoff
+    assert fake.state()["cursor"] == "H100"
 
 
 def test_incremental_label_change_never_creates_stub_records():
@@ -837,6 +1006,17 @@ def test_retry_skipped_lands_fixed_keeps_failing_drops_gone(cleaner_boom):
     assert load(gmail_fx({}), fake2).retry_skipped("sp")["retried"] == 0
 
 
+def test_retry_skipped_keeps_a_throttled_message_not_gone():
+    raws = {"m2": raw_msg("m2")}
+    fake = FakeAny(states=[seeded_state(cursor="H100", skipped=json.dumps([
+        {"id": "m2", "error": "old"}, {"id": "m4", "error": "old"}]), skipped_count=2)])
+    fx = gmail_fx(raws, part_status={"m2": [403], "m4": [404]})
+    out = load(fx, fake).retry_skipped("sp")
+    assert out["rateLimited"] is True and out["gone"] == 1
+    assert out["stillSkipped"] == 1 and "m2" not in fake.mail
+    assert json.loads(fake.state()["skipped"]) == [{"id": "m2", "error": "throttled"}]
+
+
 # --- backfill chain ----------------------------------------------------------
 
 def chain_args(hop=1, gen=1):
@@ -938,6 +1118,24 @@ def test_chain_hop_arms_next_before_work_and_updates_progress():
     prog = fake.processes["gmail-backfill.sp"]
     assert prog["state"] == "running" and prog["done"] == 2
     assert fake.state()["chain_failures"] == 0  # completed hop resets breaker
+
+
+def test_chain_bar_counts_a_relisted_slice_once():
+    # hop 1: m2 stays throttled, the slice keeps its page and counts
+    # nothing; hop 2 lists the page again (m1 skipped, m2 made): the
+    # bar reads 2, not 3
+    raws = {m: raw_msg(m) for m in ("m1", "m2")}
+    fake = FakeAny(states=[seeded_state(chain_gen=1, chain_failures=0)])
+    status = {"m2": [403, 403, 403, 403, 200]}
+    out1 = load(gmail_fx(raws, pages=[{"messages": ["m1", "m2"]}], part_status=status),
+                fake).main(chain_args(hop=1))
+    assert out1["rateLimited"] is True and out1["relist"] is True
+    assert fake.state()["chain_processed"] == 0
+    out2 = load(gmail_fx(raws, pages=[{"messages": ["m1", "m2"]}], part_status=status),
+                fake).main(chain_args(hop=2))
+    assert out2["skipped"] == 1 and out2["made"] == 1
+    assert fake.state()["chain_processed"] == 2
+    assert fake.processes["gmail-backfill.sp"]["done"] == 2
 
 
 def test_chain_ends_in_steady_state_arming_agent_nudge_only():

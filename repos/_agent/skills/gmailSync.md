@@ -18,9 +18,15 @@ corpus); go live only for mail not yet synced.
   sort=["-internalDate"], limit=…)`, not query_objects. Fields are
   plain keys: threadId, from, to, cc, subject, date, labelIds,
   internalDate (ms), snippet, body (markdown), participants
-  (lowercase addresses), summary, notes (the user's own; edit only on
-  request). A person: `{"participants": "ruud@ruuda.nl"}`; a label:
+  (lowercase addresses), list_unsubscribe and precedence (the raw
+  headers, "" when absent), summary, notes (the user's own; edit only
+  on request). A person: `{"participants": "ruud@ruuda.nl"}`; a label:
   `{"labelIds": "STARRED"}`. Same threadId = one conversation.
+- Newsletters and bulk mail: a non-empty list_unsubscribe (or
+  precedence bulk/list). Filter or drop them from the records —
+  never fetch each message from Gmail again to read a header: that
+  doubles the Gmail quota. Mail synced before these fields existed
+  lacks them.
 - Counts: `aggregate(space, [{"$count": "n"}], object_id=mailbox_id,
   dataset="email_messages")`. c.search covers mail under scope email.
 

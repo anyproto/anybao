@@ -110,6 +110,29 @@ def test_not_connected_surfaces_friendly_connect_message():
     assert "connect()" in out["error"]
 
 
+def _google_403(reason, message):
+    body = {"error": {"code": 403, "message": message, "status": "PERMISSION_DENIED",
+                      "errors": [{"message": message, "reason": reason}]}}
+    return {"status": 403, "headers": {}, "body": json.dumps(body), "url": ""}
+
+
+def test_403_rate_limit_retries_and_says_throttle():
+    gs, fake = load([("drive/v3/files",
+                      _google_403("userRateLimitExceeded", "User Rate Limit Exceeded"))])
+    out = gs.list_spreadsheets()
+    assert out["ok"] is False and out["rate_limited"] is True
+    assert "Sheets rate limit" in out["error"] and "scope" not in out["error"]
+    assert fake.slept == [5, 10, 20]
+
+
+def test_403_daily_quota_does_not_retry():
+    gs, fake = load([("drive/v3/files",
+                      _google_403("dailyLimitExceeded", "Daily Limit Exceeded"))])
+    out = gs.list_spreadsheets()
+    assert out["rate_limited"] is True and "Daily Limit Exceeded" in out["error"]
+    assert fake.slept == []
+
+
 # ---- spreadsheet metadata ---------------------------------------------------
 
 def test_get_spreadsheet_derives_rows_cols_from_grid_properties():
