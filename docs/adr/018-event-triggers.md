@@ -122,6 +122,7 @@ responder") on the trigger anchor: `kind: "event"`, `spec: {dataset:
 unassigned — claimed and stamped by the active bao like any record,
 so today's behavior is the default. It is a member of the
 election-following set (§1): takeover re-stamps it to the new winner
+(`owner` alone — ADR-006 §4 field-scoped writes)
 alongside the standing built-ins, so switching the active device
 still moves where bao answers; repinning it in Scheduled overrides
 that explicitly. Unlike the standing built-ins it IS record-owned:

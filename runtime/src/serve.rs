@@ -17,10 +17,11 @@ use crate::runner::{run_program, Cage, RunOutcome};
 use crate::trace::TraceWriter;
 use crate::tracestore::TraceStore;
 use crate::triggers::{
-    chat_watch_trigger, desired_event_sources, event_args, event_source, event_space, health_pass,
-    is_chat_watch, owned_chat_watch, reconcile_registry, record_to_trigger, rollup,
-    standing_triggers, trigger_to_record, ChatInput, EventSource, LiveRun, RunResult, Scheduler,
-    Trigger, WatchAction, Watcher, CHAT_MESSAGES, CHAT_WATCH_ID,
+    chat_watch_trigger, desired_event_sources, event_args, event_source, event_space,
+    finished_run_fields, health_pass, is_chat_watch, owned_chat_watch, reconcile_registry,
+    record_to_trigger, rollup, standing_triggers, trigger_fields, trigger_to_record, ChatInput,
+    EventSource, LiveRun, RunResult, Scheduler, Trigger, WatchAction, Watcher, CHAT_MESSAGES,
+    CHAT_WATCH_ID, OWNER_FIELD, RUN_FIELDS,
 };
 use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
@@ -4381,13 +4382,7 @@ fn trigger_ticker(
                         reconcile_registry(&mut reg, &recs, &instance, active, &standing)
                     };
                     for t in &stamp {
-                        let _ = ctx.client.upsert_record(
-                            &ctx.space,
-                            &ctx.anchor,
-                            &ctx.triggers_ds,
-                            &t.id,
-                            &trigger_to_record(t),
-                        );
+                        write_trigger_fields(&ctx, t, OWNER_FIELD);
                         info!("trigger adopted from dataset: {:?} ({})", t.id, t.kind);
                     }
                     // health pass: mark enabled-but-inert definitions on
@@ -4398,13 +4393,7 @@ fn trigger_ticker(
                         health_pass(&sched, &mut reg, &standing)
                     };
                     for t in &marked {
-                        let _ = ctx.client.upsert_record(
-                            &ctx.space,
-                            &ctx.anchor,
-                            &ctx.triggers_ds,
-                            &t.id,
-                            &trigger_to_record(t),
-                        );
+                        write_trigger_fields(&ctx, t, &["lastStatus"]);
                     }
                     reconcile_event_sources(&shared, &ctx, &stop);
                 }
@@ -4454,9 +4443,10 @@ fn run_trigger_program(ctx: &RunCtx, trigger_id: &str, program: &str, args: &Val
 }
 
 /// Run bookkeeping (ADR-006 §4): the breaker + scheduler state on the
-/// registry entry, the trigger record rewritten. Run history is the
-/// `agent_runs` summary the run itself published (ADR-023 §8). A no-op
-/// if the trigger was evicted mid-run.
+/// registry entry, the run fields written to the record
+/// (`finished_run_fields`). Run history is the `agent_runs` summary
+/// the run itself published (ADR-023 §8). A no-op if the trigger was
+/// evicted mid-run.
 fn finish_run(shared: &Shared, ctx: &RunCtx, trigger_id: &str, rr: &RunResult) {
     let mut reg = shared.triggers.lock().unwrap();
     let Some(live) = reg.get_mut(trigger_id) else {
@@ -4464,12 +4454,20 @@ fn finish_run(shared: &Shared, ctx: &RunCtx, trigger_id: &str, rr: &RunResult) {
     };
     let sched = shared.scheduler.lock().unwrap();
     sched.record_run(live, rr);
-    let _ = ctx.client.upsert_record(
+    write_trigger_fields(ctx, live, &finished_run_fields(live));
+}
+
+/// A field-scoped write of an existing trigger record (ADR-006 §4):
+/// only `keys`, each with its own CRDT version — so a write never
+/// carries a stale `owner` (or any other field it did not change) over
+/// a concurrent write. Whole-record writes are for creation only.
+fn write_trigger_fields(ctx: &RunCtx, t: &Trigger, keys: &[&str]) {
+    let _ = ctx.client.set_record_fields(
         &ctx.space,
         &ctx.anchor,
         &ctx.triggers_ds,
-        trigger_id,
-        &trigger_to_record(live),
+        &t.id,
+        &trigger_fields(t, keys),
     );
 }
 
@@ -4677,13 +4675,7 @@ fn election_thread(
                     // the next reconcile, which still reads our peer id
                     if let Some(mut t) = reg.remove(&shared.chat_watch_id) {
                         t.owner.clear();
-                        let _ = ctx.client.upsert_record(
-                            &ctx.space,
-                            &ctx.anchor,
-                            &ctx.triggers_ds,
-                            &t.id,
-                            &trigger_to_record(&t),
-                        );
+                        write_trigger_fields(&ctx, &t, OWNER_FIELD);
                     }
                     info!("election: stand-down — {}", verdict.describe());
                 }
@@ -4704,11 +4696,25 @@ fn election_thread(
 /// burst), stamp + publish the records the standby boot skipped.
 /// Device-pinned records never move on an election flip — they were
 /// firing here all along (or belong to another device).
+///
+/// Every stamp of an existing record writes `owner` alone (ADR-006
+/// §4): a whole-record write here would race the old winner's last
+/// bookkeeping writes field by field and could lose `owner` to them.
+/// Only a standing record the store does not hold yet is written whole.
 fn takeover(shared: &Shared, ctx: &RunCtx) {
     let instance = shared.scheduler.lock().unwrap().instance_id().to_string();
     let standing: std::collections::BTreeSet<String> = standing_triggers(&ctx.space, "", "")
         .into_iter()
         .map(|t| t.id)
+        .collect();
+    let recs = ctx
+        .client
+        .query(&ctx.space, &ctx.anchor, &ctx.triggers_ds, &json!({}))
+        .ok();
+    let stored: std::collections::BTreeSet<String> = recs
+        .iter()
+        .flatten()
+        .filter_map(|r| r.get("id").and_then(|v| v.as_str()).map(str::to_string))
         .collect();
     let mut reg = shared.triggers.lock().unwrap();
     for t in reg.values_mut() {
@@ -4719,23 +4725,25 @@ fn takeover(shared: &Shared, ctx: &RunCtx) {
             t.next_due = None; // next tick arms forward, no fire
         }
         t.owner = instance.clone();
-        let _ = ctx.client.upsert_record(
-            &ctx.space,
-            &ctx.anchor,
-            &ctx.triggers_ds,
-            &t.id,
-            &trigger_to_record(t),
-        );
+        if recs.is_some() && stored.contains(&t.id) {
+            write_trigger_fields(ctx, t, OWNER_FIELD);
+        } else {
+            // absent (or unknown: the read failed) — create it whole
+            let _ = ctx.client.upsert_record(
+                &ctx.space,
+                &ctx.anchor,
+                &ctx.triggers_ds,
+                &t.id,
+                &trigger_to_record(t),
+            );
+        }
     }
     // the chat responder follows the election too (ADR-018 §3): the
     // new winner re-stamps the record — an explicit write, and the
     // newest explicit act wins over an earlier repin. The record is
     // read back rather than taken from the registry: a standby never
     // held it (foreign-owned → not adopted).
-    let Ok(recs) = ctx
-        .client
-        .query(&ctx.space, &ctx.anchor, &ctx.triggers_ds, &json!({}))
-    else {
+    let Some(recs) = recs else {
         return;
     };
     for rec in recs {
@@ -4747,13 +4755,7 @@ fn takeover(shared: &Shared, ctx: &RunCtx) {
         }
         if let Some(mut t) = record_to_trigger(id, &rec) {
             t.owner = instance.clone();
-            let _ = ctx.client.upsert_record(
-                &ctx.space,
-                &ctx.anchor,
-                &ctx.triggers_ds,
-                id,
-                &trigger_to_record(&t),
-            );
+            write_trigger_fields(ctx, &t, OWNER_FIELD);
             reg.insert(id.to_string(), t);
         }
     }
@@ -4777,13 +4779,9 @@ fn note_chat_start(shared: &Shared, ctx: &RunCtx) {
     t.last_run_at = Some(now_s());
     t.last_status = Some("ok".into());
     t.consecutive_failures = 0;
-    let _ = ctx.client.upsert_record(
-        &ctx.space,
-        &ctx.anchor,
-        &ctx.triggers_ds,
-        &t.id,
-        &trigger_to_record(t),
-    );
+    // the run fields only: this write never carries the responder's
+    // `owner` over a concurrent switch or repin (ADR-006 §4)
+    write_trigger_fields(ctx, t, RUN_FIELDS);
 }
 
 /// The id of the chat-responder record, when the store holds one.
@@ -5002,38 +5000,34 @@ fn handle_control(
         ("PATCH", ["triggers", id]) => {
             let t = reg.get_mut(*id).context("trigger not found")?;
             let patch: Map<String, Value> = serde_json::from_str(body)?;
+            let mut fields: Vec<&str> = Vec::new();
             if let Some(spec) = patch.get("spec") {
                 t.spec = spec.clone();
                 t.next_due = None; // re-arm forward on the new schedule
+                fields.push("spec");
             }
             if let Some(en) = patch.get("enabled").and_then(|v| v.as_bool()) {
                 t.enabled = en;
+                fields.push("enabled");
             }
-            let rec = trigger_to_record(t);
-            let _ = ctx
-                .client
-                .upsert_record(&ctx.space, &ctx.anchor, &ctx.triggers_ds, id, &rec);
-            Ok(rec)
+            if !fields.is_empty() {
+                write_trigger_fields(ctx, t, &fields);
+            }
+            Ok(trigger_to_record(t))
         }
         ("POST", ["triggers", id, "enable"]) => {
             let t = reg.get_mut(*id).context("trigger not found")?;
             t.enabled = true;
             t.consecutive_failures = 0; // manual re-enable resets the breaker
             t.next_due = None;
-            let rec = trigger_to_record(t);
-            let _ = ctx
-                .client
-                .upsert_record(&ctx.space, &ctx.anchor, &ctx.triggers_ds, id, &rec);
-            Ok(rec)
+            write_trigger_fields(ctx, t, &["enabled", "consecutiveFailures"]);
+            Ok(trigger_to_record(t))
         }
         ("POST", ["triggers", id, "disable"]) => {
             let t = reg.get_mut(*id).context("trigger not found")?;
             t.enabled = false;
-            let rec = trigger_to_record(t);
-            let _ = ctx
-                .client
-                .upsert_record(&ctx.space, &ctx.anchor, &ctx.triggers_ds, id, &rec);
-            Ok(rec)
+            write_trigger_fields(ctx, t, &["enabled"]);
+            Ok(trigger_to_record(t))
         }
         // one-shot program run (ADR-009 §6): {program, args?} runs a
         // deployed program (serve resolver: space programs + overlay

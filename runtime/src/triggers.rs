@@ -609,6 +609,36 @@ pub fn trigger_to_record(t: &Trigger) -> Value {
     })
 }
 
+/// The run bookkeeping fields (ADR-006 §4 rollup): the only fields a
+/// run, a conversation start or a health mark writes.
+pub const RUN_FIELDS: &[&str] = &["lastRunAt", "lastStatus", "consecutiveFailures"];
+
+/// The fields a finished run writes: the run fields, plus `enabled`
+/// when the run left it false (a tripped breaker, a consumed `once`).
+/// A run never enables, so it never overwrites a concurrent disable.
+pub fn finished_run_fields(t: &Trigger) -> Vec<&'static str> {
+    let mut f = RUN_FIELDS.to_vec();
+    if !t.enabled {
+        f.push("enabled");
+    }
+    f
+}
+
+/// The device pin (ADR-006 §4): written alone, and only by an explicit
+/// act — adopt of an unowned record, takeover, stand-down, repin.
+pub const OWNER_FIELD: &[&str] = &["owner"];
+
+/// Some fields of the record form, for a field-scoped write. A write
+/// that names only the fields it changes cannot carry a stale `owner`
+/// (or any other stale field) over a concurrent write: the CRDT keeps
+/// one version per field. Only the record's creation writes it whole.
+pub fn trigger_fields(t: &Trigger, keys: &[&str]) -> serde_json::Map<String, Value> {
+    let rec = trigger_to_record(t);
+    keys.iter()
+        .filter_map(|k| rec.get(*k).map(|v| (k.to_string(), v.clone())))
+        .collect()
+}
+
 pub fn rollup(t: &Trigger) -> Value {
     json!({
         "id": t.id, "name": t.name, "kind": t.kind, "owner": t.owner,
@@ -1206,6 +1236,46 @@ mod tests {
             ..cr.clone()
         }));
         let _ = &mut cr;
+    }
+
+    #[test]
+    fn trigger_fields_names_only_the_asked_fields() {
+        let mut t = Trigger::cron("r1", "n", 60.0, "p@v1", json!({}), "peer-A", true);
+        t.last_run_at = Some(5.0);
+        t.last_status = None;
+        let run = trigger_fields(&t, RUN_FIELDS);
+        assert_eq!(
+            Value::Object(run),
+            json!({"lastRunAt": 5.0, "lastStatus": null, "consecutiveFailures": 0})
+        );
+        let own = trigger_fields(&t, OWNER_FIELD);
+        assert_eq!(Value::Object(own), json!({"owner": "peer-A"}));
+    }
+
+    #[test]
+    fn a_finished_run_writes_enabled_only_when_it_disabled() {
+        let t0 = Arc::new(Mutex::new(1000.0));
+        let sched = Scheduler::new("peer-A", clock(t0));
+        let mut t = Trigger::cron("r1", "n", 60.0, "p@v1", json!({}), "peer-A", true);
+        t.max_consecutive_failures = 2;
+        let fail = RunResult {
+            status: "error".into(),
+            duration_ms: 0,
+            trace_ref: None,
+            fuel: None,
+            error: Some("boom".into()),
+            missing_secrets: Vec::new(),
+            missing_programs: Vec::new(),
+            mutated: false,
+        };
+        sched.record_run(&mut t, &fail);
+        assert_eq!(finished_run_fields(&t), RUN_FIELDS); // never `owner`
+        sched.record_run(&mut t, &fail); // the breaker trips
+        assert!(!t.enabled);
+        assert_eq!(
+            finished_run_fields(&t),
+            ["lastRunAt", "lastStatus", "consecutiveFailures", "enabled"]
+        );
     }
 
     #[test]
