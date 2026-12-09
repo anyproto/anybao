@@ -149,8 +149,32 @@ record. A machine that writes a field the model does not write fails
 here; so does one that holds a trigger the model does not hold. A
 failure prints its seed (`QUINT_SEED=<seed> make test-model`).
 
+Random traces alone leave three gaps, and one test closes each:
+
+- **The named traces.** A random batch does not have to hit the
+  incident: it needs one order of two writes. So each scripted `run`
+  of the spec is replayed too. A scripted trace carries states but no
+  action names, which quint-connect needs; the test repeats the steps
+  and compares its state with the trace's after each one. A step that
+  differs from the spec's shows as a state that differs.
+- **The seeds that failed.** `runtime/model/seeds.txt` holds every
+  seed that once made the replay fail; each is replayed on every run.
+- **The replay itself.** A later change to the driver or to the
+  compared state could make the replay pass without looking at
+  `owner`. So one test runs a machine whose run bookkeeping carries
+  `owner` — the fault of the incident — and that replay must fail, on
+  a state.
+
 Both targets are part of `make test`. CI runs them in the `model` job,
 with `quint` from npm at the version the flake pins.
+
+**The nightly run.** The workflow `model-nightly` replays 40 batches,
+each on a new seed. Its failure must be seen without anybody watching
+the workflow: `tools/model-replay-pr.sh` opens a pull request that
+adds the seed to `seeds.txt`. That branch fails the `model` check
+until the machine or the model is fixed, and the seed stays as the
+regression case. While such a pull request is open, a further failing
+seed becomes a comment on it.
 
 ### 5. Known gap: a switch away and back
 

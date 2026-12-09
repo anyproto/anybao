@@ -33,9 +33,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "anyrt-triggers",
+ "itf",
  "quint-connect",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

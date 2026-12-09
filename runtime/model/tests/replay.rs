@@ -13,13 +13,30 @@
 //!
 //! So the machine cannot write a field the model does not write (the
 //! views would differ), nor hold a trigger the model does not hold.
+//!
+//! Four kinds of test live here (ADR-037 §4):
+//!
+//! - `machine_matches_the_model` — random traces, a new seed each run
+//!   (`MODEL_BATCHES` batches of `MODEL_TRACES`; `QUINT_SEED` fixes the
+//!   seed of the first batch);
+//! - `pinned_seeds_pass` — every seed in `seeds.txt`: a seed that once
+//!   failed stays a regression case;
+//! - `the_replay_catches_*` — the replay's own check: a machine with a
+//!   known fault must FAIL it;
+//! - the scripted runs — each `run` of the spec, step for step.
 
-use anyrt_triggers::machine::{Device, Event, Write};
+use anyrt_triggers::machine::{Device, Event, Why, Write};
 use anyrt_triggers::{chat_watch_trigger, trigger_to_record, Trigger};
 use quint_connect::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+const SPEC: &str = "spec/triggers.qnt";
+/// One batch of the random replay. A seed means these traces only with
+/// these two numbers, so `seeds.txt` is replayed with them too.
+const TRACES: usize = 500;
+const STEPS: usize = 30;
 
 const DEVICES: [&str; 2] = ["A", "B"];
 const INITIAL: &str = "A";
@@ -219,13 +236,30 @@ fn definition(rec: &str) -> Trigger {
 
 // --- the driver -------------------------------------------------------------
 
+/// A fault to put into the machine's output — the replay must catch it
+/// (`the_replay_catches_*`).
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    /// run bookkeeping carries `owner` again, as before ADR-006 §4's
+    /// field-scoped writes: the 2026-12-09 incident
+    BookkeepingCarriesOwner,
+}
+
 #[derive(Default)]
 struct Replay {
     world: World,
     devices: BTreeMap<String, Device>,
+    fault: Option<Fault>,
 }
 
 impl Replay {
+    fn with_fault(fault: Fault) -> Self {
+        Replay {
+            fault: Some(fault),
+            ..Replay::default()
+        }
+    }
+
     fn init(&mut self) {
         self.world = World::start();
         self.devices = DEVICES
@@ -239,26 +273,36 @@ impl Replay {
     }
 
     /// One event on device `d`: the machine decides, the world records.
+    /// `event` gets the records as `d` reads them and the model's clock.
     fn on(&mut self, d: &str, slot: usize, event: impl FnOnce(&[Value], f64) -> Event) -> Result {
         let recs = self.world.records(d);
         let now = self.world.clock as f64;
-        let writes = self.devices.get_mut(d).unwrap().step(event(&recs, now));
+        let mut writes = self.devices.get_mut(d).unwrap().step(event(&recs, now));
+        if self.fault == Some(Fault::BookkeepingCarriesOwner) {
+            for w in &mut writes {
+                if let Write::Set {
+                    fields,
+                    why: Why::ChatStart | Why::Run,
+                    ..
+                } = w
+                {
+                    fields.insert("owner".into(), json!(d));
+                }
+            }
+        }
         self.world.apply(d, slot, writes)
     }
 
     fn takeover(&mut self, d: &str, slot: usize) -> Result {
-        let recs = self.world.records(d);
-        let ev = Event::Takeover { recs: Some(&recs) };
-        let writes = self.devices.get_mut(d).unwrap().step(ev);
-        self.world.apply(d, slot, writes)
+        self.on(d, slot, |recs, _| Event::Takeover { recs: Some(recs) })
+    }
+
+    fn stand_down(&mut self, d: &str, slot: usize) -> Result {
+        self.on(d, slot, |_, _| Event::StandDown)
     }
 
     fn reconcile(&mut self, d: &str, slot: usize) -> Result {
-        let recs = self.world.records(d);
-        let now = self.world.clock as f64;
-        let ev = Event::Reconcile { recs: &recs, now };
-        let writes = self.devices.get_mut(d).unwrap().step(ev);
-        self.world.apply(d, slot, writes)
+        self.on(d, slot, |recs, now| Event::Reconcile { recs, now })
     }
 
     fn bookkeep(&mut self, d: &str, rec: &str, slot: usize) -> Result {
@@ -295,6 +339,10 @@ impl Replay {
         };
         self.world.commit(at, slot, change);
     }
+
+    fn deliver(&mut self, d: &str, change: usize) {
+        self.world.seen.get_mut(d).unwrap().insert(change);
+    }
 }
 
 impl Driver for Replay {
@@ -314,7 +362,7 @@ impl Driver for Replay {
             // learns of it through Takeover / StandDown
             Switch(d: String) => drop(d),
             Takeover(d: String, slot: usize) => self.takeover(&d, slot)?,
-            StandDown(d: String, slot: usize) => self.on(&d, slot, |_, _| Event::StandDown)?,
+            StandDown(d: String, slot: usize) => self.stand_down(&d, slot)?,
             Reconcile(d: String, slot: usize) => self.reconcile(&d, slot)?,
             ChatStart(d: String, slot: usize) => self.bookkeep(&d, RESPONDER, slot)?,
             RunFinished(d: String, slot: usize) => self.bookkeep(&d, PINNED, slot)?,
@@ -324,35 +372,268 @@ impl Driver for Replay {
             Repin(at: String, rec: String, target: String, slot: usize) => {
                 self.repin(&at, &rec, target, slot)
             },
-            Deliver(d: String, c: usize) => {
-                self.world.seen.get_mut(&d).unwrap().insert(c);
-            }
+            Deliver(d: String, c: usize) => self.deliver(&d, c)
         })
     }
 }
 
-/// Random traces of the shipped design, each checked step by step.
-#[quint_run(spec = "spec/triggers.qnt", max_samples = 500, max_steps = 30)]
-fn machine_matches_the_model() -> impl Driver {
-    Replay::default()
+// --- running the replay -------------------------------------------------------
+
+fn env_usize(name: &str, default: usize) -> usize {
+    match std::env::var(name) {
+        Ok(v) => v
+            .parse()
+            .unwrap_or_else(|_| panic!("{name} must be a number, got {v:?}")),
+        Err(_) => default,
+    }
 }
 
-// --- the incident, by hand ---------------------------------------------------
+/// Generate `traces` traces of the spec from `seed` and replay them.
+/// (`quint_connect::runner` is the entry point the `quint_run` macro
+/// expands to; called directly because the seed and the batch count
+/// are decided at run time here.)
+fn replay(name: &str, driver: Replay, seed: &str, traces: usize) -> Result {
+    quint_connect::runner::run_test(
+        driver,
+        quint_connect::runner::Config {
+            test_name: name.to_string(),
+            gen_config: quint_connect::runner::RunConfig {
+                spec: SPEC.to_string(),
+                main: None,
+                init: None,
+                step: None,
+                max_samples: Some(traces),
+                max_steps: Some(STEPS),
+                seed: seed.to_string(),
+            },
+        },
+    )
+}
 
-/// The steps of the 2026-12-09 incident (`incidentFieldScopedTest` in
-/// the model), driven straight through the machine: the old winner's
-/// late run stamp does not take the responder back.
+/// Random traces of the shipped design, each checked step by step.
+/// `MODEL_BATCHES` batches (default 1) of `MODEL_TRACES` traces
+/// (default 500), every batch on a fresh seed; `QUINT_SEED` fixes the
+/// first. A failure names its seed on a line the nightly workflow
+/// reads: `MODEL_REPLAY_FAILED seed=<seed> traces=<n>`.
 #[test]
-fn a_late_run_stamp_does_not_take_the_responder_back() {
+fn machine_matches_the_model() {
+    let batches = env_usize("MODEL_BATCHES", 1);
+    let traces = env_usize("MODEL_TRACES", TRACES);
+    for batch in 0..batches {
+        let seed = match std::env::var("QUINT_SEED") {
+            Ok(seed) if batch == 0 => seed,
+            _ => quint_connect::runner::gen_random_seed(),
+        };
+        if let Err(err) = replay(
+            "machine_matches_the_model",
+            Replay::default(),
+            &seed,
+            traces,
+        ) {
+            println!("MODEL_REPLAY_FAILED seed={seed} traces={traces}");
+            panic!("batch {batch} of {batches}, seed {seed}, {traces} traces:\n{err}");
+        }
+    }
+}
+
+/// Every seed in `seeds.txt` — a seed that once made the replay fail.
+/// One seed per line, `#` starts a comment; each is replayed as one
+/// batch of the default size, the size the nightly run finds them with.
+#[test]
+fn pinned_seeds_pass() {
+    let text = std::fs::read_to_string("seeds.txt").expect("runtime/model/seeds.txt");
+    let seeds: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.split('#').next())
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let failed: Vec<&str> = seeds
+        .iter()
+        .copied()
+        .filter(|seed| replay("pinned_seeds_pass", Replay::default(), seed, TRACES).is_err())
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "pinned seeds fail the replay: {failed:?}"
+    );
+}
+
+/// The replay's own check: a machine whose run bookkeeping carries
+/// `owner` — the fault behind the 2026-12-09 incident — must fail it.
+/// If this test fails, the replay has gone blind to `owner`: look at
+/// what `ModelState` compares and what `World::apply` records.
+#[test]
+fn the_replay_catches_bookkeeping_that_carries_owner() {
+    let faulty = Replay::with_fault(Fault::BookkeepingCarriesOwner);
+    // a fixed seed: the same traces every run, and they hold the fault
+    let outcome = replay("the_replay_catches_…", faulty, "0x2a", 100);
+    let err =
+        outcome.expect_err("the replay passed a machine that writes `owner` with a run stamp");
+    // a state that differs — not a `quint` that failed to run, which
+    // is an error too and would pass this test for nothing
+    assert!(
+        err.to_string().contains("State invariant failed"),
+        "the replay failed, but not on a state: {err:#}"
+    );
+}
+
+// --- the scripted runs ---------------------------------------------------------
+
+/// One step of a scripted run of the spec, with the same arguments.
+#[derive(Clone, Copy)]
+enum Do {
+    Switch(&'static str),
+    Takeover(&'static str, usize),
+    StandDown(&'static str, usize),
+    Reconcile(&'static str, usize),
+    ChatStart(&'static str, usize),
+    Deliver(&'static str, usize),
+}
+
+/// The trace file of a scripted run: every state, the `s` variable.
+#[derive(Deserialize)]
+struct Vars {
+    s: ModelState,
+}
+
+/// Replay the spec's `run <test>`: ask `quint test` for its trace, do
+/// the same steps on the machine, and compare the state after each one.
+/// (A scripted trace names no actions, so quint-connect cannot drive
+/// it; the steps are repeated here, and a step that differs from the
+/// spec's shows up as a state that differs.)
+fn scripted(test: &str, steps: &[Do]) -> Replay {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let out = std::process::Command::new("quint")
+        .args(["test", SPEC, "--match", &format!("^{test}$")])
+        .args(["--max-samples", "1", "--seed", "0x1", "--verbosity", "0"])
+        .arg("--out-itf")
+        .arg(dir.path().join("run_{seq}.itf.json"))
+        .output()
+        .expect("the `quint` CLI on PATH");
+    assert!(
+        out.status.success(),
+        "quint test {test}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let file = dir.path().join("run_0.itf.json");
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{test}: no trace ({e})"));
+    let trace: itf::Trace<Vars> = itf::trace_from_str(&text).expect("an ITF trace");
+    assert_eq!(
+        trace.states.len(),
+        steps.len() + 1,
+        "{test}: the spec's run and the steps here differ in length"
+    );
+
     let mut r = Replay::default();
     r.init();
-    r.reconcile("A", 2).unwrap(); // A adopts both records
-    r.world.seen.get_mut("B").unwrap().extend([2, 3]);
-    r.bookkeep("A", RESPONDER, 4).unwrap(); // the old winner starts a conversation
-    r.takeover("B", 4).unwrap(); // the switch; B's stamp ranks BELOW that write
-    r.world.seen.get_mut("B").unwrap().insert(4); // the late write arrives
-    r.reconcile("B", 6).unwrap();
+    let check = |r: &Replay, at: usize| {
+        let ours = ModelState::from_driver(r).unwrap();
+        assert_eq!(
+            ours, trace.states[at].value.s,
+            "{test}: the machine and the model differ after step {at}"
+        );
+    };
+    check(&r, 0);
+    for (i, step) in steps.iter().enumerate() {
+        match *step {
+            // the claim lives in the model only; the device is named
+            // for the reader, and must be one of the model's
+            Do::Switch(d) => assert!(DEVICES.contains(&d), "{test}: no device {d:?}"),
+            Do::Takeover(d, slot) => r.takeover(d, slot).unwrap(),
+            Do::StandDown(d, slot) => r.stand_down(d, slot).unwrap(),
+            Do::Reconcile(d, slot) => r.reconcile(d, slot).unwrap(),
+            Do::ChatStart(d, slot) => r.bookkeep(d, RESPONDER, slot).unwrap(),
+            Do::Deliver(d, change) => r.deliver(d, change),
+        }
+        check(&r, i + 1);
+    }
+    r
+}
+
+/// The first adoption, then both devices know it.
+const ADOPTED: [Do; 3] = [
+    Do::Reconcile("A", 2),
+    Do::Deliver("B", 2),
+    Do::Deliver("B", 3),
+];
+
+fn after_adoption(rest: &[Do]) -> Vec<Do> {
+    ADOPTED.iter().chain(rest).copied().collect()
+}
+
+#[test]
+fn run_adoption() {
+    let r = scripted("adoptionTest", &after_adoption(&[Do::Reconcile("B", 4)]));
+    assert!(r.devices["A"].answers_chat() && !r.devices["B"].answers_chat());
+}
+
+#[test]
+fn run_switch() {
+    let r = scripted(
+        "switchTest",
+        &after_adoption(&[
+            Do::Switch("B"),
+            Do::Takeover("B", 4),
+            Do::StandDown("A", 4),
+            Do::Deliver("A", 4),
+            Do::Deliver("B", 5),
+            Do::Reconcile("A", 6),
+            Do::Reconcile("B", 6),
+        ]),
+    );
+    assert!(r.devices["B"].answers_chat() && !r.devices["A"].answers_chat());
+    assert!(r.devices["A"].registry.contains_key(PINNED)); // the pin stays
+}
+
+/// The steps of the 2026-12-09 incident: the old winner's late run
+/// stamp does not take the responder back.
+#[test]
+fn run_incident_field_scoped() {
+    let r = scripted(
+        "incidentFieldScopedTest",
+        &after_adoption(&[
+            Do::ChatStart("A", 4), // the old winner starts a conversation
+            Do::Switch("B"),
+            Do::Takeover("B", 4), // ranked BELOW that write
+            Do::Deliver("B", 4),  // the late write arrives
+            Do::Reconcile("B", 6),
+        ]),
+    );
     assert!(r.devices["B"].answers_chat());
     assert_eq!(r.world.view("B", RESPONDER).owner, "B");
     assert_eq!(r.world.view("B", RESPONDER).last_run, 1); // the stamp itself landed
+}
+
+/// A switch away and back (ADR-037 §5): the first click loses to the
+/// other device's stamp, the second click repairs it.
+#[test]
+fn run_switch_back() {
+    let lost = after_adoption(&[
+        Do::Switch("B"),
+        Do::Takeover("B", 4),
+        Do::Switch("A"),
+        Do::Takeover("A", 4), // the renewed claim, ranked below B's stamp
+        Do::Deliver("A", 4),
+        Do::Reconcile("A", 6),
+    ]);
+    let mut all = lost.clone();
+    all.extend([Do::Switch("A"), Do::Takeover("A", 6), Do::Reconcile("A", 7)]);
+    let r = scripted("switchBackTest", &all);
+    assert!(r.devices["A"].answers_chat());
+    assert_eq!(r.world.view("A", RESPONDER).owner, "A");
+}
+
+#[test]
+fn run_renewed_claim() {
+    let r = scripted(
+        "renewedClaimTest",
+        &[
+            Do::Reconcile("A", 2),
+            Do::Switch("A"),
+            Do::Takeover("A", 4),
+            Do::Reconcile("A", 5),
+        ],
+    );
+    assert!(r.devices["A"].answers_chat());
 }

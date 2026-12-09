@@ -15,5 +15,7 @@ description = "The Quint model of trigger ownership (ADR-037) and its replay aga
 anyrt-triggers = { path = "../crates/triggers" }
 quint-connect = "0.1.2"
 anyhow = "1"          # quint-connect's `switch!` expands to it
+itf = "0.4"           # the trace format: the scripted runs are read directly
+tempfile = "3"        # where `quint test` writes a scripted run's trace
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -60,8 +60,11 @@ model-check:    ## the Quint model: typecheck, tests, simulation, exhaustive che
 	$(QUINT_TLC) --init initAdoptedWholeRecord --step stepFromAdopted 2>&1 | grep -F '[violation]'
 
 # The model against the code: quint-connect replays random traces of
-# the spec through `anyrt_triggers::machine::Device`. A failure prints
-# the seed; rerun with `QUINT_SEED=<seed> make test-model`.
+# the spec through `anyrt_triggers::machine::Device`; the pinned seeds
+# of runtime/model/seeds.txt and the spec's scripted runs are replayed
+# too, and a machine with a known fault must fail. A failure prints the
+# seed; rerun with `QUINT_SEED=<seed> make test-model`. More random
+# batches: `MODEL_BATCHES=40 make test-model` (the nightly workflow).
 test-model:     ## replay the Quint model against the Rust state machine
 	cargo fmt --manifest-path runtime/model/Cargo.toml --check
 	cargo clippy --all-targets --manifest-path runtime/model/Cargo.toml -- -D warnings
