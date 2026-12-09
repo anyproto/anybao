@@ -1441,7 +1441,7 @@ impl Broker {
             },
         };
         let timeout = payload.get("timeout").and_then(|t| t.as_f64());
-        // the connector's bundled public client (ADR-011 §3) — not a
+        // the space client (ADR-011 §13.1): a public client, not a
         // secret, recorded in the trace like the rest of the payload
         let client = payload.get("client_id").and_then(|v| v.as_str()).map(|id| {
             (
