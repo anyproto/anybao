@@ -378,6 +378,22 @@ Server side, `agentconfig` stays a dynamic dataset with a declared
   reassigns the trigger to whoever is active now. When no peer id exists (devices API
   unavailable), the runtime stamps the legacy `anyrt-<pid>` form,
   which stays adoptable across restarts by construction.
+- **Writes are field-scoped (amended 2026-12-09)**: the runtime writes
+  a whole trigger record only when it creates one (the chat-responder
+  seed, a standing record the store does not hold yet). Every other
+  write names only the fields it changes, one `$set` per field and no
+  upsert (`Client::set_record_fields`); the CRDT keeps one version per
+  field, so a write cannot carry a field it did not change over a
+  concurrent write. `owner` is written alone and only by an explicit
+  act: adopt of an unowned record, takeover, stand-down, repin. Run
+  bookkeeping (`finish_run`, a chat-responder conversation start, the
+  health marks) writes `lastRunAt / lastStatus /
+  consecutiveFailures`, plus `enabled` only when a run left it false
+  (a tripped breaker, a consumed `once`). The control plane writes
+  the fields its route changes. Live case: the old winner's
+  conversation-start write, concurrent with a manual switch, put its
+  own peer id back into the chat responder's `owner`, and the new
+  winner went silent.
 - **`once` kind (amended 2026-08-02, E11)**: fires when `now >= at`
   provided it has never run (`lastRunAt` empty), then auto-disables
   (`enabled: false`) — the record stays as its own audit trail. A

@@ -859,6 +859,31 @@ impl Client {
         )
     }
 
+    /// Set some fields of an EXISTING dataset record: one `$set` per
+    /// field, no upsert. Each field gets its own version, so a
+    /// concurrent write of another field is not overwritten; an absent
+    /// record is left absent (the SDK's strict skip), never created
+    /// partial.
+    pub fn set_record_fields(
+        &self,
+        space_id: &str,
+        object_id: &str,
+        dataset: &str,
+        record_id: &str,
+        fields: &Map<String, Value>,
+    ) -> Result<Value, AnyError> {
+        let ops: Vec<Value> = fields
+            .iter()
+            .map(|(k, v)| json!({"type": "$set", "path": k, "value": v}))
+            .collect();
+        self.modify(
+            space_id,
+            &json!({
+                "objectId": object_id, "dataset": dataset,
+                "records": [{"id": record_id, "ops": ops}]}),
+        )
+    }
+
     // --- editor markdown (content, NOT markdown — wire landmine) ---
     // The routes name the collection: the canonical `editor_blocks`
     // body an object holds while it carries `page` or a type with an
@@ -1566,6 +1591,29 @@ mod tests {
             Some(json!({"objectId": "obj", "dataset": "agent_triggers",
                         "records": [{"id": "t1", "upsert": true,
                                      "ops": [{"type": "$set", "path": "", "value": {"kind": "cron"}}]}]}))
+        );
+    }
+
+    #[test]
+    fn set_record_fields_wire_shape() {
+        let (c, log) = stub_client();
+        let fields = json!({"owner": "peer-A", "lastStatus": null});
+        c.set_record_fields(
+            "sp",
+            "obj",
+            "agent_triggers",
+            "t1",
+            fields.as_object().unwrap(),
+        )
+        .unwrap();
+        let calls = log.lock().unwrap();
+        assert_eq!(calls[0].1, "/v1/spaces/sp/modify");
+        assert_eq!(
+            calls[0].2,
+            Some(json!({"objectId": "obj", "dataset": "agent_triggers",
+                        "records": [{"id": "t1", "ops": [
+                            {"type": "$set", "path": "lastStatus", "value": null},
+                            {"type": "$set", "path": "owner", "value": "peer-A"}]}]}))
         );
     }
 
