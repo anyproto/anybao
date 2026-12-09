@@ -3,6 +3,10 @@
 //! overlay, any package space). Hash-gated: unchanged programs skip
 //! all writes.
 //!
+//! A source dir may also hold `oauth-clients/<provider>.json`: the
+//! OAuth client of a connectors space, one `oauth_client` object per
+//! provider (ADR-011 §3a). Such a folder is never in git.
+//!
 //! Program storage (ADR-010 §5/§6): a `program`-typed object per
 //! program — `program` is a harness-declared USER type that deploy
 //! ensures per target space (`program_schema`, xKey `program`) —
@@ -1018,10 +1022,13 @@ pub struct RepoSummary {
     pub programs: BTreeMap<String, String>,
     pub skills: BTreeMap<String, String>,
     pub readme: Option<&'static str>,
+    /// {provider: status} of `oauth-clients/` (ADR-011 §3a)
+    pub oauth_clients: BTreeMap<String, String>,
 }
 
-/// Deploy one repo folder: `<src>/programs/`, `<src>/skills/`, and a
-/// root `README.md` (each optional — kinds are the subfolders present).
+/// Deploy one repo folder: `<src>/programs/`, `<src>/skills/`, a root
+/// `README.md` and `<src>/oauth-clients/` (each optional — kinds are
+/// the subfolders present).
 pub fn deploy_repo(client: &Client, space: &str, src: &Path) -> anyhow::Result<RepoSummary> {
     let mut out = RepoSummary::default();
     let programs = src.join("programs");
@@ -1039,6 +1046,190 @@ pub fn deploy_repo(client: &Client, space: &str, src: &Path) -> anyhow::Result<R
             space,
             &std::fs::read_to_string(&readme)?,
         )?);
+    }
+    let clients = src.join(OAUTH_CLIENTS_DIR);
+    if clients.is_dir() {
+        out.oauth_clients = deploy_oauth_clients(client, space, &clients)?;
+    }
+    Ok(out)
+}
+
+// --- OAuth clients — the client of a connectors space (ADR-011 §3a) ---
+
+/// The source subfolder: one `<provider>.json` per provider.
+pub const OAUTH_CLIENTS_DIR: &str = "oauth-clients";
+/// The type's xKey — the handle `googleAuth@v1` reads the object by.
+pub const OAUTH_CLIENT_TYPE: &str = "oauth_client";
+/// (xKey, display name) — three strings, none a search target.
+const OAUTH_CLIENT_PROPS: [(&str, &str); 3] = [
+    ("provider", "Provider"),
+    ("client_id", "Client ID"),
+    ("client_secret", "Client Secret"),
+];
+
+/// One provider's pair, as its file gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OauthClientFile {
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+impl OauthClientFile {
+    /// The file the Google console downloads for a Desktop client
+    /// (`{"installed": {client_id, client_secret, …}}`) or the flat
+    /// `{client_id, client_secret}`. A `web` client is refused: bao's
+    /// consent runs on a loopback redirect, which only a Desktop
+    /// client has.
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        let v: Value = serde_json::from_str(text)?;
+        if v.get("web").is_some() {
+            anyhow::bail!(
+                "a \"web\" OAuth client — create one of type \"Desktop app\" \
+                 (its file starts with \"installed\")"
+            );
+        }
+        let pair = v.get("installed").unwrap_or(&v);
+        let field = |k: &str| pair.get(k).and_then(Value::as_str).unwrap_or("").trim();
+        let client_id = field("client_id");
+        if client_id.is_empty() {
+            anyhow::bail!("no client_id (expected {{\"installed\": {{…}}}} or a flat object)");
+        }
+        Ok(OauthClientFile {
+            client_id: client_id.to_string(),
+            client_secret: field("client_secret").to_string(),
+        })
+    }
+}
+
+/// {provider: pair} from the `<provider>.json` files of a folder. The
+/// file stem is the provider name of the managed ref
+/// (`connector.oauth.<provider>`): lower-case letters, digits, `_`, `-`.
+pub fn load_oauth_clients(dir: &Path) -> anyhow::Result<BTreeMap<String, OauthClientFile>> {
+    let mut out = BTreeMap::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let provider = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let named = !provider.is_empty()
+            && provider
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+        if !named {
+            anyhow::bail!(
+                "{}: the file name is the provider (for example google.json)",
+                path.display()
+            );
+        }
+        let pair = OauthClientFile::parse(&std::fs::read_to_string(&path)?)
+            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+        out.insert(provider, pair);
+    }
+    Ok(out)
+}
+
+/// Ensure the `oauth_client` type and its three properties (only the
+/// missing pieces are created) → (type id, xKey → property id).
+fn oauth_client_schema(
+    client: &Client,
+    space: &str,
+) -> anyhow::Result<(String, BTreeMap<String, String>)> {
+    let tid = match client
+        .list_types(space)?
+        .into_iter()
+        .find(|t| t["xKey"] == OAUTH_CLIENT_TYPE)
+    {
+        Some(row) => crate::program_schema::listed_type_id(client, space, &row)?,
+        None => {
+            let res = client.create_type(
+                space,
+                &json!({"name": "OAuth Client", "xKey": OAUTH_CLIENT_TYPE}),
+            )?;
+            res["typeId"]
+                .as_str()
+                .or_else(|| res["id"].as_str())
+                .ok_or_else(|| anyhow::anyhow!("create_type reply has no typeId: {res}"))?
+                .to_string()
+        }
+    };
+    let mut props = BTreeMap::new();
+    for p in client.list_properties(space, &tid)? {
+        if let (Some(x), Some(id)) = (p["xKey"].as_str(), p["id"].as_str()) {
+            props.insert(x.to_string(), id.to_string());
+        }
+    }
+    for (xkey, name) in OAUTH_CLIENT_PROPS {
+        if props.contains_key(xkey) {
+            continue;
+        }
+        let res = client.add_property(
+            space,
+            &tid,
+            &json!({"name": name, "xKey": xkey, "kind": "string",
+                    "meta": {"index": "none"}}),
+        )?;
+        let pid = res["propId"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("add_property reply has no propId: {res}"))?;
+        props.insert(xkey.to_string(), pid.to_string());
+    }
+    Ok((tid, props))
+}
+
+/// Write each provider's client → {provider: "created" | "updated" |
+/// "unchanged"}. One object per provider: with several (hand-made
+/// duplicates) the OLDEST is the one written, the same one
+/// `googleAuth@v1` reads, so a duplicate cannot take over.
+pub fn deploy_oauth_clients(
+    client: &Client,
+    space: &str,
+    dir: &Path,
+) -> anyhow::Result<BTreeMap<String, String>> {
+    let files = load_oauth_clients(dir)?;
+    let mut out = BTreeMap::new();
+    if files.is_empty() {
+        return Ok(out);
+    }
+    let (tid, props) = oauth_client_schema(client, space)?;
+    let pid = |xkey: &str| props[xkey].clone();
+    for (provider, pair) in files {
+        let group = json!({
+            pid("provider"): provider,
+            pid("client_id"): pair.client_id,
+            pid("client_secret"): pair.client_secret,
+        });
+        let rows = client.query_objects(
+            space,
+            &json!({"filter": {format!("{tid}.{}", pid("provider")): provider}, "limit": 50}),
+        )?;
+        let oldest = rows.iter().min_by_key(|r| {
+            let created = instant_ms(&r["createdAt"]).unwrap_or(i64::MIN);
+            (created, r["id"].as_str().unwrap_or_default().to_string())
+        });
+        let status = match oldest {
+            None => {
+                client.create_object(
+                    space,
+                    &json!({"type": tid,
+                            "initialProperties": {
+                                "any": {"name": format!("{provider} OAuth client")},
+                                tid.clone(): group}}),
+                )?;
+                "created"
+            }
+            Some(row) if row[&tid] == group => "unchanged",
+            Some(row) => {
+                let oid = row["id"].as_str().unwrap_or_default();
+                client.set_properties(space, oid, &tid, &group)?;
+                "updated"
+            }
+        };
+        out.insert(provider, status.to_string());
     }
     Ok(out)
 }
@@ -1860,6 +2051,177 @@ mod tests {
         let out = sd.deploy_dir(dir.path()).unwrap();
         assert_eq!(out.get("_core").map(String::as_str), Some("created"));
         assert_eq!(out.get("_soul").map(String::as_str), Some("created"));
+    }
+
+    // --- OAuth clients (ADR-011 §3a) ---
+
+    const GOOGLE_FILE: &str = r#"{"installed": {"client_id": "id-1.apps.example",
+        "project_id": "p", "client_secret": "secret-1",
+        "redirect_uris": ["http://localhost"]}}"#;
+
+    fn clients_dir(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(OAUTH_CLIENTS_DIR)).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.path().join(OAUTH_CLIENTS_DIR).join(name), text).unwrap();
+        }
+        dir
+    }
+
+    /// The `oauth_client` objects of a space as xKey-keyed groups.
+    fn oauth_clients_in(c: &Client, space: &str) -> Vec<Value> {
+        let (tid, props) = oauth_client_schema(c, space).unwrap();
+        c.query_objects(space, &json!({}))
+            .unwrap()
+            .iter()
+            .filter_map(|r| r.get(&tid))
+            .map(|g| {
+                let mut m = serde_json::Map::new();
+                for (xkey, pid) in &props {
+                    m.insert(xkey.clone(), g[pid].clone());
+                }
+                Value::Object(m)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn oauth_client_file_forms() {
+        let want = OauthClientFile {
+            client_id: "id-1.apps.example".into(),
+            client_secret: "secret-1".into(),
+        };
+        // the file the Google console downloads for a Desktop client
+        assert_eq!(OauthClientFile::parse(GOOGLE_FILE).unwrap(), want);
+        // the flat form
+        let flat = r#"{"client_id": "id-1.apps.example", "client_secret": "secret-1"}"#;
+        assert_eq!(OauthClientFile::parse(flat).unwrap(), want);
+        // a public client with no secret
+        let bare = OauthClientFile::parse(r#"{"client_id": "x"}"#).unwrap();
+        assert_eq!(bare.client_secret, "");
+        // a web client has no loopback redirect
+        let web = OauthClientFile::parse(r#"{"web": {"client_id": "x"}}"#).unwrap_err();
+        assert!(web.to_string().contains("Desktop app"), "{web}");
+        assert!(OauthClientFile::parse(r#"{"installed": {}}"#).is_err());
+        assert!(OauthClientFile::parse("not json").is_err());
+    }
+
+    #[test]
+    fn oauth_client_file_name_is_the_provider() {
+        let dir = clients_dir(&[("google.json", GOOGLE_FILE), ("notes.txt", "ignored")]);
+        let got = load_oauth_clients(&dir.path().join(OAUTH_CLIENTS_DIR)).unwrap();
+        assert_eq!(got.keys().collect::<Vec<_>>(), vec!["google"]);
+        let bad = clients_dir(&[("My Client.json", GOOGLE_FILE)]);
+        let err = load_oauth_clients(&bad.path().join(OAUTH_CLIENTS_DIR)).unwrap_err();
+        assert!(
+            err.to_string().contains("the file name is the provider"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn oauth_client_deploy_created_unchanged_updated() {
+        let c = client();
+        let dir = clients_dir(&[("google.json", GOOGLE_FILE)]);
+        let run = |d: &tempfile::TempDir| deploy_repo(&c, "conn", d.path()).unwrap().oauth_clients;
+        assert_eq!(run(&dir).get("google").map(String::as_str), Some("created"));
+        assert_eq!(
+            oauth_clients_in(&c, "conn"),
+            vec![
+                json!({"provider": "google", "client_id": "id-1.apps.example",
+                        "client_secret": "secret-1"})
+            ]
+        );
+        assert_eq!(
+            run(&dir).get("google").map(String::as_str),
+            Some("unchanged")
+        );
+
+        // another client: the SAME object is updated, no second one
+        let next = clients_dir(&[(
+            "google.json",
+            r#"{"client_id": "id-2.apps.example", "client_secret": "secret-2"}"#,
+        )]);
+        assert_eq!(
+            run(&next).get("google").map(String::as_str),
+            Some("updated")
+        );
+        assert_eq!(
+            oauth_clients_in(&c, "conn"),
+            vec![
+                json!({"provider": "google", "client_id": "id-2.apps.example",
+                        "client_secret": "secret-2"})
+            ]
+        );
+        // one type, three properties, declared once
+        let (tid, _) = oauth_client_schema(&c, "conn").unwrap();
+        assert_eq!(c.list_properties("conn", &tid).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn oauth_client_deploy_writes_the_oldest_of_duplicates() {
+        // googleAuth@v1 reads the oldest object of a provider, so that
+        // is the one a deploy must write
+        // the fake mints ids from counters: a scratch space gives the
+        // ids the seeded rows need (checked again below)
+        let (tid, props) = oauth_client_schema(&client(), "conn").unwrap();
+        let fake = FakeSpace::new();
+        let row = |id: &str, at: &str| {
+            json!({"createdAt": {"$date": at},
+                   tid.clone(): {props["provider"].clone(): "google",
+                                 props["client_id"].clone(): id,
+                                 props["client_secret"].clone(): "s"}})
+        };
+        fake.seed_object("conn", "younger", row("young", "2026-12-05T00:00:00Z"));
+        fake.seed_object("conn", "older", row("old", "2026-12-01T00:00:00Z"));
+        let c = Client::with_transport(Box::new(fake));
+        assert_eq!(
+            oauth_client_schema(&c, "conn").unwrap(),
+            (tid.clone(), props.clone())
+        );
+        let dir = clients_dir(&[("google.json", GOOGLE_FILE)]);
+        let out = deploy_repo(&c, "conn", dir.path()).unwrap().oauth_clients;
+        assert_eq!(out.get("google").map(String::as_str), Some("updated"));
+        let id_of = |oid: &str| {
+            let rows = c
+                .query_objects("conn", &json!({"filter": {"id": oid}}))
+                .unwrap();
+            rows[0][&tid][&props["client_id"]].clone()
+        };
+        assert_eq!(id_of("older"), json!("id-1.apps.example"));
+        assert_eq!(id_of("younger"), json!("young"));
+    }
+
+    #[test]
+    fn oauth_client_deploy_leaves_programs_alone_and_the_reverse() {
+        let c = client();
+        let repo = tempdir().unwrap();
+        std::fs::create_dir(repo.path().join("programs")).unwrap();
+        std::fs::write(repo.path().join("programs/tool@v1.py"), PROG).unwrap();
+        deploy_repo(&c, "conn", repo.path()).unwrap();
+
+        let plant = clients_dir(&[("google.json", GOOGLE_FILE)]);
+        let out = deploy_repo(&c, "conn", plant.path()).unwrap();
+        assert!(out.programs.is_empty() && out.skills.is_empty());
+        assert!(Deployer::new(&c, "conn")
+            .find_program("tool", "v1")
+            .unwrap()
+            .is_some());
+
+        // the repo deploy has no oauth-clients/ and deletes nothing
+        let again = deploy_repo(&c, "conn", repo.path()).unwrap();
+        assert!(again.oauth_clients.is_empty());
+        assert_eq!(oauth_clients_in(&c, "conn").len(), 1);
+    }
+
+    #[test]
+    fn no_repo_folder_in_git_holds_an_oauth_client() {
+        // ADR-011 §3a: the pair lives in a space, never in this repo
+        let repos = Path::new(env!("CARGO_MANIFEST_DIR")).join("../repos");
+        for entry in std::fs::read_dir(&repos).unwrap() {
+            let dir = entry.unwrap().path().join(OAUTH_CLIENTS_DIR);
+            assert!(!dir.exists(), "{} must not be in git", dir.display());
+        }
     }
 
     // --- repo deploy (ADR-009 §2) ---

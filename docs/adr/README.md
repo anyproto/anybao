@@ -56,6 +56,10 @@ ADR-011 §12 (the Google `drafts` grant, on ADR-036), ADR-011 §13 (the
 OAuth client of each account) and the ADR-012 §2 paragraph "Several
 mailboxes in one space".
 
+Accepted 2026-12-09: ADR-011 §3a (the OAuth client of a connectors
+space is an `oauth_client` object, written by `anyrt deploy` from
+`oauth-clients/`, not a program).
+
 **Design phase complete (2026-07-07): ADRs 001–007 accepted; 008
 accepted 2026-07-17.** Implementation followed the
 [milestone plan](../01-implementation-plan.md): M0–M6 all landed by

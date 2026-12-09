@@ -17,13 +17,50 @@ PROGRAMS_DIR = HERE.parent / "programs"
 _AGENT_PROGRAMS = HERE.parents[2] / "repos" / "_agent" / "programs"
 
 
-# What an owner plants in a connectors space (ADR-011 §3): the OAuth
-# client is a program of the space, never a file of this repo.
+# What an owner writes into a connectors space (ADR-011 §3a): the OAuth
+# client is an `oauth_client` object of the space, never a file of
+# this repo.
 GOOGLE_CLIENT = {"client_id": "test-client.apps.example",
                  "client_secret": "test-client-secret"}
-_GOOGLE_CLIENT_SOURCE = (
-    f'CLIENT_ID = "{GOOGLE_CLIENT["client_id"]}"\n'
-    f'CLIENT_SECRET = "{GOOGLE_CLIENT["client_secret"]}"\n')
+CONNECTORS_SPACE = "sp-connectors"
+
+
+def client_row(oid="obj1", created="2026-12-01T00:00:00Z", provider="google",
+               **pair):
+    """One `oauth_client` object as any@v1 returns it."""
+    return {"id": oid, "createdAt": {"$date": created},
+            "oauth_client": {"provider": provider, **(pair or GOOGLE_CLIENT)}}
+
+
+class ConnectorsSpace:
+    """any@v1 as the connectors space answers it: the `oauth_client`
+    objects (`clients`: a list of rows, None = the type is not
+    declared, an Exception = the read fails). Every other space and
+    method goes to `inner`, the test's own any fake."""
+
+    def __init__(self, clients, inner=None):
+        self.clients = clients
+        self.inner = inner
+        self.reads = 0
+
+    def list_types(self, space):
+        if space != CONNECTORS_SPACE:
+            return self.inner.list_types(space)
+        self.reads += 1
+        if isinstance(self.clients, Exception):
+            raise self.clients
+        return [] if self.clients is None else [{"xKey": "oauth_client"}]
+
+    def query_objects(self, space, *args, **opts):
+        if space != CONNECTORS_SPACE:
+            return self.inner.query_objects(space, *args, **opts)
+        assert opts == {"filter": {"any.type": "oauth_client"}}, opts
+        return list(self.clients)
+
+    def __getattr__(self, name):
+        if self.inner is None:
+            raise AttributeError(name)
+        return getattr(self.inner, name)
 
 
 def _agent_repo_source(spec):
@@ -35,18 +72,33 @@ def _agent_repo_source(spec):
     return None
 
 
-def connector_kernel(effect=None, any_client=None, llm_chat=None, google_client=True):
-    """`google_client=False` models a connectors space where nobody
-    planted `googleOAuthClient@v1`."""
-    def source(spec):
-        if google_client and spec.split(":")[-1] == "googleOAuthClient@v1":
-            return _GOOGLE_CLIENT_SOURCE
-        return _agent_repo_source(spec)
+def connector_kernel(effect=None, any_client=None, llm_chat=None, google_client=True,
+                     connectors_space=True, real_any=False):
+    """`google_client`: True = the space holds GOOGLE_CLIENT; False =
+    nobody wrote a client (no `oauth_client` type); a list of
+    `client_row`s, or an Exception for a read that fails.
+    `connectors_space=False` models a run with no connectors space
+    wired. The kernel's `.connectors` is the ConnectorsSpace fake.
+    `real_any=True` runs the REAL any@v1 over the test's http effects
+    (no fake client, so no connectors space either)."""
+    clients = ([client_row()] if google_client is True
+               else None if google_client is False else google_client)
+    space = ConnectorsSpace(clients, any_client)
 
-    return kernelenv.load_kernel(effect=effect, any_client=any_client,
-                                 llm_chat=llm_chat,
-                                 programs_dir=PROGRAMS_DIR,
-                                 module_source=source)
+    def with_aliases(name, payload):
+        if name == "runtime.get" and payload.get("key") == "overlays.aliases":
+            return {"value": {"connectors": CONNECTORS_SPACE} if connectors_space else {}}
+        if effect is None:
+            raise AssertionError(f"unhandled effect {name}")
+        return effect(name, payload)
+
+    kernel = kernelenv.load_kernel(effect=with_aliases,
+                                   any_client=None if real_any else space,
+                                   llm_chat=llm_chat,
+                                   programs_dir=PROGRAMS_DIR,
+                                   module_source=_agent_repo_source)
+    kernel.connectors = space
+    return kernel
 
 
 GOOGLE_CRED = {"ref": "connector.oauth.google", "header": "Authorization",

@@ -44,7 +44,7 @@ def server(types, records=()):
 
 
 def kit(effect):
-    return connector_kernel(effect=effect).use("brainKit@v1")
+    return connector_kernel(effect=effect, real_any=True).use("brainKit@v1")
 
 
 def test_a_space_that_never_synced_mail_has_no_mailboxes():
