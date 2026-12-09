@@ -759,6 +759,21 @@ def test_full_slice_still_throttled_keeps_the_page_and_counts_no_failure():
     assert st["synced_count"] == 2
 
 
+def test_first_slice_stop_stays_a_full_sync():
+    # a fresh sync's first slice stops: no page token to keep, so the
+    # cursor must stay empty too, or the next tick turns incremental
+    raws = {m: raw_msg(m) for m in ("m1", "m2")}
+    fake = FakeAny()
+    fx = gmail_fx(raws, pages=[{"messages": ["m1", "m2"]}], part_status={"m2": [403]})
+    out = load(fx, fake).sync_now("sp")
+    assert out["rateLimited"] is True
+    st = fake.state()
+    assert st["cursor"] == "" and st["page_token"] == ""
+    out2 = load(gmail_fx(raws, pages=[{"messages": ["m1", "m2"]}]), fake).sync_now("sp")
+    assert out2["mode"] == "full" and out2["done"] is True
+    assert set(fake.mail) == {"m1", "m2"} and fake.state()["cursor"] == "H100"
+
+
 def test_full_slice_gone_part_fails_without_retry():
     raws = {"m1": raw_msg("m1")}
     fake = FakeAny()
@@ -1103,6 +1118,24 @@ def test_chain_hop_arms_next_before_work_and_updates_progress():
     prog = fake.processes["gmail-backfill.sp"]
     assert prog["state"] == "running" and prog["done"] == 2
     assert fake.state()["chain_failures"] == 0  # completed hop resets breaker
+
+
+def test_chain_bar_counts_a_relisted_slice_once():
+    # hop 1: m2 stays throttled, the slice keeps its page and counts
+    # nothing; hop 2 lists the page again (m1 skipped, m2 made): the
+    # bar reads 2, not 3
+    raws = {m: raw_msg(m) for m in ("m1", "m2")}
+    fake = FakeAny(states=[seeded_state(chain_gen=1, chain_failures=0)])
+    status = {"m2": [403, 403, 403, 403, 200]}
+    out1 = load(gmail_fx(raws, pages=[{"messages": ["m1", "m2"]}], part_status=status),
+                fake).main(chain_args(hop=1))
+    assert out1["rateLimited"] is True and out1["relist"] is True
+    assert fake.state()["chain_processed"] == 0
+    out2 = load(gmail_fx(raws, pages=[{"messages": ["m1", "m2"]}], part_status=status),
+                fake).main(chain_args(hop=2))
+    assert out2["skipped"] == 1 and out2["made"] == 1
+    assert fake.state()["chain_processed"] == 2
+    assert fake.processes["gmail-backfill.sp"]["done"] == 2
 
 
 def test_chain_ends_in_steady_state_arming_agent_nudge_only():

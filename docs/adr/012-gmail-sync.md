@@ -157,7 +157,11 @@ token it started from, an incremental tick keeps its cursor), reports
 check skips what already landed. A 404 part is gone and is not
 retried. `retry_skipped` keeps a throttled id on the worklist.
 A full slice that stops on the fuel floor also keeps the page token it
-started from: the rest of the page lists again next tick.
+started from: the rest of the page lists again next tick. A stopped
+slice keeps the cursor it started with as well, so a fresh sync's
+first slice stays a full sync. The backfill bar (`chain_processed`)
+counts a slice once, when the checkpoint moves past it: a slice that
+lists again adds nothing on the hop that stopped.
 
 **Scope changes** (amended 2026-08-13): `sync_state` records the
 scope that minted its checkpoint (`last_q`). `start_backfill` with

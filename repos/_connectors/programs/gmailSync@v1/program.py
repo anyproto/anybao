@@ -704,8 +704,12 @@ def _full_slice(space, state_id, state, mailbox_id, q, cap):
         # the slice stopped before its end (Gmail throttled a part, or
         # the run's fuel ran low): keep the page token it started from,
         # so the next tick lists the same page; the record-id check
-        # skips what already landed
+        # skips what already landed. The cursor stays as it was too:
+        # a first slice saving its fresh cursor with no page token
+        # would turn the next tick incremental and end the listing
         token = start_token or None
+        cursor = state.get("cursor") or ""
+        out["relist"] = True
     _checkpoint(space, state_id, cursor, "" if out["done"] else (token or ""),
                 synced)
     out["syncedCount"] = synced
@@ -999,8 +1003,11 @@ def _chain_hop(address, space, q, agent_space, hop, gen, armed_for):
     # (made + skipped) — the same measure as the arm-time estimate.
     # Cumulative synced_count spans generations and scopes, so it
     # overflowed the bar on re-arm (1,161/980 live, 08-16).
-    processed = (int(state.get("chain_processed") or 0)
-                 + int(out.get("made") or 0) + int(out.get("skipped") or 0))
+    # a slice that lists again next hop (relist) counts when it
+    # completes: counted now, its landed mail would count twice
+    processed = int(state.get("chain_processed") or 0)
+    if not out.get("relist"):
+        processed += int(out.get("made") or 0) + int(out.get("skipped") or 0)
     _any.update_object(space, state_id, {"sync_state": {
         "chain_failures": 0 if ok else fails + 1,
         "chain_processed": processed}})
