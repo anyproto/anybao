@@ -683,6 +683,40 @@ on the declared hosts, and the Gmail batch POST
 reads messages through. The host does not parse the batch body: the
 read token cannot write, whatever the inner request lines say.
 
+**Amended 2026-12-09: the `read` grant reads Meet transcripts.** Its
+scopes are `gmail.readonly`, `calendar.readonly`, `drive.readonly`,
+`spreadsheets.readonly` and `meetings.space.readonly`. `drive.readonly`
+replaces `drive.metadata.readonly`.
+
+- **Why.** The point of Drive access is the transcript of a meeting.
+  The Meet API (`meetings.space.readonly`, sensitive) covers the last
+  30 days: Google deletes the records after that. An older transcript
+  exists only as a Google Doc in Drive, and its text needs a scope
+  that reads file content.
+- **`drive.meet.readonly` does not work.** Its description fits ("View
+  Drive files created or edited by Google Meet"), and Google's
+  reference lists it for `files.export`. Measured on staging on
+  2026-12-09 with a token that held it and no other Drive scope:
+  `files.list` returned the Meet files only, and `files.export`
+  answered 403 `appNotAuthorizedToFile` for each of seven transcript
+  Docs, owned and shared. Other projects report the same.
+- **Not chosen: the Docs API with `documents.readonly`** (sensitive,
+  Google Docs only). It is narrower, but it was not tested, and it
+  needs another API, another host and another reader in the connector.
+- **Cost.** `drive.readonly` is a restricted scope, as `gmail.readonly`
+  already is. The consent says that bao can see and download all
+  Drive files. The host still admits GET and HEAD only.
+- **No separate grant.** The first grant that admits wins (ADR-036
+  §2), and `read` admits every GET, so a `drive` grant after it would
+  never be selected.
+- A connection from before this amendment keeps its token and its
+  scopes. It gets the new ones with one reconnect; until then a
+  transcript export fails 403, and the connector says to reconnect.
+
+Not measured: the Meet API itself. It is disabled in the Cloud project
+of the bundled client, and a call answers 403 until its owner enables
+it.
+
 **`drafts`** — `gmail.compose` and `calendar.events.owned` ("See,
 create, change, and delete events on Google calendars you own").
 
@@ -779,6 +813,9 @@ Google descriptor keeps `revoke_is_per_token` false (ADR-036 §4).
 - §7: "incremental re-consent when a new one needs more" does not
   hold for that reason. A grant that needs more scopes asks for its
   complete list again.
+- §7: "the default union stays ... out of the *restricted* tier (full
+  `drive.readonly`)" no longer holds: the `read` grant holds
+  `drive.readonly` (§12.1, amended 2026-12-09).
 - §7: the tier statement is wrong for Gmail. Google lists
   `gmail.readonly` and `gmail.compose` as **restricted**, not
   sensitive
@@ -821,14 +858,8 @@ own spec in any-ui.
    answered. This section assumes the answer is yes. If one screen is
    required, §12.1 becomes one grant with all scopes, and the host
    rules alone hold the line.
-7. **Drive file content.** `googleDrive@v1` reads old Meet transcripts
-   from Drive Docs. That needs `drive.readonly`, a restricted scope
-   the `read` grant does not hold. Before grants a user got it with
-   `connect(scopes=[...])`; that path is gone (§12.4). It needs its own
-   grant. The first grant that admits wins (ADR-036 §2), and `read`
-   admits every GET, so a later `drive` grant would never be selected:
-   the declaration needs a way to put a narrower grant before the base
-   grant. A connection that already holds the scope keeps it.
+7. **Drive file content.** Resolved 2026-12-09: the `read` grant holds
+   `drive.readonly` and `meetings.space.readonly` (§12.1, amended).
 
 ## Consequences
 
