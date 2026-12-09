@@ -113,6 +113,9 @@ pub struct ConnectAsk {
     /// None = the base grant.
     pub grant: Option<String>,
     pub scopes: ConsentScopes,
+    /// The declared grants that are not the base grant. A base consent
+    /// on another client ends the ones its account holds (ADR-011 §13.5).
+    pub other_grants: Vec<String>,
 }
 
 /// The scopes one consent asks for.
@@ -174,6 +177,8 @@ impl std::fmt::Debug for ConsentHook {
 struct FlowOutcome {
     granted_scopes: Vec<String>,
     account: Option<String>,
+    /// The grants a reconnect on another client ended (ADR-011 §13.5).
+    ended: Vec<String>,
 }
 
 enum FlowState {
@@ -207,6 +212,8 @@ struct FlowParams {
     /// The client is not the seeded one: the exchange stores it in the
     /// slot of the account (§13.3).
     store_client: bool,
+    /// `ConnectAsk::other_grants`.
+    other_grants: Vec<String>,
 }
 
 /// One per process, shared across runs/threads: per-run broker
@@ -442,6 +449,26 @@ impl OauthState {
                 ),
             ),
         }
+    }
+
+    /// The typed refusal of ADR-011 §13.5: a grant that is not the base
+    /// grant never changes the client of its account.
+    fn client_changed(provider: &str, account: &Account, grant: &str) -> EffectFailure {
+        let who = account.address.as_deref().unwrap_or("this account");
+        fail(
+            "client_changed",
+            format!(
+                "{provider} account {who} is connected through an earlier OAuth client — \
+                 reconnect it first (the provider's connect with account={who:?} and no \
+                 grant), then run connect with grant={grant:?} again"
+            ),
+        )
+    }
+
+    /// The account has a client, and it is not `client`.
+    fn on_another_client(&self, provider: &str, account: &Account, client: &OauthClient) -> bool {
+        self.account_client(provider, account)
+            .is_some_and(|own| own.id != client.id)
     }
 
     fn meta_str(&self, key: &str) -> Option<String> {
@@ -775,10 +802,14 @@ impl OauthState {
         // the address the provider is asked to preselect
         let login_hint = match grant {
             None => hint.clone(),
-            Some(_) => {
+            Some(g) => {
                 let target = self.resolve_account(provider, hint.as_deref())?;
                 if self.secret(&format!("{}.refresh", target.handle)).is_none() {
                     return Err(Self::no_token(provider, &target, None));
+                }
+                // refused before a consent opens (ADR-011 §13.5)
+                if self.on_another_client(provider, &target, &client) {
+                    return Err(Self::client_changed(provider, &target, g));
                 }
                 target.address
             }
@@ -834,7 +865,7 @@ impl OauthState {
                         login_hint,
                         &desc,
                         (client, store_client),
-                        scopes,
+                        (scopes, ask.other_grants),
                     )?;
                     flows.insert(provider.to_string(), f.clone());
                     f
@@ -857,6 +888,10 @@ impl OauthState {
                     let got = o.account.as_deref().map(str::to_lowercase);
                     if hint.is_some() && got != hint {
                         out["requested"] = json!(hint);
+                    }
+                    // the grants the user must allow again (§13.5)
+                    if !o.ended.is_empty() {
+                        out["ended"] = json!(o.ended);
                     }
                     return Ok(out);
                 }
@@ -960,7 +995,10 @@ impl OauthState {
             .map(|a| {
                 json!({"account": a.address, "scopes": scopes_of(a),
                        "default": default.as_ref().is_some_and(|d| d.handle == a.handle),
-                       "grants": self.held_grants(a, grants)})
+                       "grants": self.held_grants(a, grants),
+                       // the client id is public: every consent URL
+                       // carries it (ADR-011 §13.6)
+                       "client": self.account_client(provider, a).map(|c| c.id)})
             })
             .collect();
         let mut out = json!({"connected": false, "pending": pending, "scopes": null,
@@ -1124,6 +1162,8 @@ impl OauthState {
             Some(g) => out["grant"] = json!(g),
             None => {
                 self.clear_meta(&format!("{}.account", target.handle));
+                // the pair goes with the account (ADR-011 §13.6)
+                self.store_account_client(&target.handle, None);
                 // a default that names an account that is gone resolves
                 // nothing: the next request falls to the rules of §11.3
                 let default_key = format!("{handle}.default");
@@ -1148,7 +1188,8 @@ impl OauthState {
         desc: &ProviderDescriptor,
         // the client of the consent, and whether the exchange stores it
         (client, store_client): (OauthClient, bool),
-        scopes: Vec<String>,
+        // the scopes to ask for, and `ConnectAsk::other_grants`
+        (scopes, other_grants): (Vec<String>, Vec<String>),
     ) -> Result<Arc<ConsentFlow>, EffectFailure> {
         let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| {
             fail(
@@ -1210,6 +1251,7 @@ impl OauthState {
                 state_tok,
                 client,
                 store_client,
+                other_grants,
             };
             std::thread::spawn(move || state.run_flow(server, flow, params));
         }
@@ -1396,6 +1438,31 @@ impl OauthState {
                 ),
             ));
         }
+        // The user approved as another connected account than the one
+        // `connect` checked, and that one has another client: the grant
+        // must not change it (ADR-011 §13.5).
+        if let (Some(g), true) = (grant, self.on_another_client(provider, &target, &p.client)) {
+            self.revoke(desc, refresh);
+            return Err((
+                "client_changed".into(),
+                Self::client_changed(provider, &target, g).message,
+            ));
+        }
+        // A base consent on another client than the account has replaces
+        // that client (§13.5): the tokens of the old one go, read here
+        // before the new token takes the row of the base grant.
+        let replaced: Vec<(Option<&str>, String)> =
+            if grant.is_none() && self.on_another_client(provider, &target, &p.client) {
+                std::iter::once(None)
+                    .chain(p.other_grants.iter().map(|g| Some(g.as_str())))
+                    .filter_map(|g| {
+                        self.secret(&format!("{}.refresh", grant_key(&target.handle, g)))
+                            .map(|tok| (g, tok))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
         // the first account of an install becomes the default (§11.3)
         let first_account = grant.is_none() && self.accounts(provider).is_empty();
         let key = grant_key(&target.handle, grant);
@@ -1416,6 +1483,7 @@ impl OauthState {
         // the token is in: now its client, in the slot of the account
         // (ADR-011 §13.3) — a refresh reads the pair from there
         self.store_account_client(&target.handle, p.store_client.then_some(&p.client));
+        let ended = self.end_replaced(desc, &target, &replaced);
 
         let granted_scopes: Vec<String> = body["scope"]
             .as_str()
@@ -1440,7 +1508,47 @@ impl OauthState {
         Ok(FlowOutcome {
             granted_scopes,
             account,
+            ended,
         })
+    }
+
+    /// End what a reconnect on another client replaced (ADR-011 §13.5):
+    /// revoke at the provider, best effort, and delete the token rows of
+    /// the other grants — they belong to the old client. The row of the
+    /// base grant already holds the new token. Returns the names of the
+    /// grants that ended.
+    fn end_replaced(
+        &self,
+        desc: &ProviderDescriptor,
+        account: &Account,
+        replaced: &[(Option<&str>, String)],
+    ) -> Vec<String> {
+        // one revoke ends every grant the user gave the old client, else
+        // one for each token
+        let revokes = if desc.revoke_is_per_token {
+            replaced.len()
+        } else {
+            1
+        };
+        for (_, token) in replaced.iter().take(revokes) {
+            self.revoke(desc, token);
+        }
+        let mut ended = Vec::new();
+        for (grant, _) in replaced {
+            let Some(g) = grant else { continue };
+            if let Err(e) = self.drop_grant(account, Some(g)) {
+                // the row keeps a token of the old client: its refresh
+                // fails, and the grant is still listed
+                tracing::warn!("oauth: could not delete the {g} token of the old client ({e})");
+                continue;
+            }
+            self.clear_meta(&format!(
+                "{}.granted_scopes",
+                grant_key(&account.handle, Some(g))
+            ));
+            ended.push(g.to_string());
+        }
+        ended
     }
 
     /// Forget a dead grant: cache + live copy + stored value (empty
@@ -1636,6 +1744,7 @@ mod tests {
             account: account.map(str::to_string),
             grant: grant.map(str::to_string),
             scopes,
+            other_grants: vec!["drafts".into()],
         }
     }
 
@@ -1937,7 +2046,7 @@ mod tests {
         assert_eq!(
             st["accounts"],
             json!([{"account": "u@example.com", "scopes": ["s1", "s2"],
-                    "default": true, "grants": []}])
+                    "default": true, "grants": [], "client": "cid"}])
         );
         assert_eq!(
             state
@@ -1961,6 +2070,7 @@ mod tests {
                 state: Mutex::new(FlowState::Done(Ok(FlowOutcome {
                     granted_scopes: vec!["s1".into()],
                     account: None,
+                    ended: vec![],
                 }))),
                 cond: Condvar::new(),
                 account: None,
@@ -2503,9 +2613,9 @@ mod tests {
             st["accounts"],
             json!([
                 {"account": "home@example.com", "default": true, "scopes": ["r1"],
-                 "grants": [{"name": "read", "scopes": ["r1"]}]},
+                 "grants": [{"name": "read", "scopes": ["r1"]}], "client": "cid"},
                 {"account": "Work@Example.com", "default": false, "scopes": ["r1"],
-                 "grants": [{"name": "read", "scopes": ["r1"]}]}
+                 "grants": [{"name": "read", "scopes": ["r1"]}], "client": "cid"}
             ])
         );
         let st = state
@@ -2844,9 +2954,34 @@ mod tests {
     /// A connectable state with no seeded client: the connector passes
     /// the client of its space.
     fn space_client_state(token_url: &str) -> (Arc<OauthState>, Arc<Mutex<Option<String>>>) {
-        let (state, url_slot, _) = connect_state(token_url, "");
-        state.secrets.lock().unwrap().clear();
+        let (state, url_slot, _) = space_client_state_with(token_url, "");
         (state, url_slot)
+    }
+
+    /// The same, with a revoke endpoint and the count of opened consents.
+    fn space_client_state_with(
+        token_url: &str,
+        revoke_url: &str,
+    ) -> (
+        Arc<OauthState>,
+        Arc<Mutex<Option<String>>>,
+        Arc<AtomicUsize>,
+    ) {
+        let (state, url_slot, calls) = connect_state(token_url, revoke_url);
+        state.secrets.lock().unwrap().clear();
+        (state, url_slot, calls)
+    }
+
+    /// An account on client `id` that holds the base grant and `drafts`.
+    fn seed_two_grants(state: &OauthState, address: &str, id: &str) {
+        seed_account(state, address, "refresh-old");
+        seed_client(state, address, id, "sec-old");
+        let handle = slot_handle(address);
+        state.seed(&mut BTreeMap::from([(
+            format!("{handle}.drafts.refresh"),
+            "refresh-old-drafts".to_string(),
+        )]));
+        state.seed_meta(&format!("{handle}.drafts.granted_scopes"), json!(["w1"]));
     }
 
     /// The pair a consent on client `id` left in the slot of `address`.
@@ -3034,5 +3169,189 @@ mod tests {
         assert_eq!(body["refresh_token"], "refresh-b");
         assert_eq!(body["client_id"], "cid-b");
         assert_eq!(body["client_secret"], "sec-b");
+    }
+
+    #[test]
+    fn a_grant_is_refused_when_its_account_is_on_another_client() {
+        let (token_url, bodies) = capturing_endpoint(full_token_response());
+        let (state, _, calls) = space_client_state_with(&token_url, "");
+        seed_account(&state, "u@example.com", "refresh-a");
+        seed_client(&state, "u@example.com", "cid-a", "sec-a");
+        let err = state
+            .connect(
+                "testprov",
+                ask(None, Some("drafts"), undeclared()),
+                Some(5.0),
+                pair("cid-b", "sec-b"),
+            )
+            .unwrap_err();
+        assert_eq!(err.type_, "client_changed");
+        assert!(err.message.contains("u@example.com"), "{}", err.message);
+        assert!(err.message.contains("drafts"), "{}", err.message);
+        // before a consent opens: no URL, no request, no row
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(bodies.lock().unwrap().is_empty());
+        let handle = slot_handle("u@example.com");
+        assert_eq!(
+            state.meta_str(&format!("{handle}.client_id")).as_deref(),
+            Some("cid-a")
+        );
+        // the same client with a rotated secret is not another client
+        let slot = state.clone();
+        let waiter = std::thread::spawn(move || {
+            slot.connect(
+                "testprov",
+                ask(None, Some("drafts"), undeclared()),
+                Some(0.05),
+                pair("cid-a", "sec-a2"),
+            )
+        });
+        assert_eq!(waiter.join().unwrap().unwrap_err().type_, "consent_timeout");
+        state.shutdown.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_grant_approved_as_an_account_on_another_client_is_revoked() {
+        // the consent names u@example.com; `connect` checked the hinted
+        // account, which is on the client of the consent
+        let (token_url, _) = capturing_endpoint(full_token_response());
+        let (revoke_url, revoked) = capturing_endpoint(json!({}));
+        let (state, url_slot, _) = space_client_state_with(&token_url, &revoke_url);
+        seed_account(&state, "hint@example.com", "refresh-hint");
+        seed_client(&state, "hint@example.com", "cid-b", "sec-b");
+        seed_account(&state, "u@example.com", "refresh-a");
+        seed_client(&state, "u@example.com", "cid-a", "sec-a");
+        let slot = url_slot.clone();
+        let clicker = std::thread::spawn(move || complete_consent(&slot, "code", false, None));
+        let err = state
+            .connect(
+                "testprov",
+                ask(Some("hint@example.com"), Some("drafts"), undeclared()),
+                Some(5.0),
+                pair("cid-b", "sec-b"),
+            )
+            .unwrap_err();
+        clicker.join().unwrap();
+        assert_eq!(err.type_, "client_changed");
+        assert!(err.message.contains("u@example.com"), "{}", err.message);
+        // the new token is not kept, so it does not stay alive
+        assert_eq!(
+            parse_query(&revoked.lock().unwrap()[0])["token"],
+            "refresh-new"
+        );
+        for address in ["u@example.com", "hint@example.com"] {
+            let key = format!("{}.drafts.refresh", slot_handle(address));
+            assert!(state.secret(&key).is_none(), "{key}");
+        }
+        assert_eq!(
+            state
+                .meta_str(&format!("{}.client_id", slot_handle("u@example.com")))
+                .as_deref(),
+            Some("cid-a")
+        );
+    }
+
+    #[test]
+    fn a_reconnect_on_another_client_replaces_it_and_ends_the_other_grants() {
+        let (token_url, _) = capturing_endpoint(full_token_response());
+        let (revoke_url, revoked) = capturing_endpoint(json!({}));
+        let (state, url_slot, _) = space_client_state_with(&token_url, &revoke_url);
+        seed_two_grants(&state, "u@example.com", "cid-a");
+        let slot = url_slot.clone();
+        let clicker = std::thread::spawn(move || complete_consent(&slot, "code", false, None));
+        let out = state
+            .connect(
+                "testprov",
+                ask(None, None, undeclared()),
+                Some(5.0),
+                pair("cid-b", "sec-b"),
+            )
+            .unwrap();
+        clicker.join().unwrap();
+        assert_eq!(out["ended"], json!(["drafts"]));
+        let handle = slot_handle("u@example.com");
+        // the same slot, the new token and the new pair
+        assert_eq!(
+            state.secret(&format!("{handle}.refresh")).as_deref(),
+            Some("refresh-new")
+        );
+        assert_eq!(
+            state.meta_str(&format!("{handle}.client_id")).as_deref(),
+            Some("cid-b")
+        );
+        // the drafts token belonged to the old client
+        assert!(state.secret(&format!("{handle}.drafts.refresh")).is_none());
+        assert!(state
+            .meta_str(&format!("{handle}.drafts.granted_scopes"))
+            .is_none());
+        // one revoke ends every grant of the old client
+        let revoked = revoked.lock().unwrap();
+        assert_eq!(revoked.len(), 1);
+        assert_eq!(parse_query(&revoked[0])["token"], "refresh-old");
+        let st = state
+            .status("testprov", None, &["read".into(), "drafts".into()])
+            .unwrap();
+        assert_eq!(st["accounts"][0]["client"], json!("cid-b"));
+        assert_eq!(st["grants"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_reconnect_on_the_same_client_keeps_the_other_grants() {
+        let (token_url, _) = capturing_endpoint(full_token_response());
+        let (revoke_url, revoked) = capturing_endpoint(json!({}));
+        let (state, url_slot, _) = space_client_state_with(&token_url, &revoke_url);
+        seed_two_grants(&state, "u@example.com", "cid-a");
+        let slot = url_slot.clone();
+        let clicker = std::thread::spawn(move || complete_consent(&slot, "code", false, None));
+        let out = state
+            .connect(
+                "testprov",
+                ask(None, None, undeclared()),
+                Some(5.0),
+                pair("cid-a", "sec-rotated"),
+            )
+            .unwrap();
+        clicker.join().unwrap();
+        assert!(out.get("ended").is_none(), "{out}");
+        let handle = slot_handle("u@example.com");
+        assert_eq!(
+            state.secret(&format!("{handle}.drafts.refresh")).as_deref(),
+            Some("refresh-old-drafts")
+        );
+        assert!(revoked.lock().unwrap().is_empty());
+        // the same client with a new secret: the new secret is stored
+        assert_eq!(
+            state
+                .meta_str(&format!("{handle}.client_secret"))
+                .as_deref(),
+            Some("sec-rotated")
+        );
+    }
+
+    #[test]
+    fn disconnect_deletes_the_pair_of_the_account() {
+        let state = OauthState::new(test_provider("http://127.0.0.1:1/token"), None);
+        seed_account(&state, "home@example.com", "refresh-home");
+        seed_client(&state, "home@example.com", "cid-a", "sec-a");
+        seed_account(&state, "work@example.com", "refresh-work");
+        seed_client(&state, "work@example.com", "cid-b", "sec-b");
+        let st = state
+            .status("testprov", Some("home@example.com"), &[])
+            .unwrap();
+        assert_eq!(st["accounts"][0]["client"], json!("cid-a"));
+        assert_eq!(st["accounts"][1]["client"], json!("cid-b"));
+        state
+            .disconnect("testprov", Some("home@example.com"), &[], None)
+            .unwrap();
+        let home = slot_handle("home@example.com");
+        assert!(state.meta_str(&format!("{home}.client_id")).is_none());
+        assert!(state.meta_str(&format!("{home}.client_secret")).is_none());
+        // the other account keeps its own
+        assert_eq!(
+            state
+                .meta_str(&format!("{}.client_id", slot_handle("work@example.com")))
+                .as_deref(),
+            Some("cid-b")
+        );
     }
 }

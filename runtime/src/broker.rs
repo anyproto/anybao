@@ -1458,6 +1458,7 @@ impl Broker {
             // the base grant has no part in its stored key
             grant: grant.filter(|_| at > 0).map(|g| g.name.clone()),
             scopes,
+            other_grants: self.grant_names(provider).into_iter().skip(1).collect(),
         };
         let mut out = state.connect(provider, ask, timeout, client)?;
         if let Some(g) = grant {
