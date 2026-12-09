@@ -334,3 +334,37 @@ def test_create_draft_without_the_grant_says_how_to_get_it():
                       {"status": 403, "headers": {}, "body": "{}", "url": ""})])
     out = gm.create_draft("boss@example.com", "x", "y")
     assert out["status"] == 403 and 'connect(grant="drafts")' in out["error"]
+
+
+# ---- several accounts (ADR-011 §11.5) ----------------------------------------
+
+from connectorenv import AccountFake, for_account  # noqa: E402
+
+
+def test_every_gmail_request_names_the_account_of_the_call():
+    def reply(payload):
+        if "/messages/m1" in payload["url"]:
+            return ok_json(MESSAGE)
+        if "/drafts" in payload["url"]:
+            return ok_json(DRAFT)
+        return ok_json({"labels": [], "messages": []})
+
+    fake = AccountFake(reply)
+    gm = connector_kernel(effect=fake).use("gmail@v1")
+    work = for_account("work@example.com")
+    out = gm.list_labels(account="Work@Example.com")
+    assert out == {"ok": True, "labels": [], "account": "work@example.com"}
+    # search calls list_messages: the same account
+    assert gm.search("is:unread", account="work@example.com")["account"] == "work@example.com"
+    # a reply draft reads the original and writes the draft in one account
+    gm.create_draft("boss@example.com", body="Yes.", reply_to="m1",
+                    account="work@example.com")
+    assert [name for name, _ in fake.requests] == [
+        "http.get", "http.get", "http.get", "http.post"]
+    assert fake.credentials() == [work] * 4
+    # by position, and then nothing of it is left for the next call
+    assert gm.get_message("m1", "work@example.com")["account"] == "work@example.com"
+    out = gm.list_labels()
+    assert "account" not in out
+    assert fake.credentials()[-2:] == [work, CRED]
+    assert gm.list_labels(account="not an address")["ok"] is False

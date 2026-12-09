@@ -8,7 +8,7 @@ are deleted ~30 days after the meeting. Older meetings: the transcript
 Google Doc persists in Drive — find_transcript_docs/export_doc_text cover
 them. An account connected before bao read transcripts lacks the scopes
 of both paths: HTTP 403 "insufficient ... scopes" = googleAuth.connect() again.
-Methods return {ok, ...} or {ok: False, error}."""
+Every method takes account="a@b.c" (googleAuth.accounts()); none = default."""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -42,7 +42,7 @@ _MAX_RETRIES = 3
 _TIMEOUT_S = 60
 
 _AUTH_PREFIXES = ("not_connected", "oauth_reconsent_required",
-                  "not_configured", "consent_timeout")
+                  "not_configured", "consent_timeout", "account_required")
 
 
 def _clamp(n, default, cap):
@@ -85,7 +85,7 @@ def _get(url, raw=False):
     (Drive export bodies are plain text, not JSON)."""
     for attempt in range(_MAX_RETRIES + 1):
         try:
-            resp = http.get(url, timeout=_TIMEOUT_S, credential=_CRED)  # noqa: F821 - guest global
+            resp = http.get(url, timeout=_TIMEOUT_S, credential=_auth.cred())  # noqa: F821 - guest global
         except EffectError as e:  # noqa: F821 - guest global
             msg = str(e)
             if msg.startswith(_AUTH_PREFIXES):
@@ -169,7 +169,8 @@ def _entry_text(e):
 # ---- Meet REST v2 (PRIMARY) -------------------------------------------------
 
 @span("googleDrive.list_conferences", kind="getter")  # noqa: F821 - guest global
-def list_conferences(page_size=None, page_token=None, filter=None):
+@_auth._for_account
+def list_conferences(page_size=None, page_token=None, filter=None, account=None):
     """Recent Meet conference records → {ok, conferences, nextPageToken}.
 
     conferences is the derived top-level key for Meet's
@@ -177,7 +178,8 @@ def list_conferences(page_size=None, page_token=None, filter=None):
     startTime, endTime, space). filter is the Meet list filter (e.g.
     by space.name or start time — see the Meet API docs). page_size
     defaults 25, caps at 100. WORKSPACE-ONLY: empty on personal Gmail;
-    records are deleted ~30 days after the meeting."""
+    records are deleted ~30 days after the meeting.
+    account: the address of a connected Google account; None = the default one."""
     r = _get(_MEET_BASE + "/conferenceRecords" + _qs({
         "pageSize": _clamp(page_size, _DEFAULT_PAGE_SIZE, _MAX_PAGE_SIZE),
         "pageToken": page_token, "filter": filter}))
@@ -189,13 +191,15 @@ def list_conferences(page_size=None, page_token=None, filter=None):
 
 
 @span("googleDrive.list_transcripts", kind="getter")  # noqa: F821 - guest global
-def list_transcripts(conference_record_name):
+@_auth._for_account
+def list_transcripts(conference_record_name, account=None):
     """Transcripts of one conference record → {ok, transcripts, nextPageToken}.
 
     Accepts the full "conferenceRecords/{id}" resource name or a bare
     id. Each transcript passes through verbatim: name, state,
     startTime, endTime, docsDestination {document, exportUri} — the
-    underlying Google Doc id + browser link."""
+    underlying Google Doc id + browser link.
+    account: the address of a connected Google account; None = the default one."""
     if not conference_record_name or not isinstance(conference_record_name, str):
         return {"ok": False,
                 "error": 'conference_record_name is required (e.g. "conferenceRecords/abc123")'}
@@ -210,7 +214,8 @@ def list_transcripts(conference_record_name):
 
 
 @span("googleDrive.get_transcript_text", kind="getter")  # noqa: F821 - guest global
-def get_transcript_text(transcript_name):
+@_auth._for_account
+def get_transcript_text(transcript_name, account=None):
     """Whole transcript paged into "Speaker: text" lines → {ok, text, ...}.
 
     transcript_name is the full resource name
@@ -219,7 +224,8 @@ def get_transcript_text(transcript_name):
     truncated} — all derived keys (raw Meet transcriptEntries never
     return). Follows nextPageToken at ≤100 entries/page; caps at 2000
     entries / 50 pages — truncated=True means a cap hit, not an error.
-    Speaker names are best-effort (Meet's entry fields drift)."""
+    Speaker names are best-effort (Meet's entry fields drift).
+    account: the address of a connected Google account; None = the default one."""
     if not transcript_name or not isinstance(transcript_name, str):
         return {"ok": False,
                 "error": 'transcript_name is required '
@@ -252,7 +258,8 @@ def get_transcript_text(transcript_name):
 
 
 @span("googleDrive.recent_meeting_transcripts", kind="getter")  # noqa: F821 - guest global
-def recent_meeting_transcripts(page_size=None, page_token=None, filter=None):
+@_auth._for_account
+def recent_meeting_transcripts(page_size=None, page_token=None, filter=None, account=None):
     """Recent conferences + transcript summaries → {ok, meetings, nextPageToken}.
 
     meetings: [{conferenceRecord, startTime, endTime, space,
@@ -260,7 +267,8 @@ def recent_meeting_transcripts(page_size=None, page_token=None, filter=None):
     transcriptsError}] — conferenceRecord derives from the record's
     name; docId/exportUri derive from Meet's docsDestination.document/
     .exportUri. Does NOT fetch entry text (one request per conference
-    already) — pick a transcript and call get_transcript_text."""
+    already) — pick a transcript and call get_transcript_text.
+    account: the address of a connected Google account; None = the default one."""
     listed = list_conferences(page_size=page_size, page_token=page_token, filter=filter)
     if not listed["ok"]:
         return listed
@@ -288,8 +296,9 @@ def recent_meeting_transcripts(page_size=None, page_token=None, filter=None):
 # ---- Drive v3 export (FALLBACK — the read grant's drive.readonly) -----------
 
 @span("googleDrive.find_transcript_docs", kind="getter")  # noqa: F821 - guest global
+@_auth._for_account
 def find_transcript_docs(q=None, folder_id=None, name_contains=None,
-                         page_size=None, page_token=None):
+                         page_size=None, page_token=None, account=None):
     """Find Meet-transcript Google Docs in Drive → {ok, files, nextPageToken}.
 
     FALLBACK for meetings older than the Meet API's ~30-day retention —
@@ -297,7 +306,8 @@ def find_transcript_docs(q=None, folder_id=None, name_contains=None,
     matches Docs whose name contains "Transcript"; narrow with
     name_contains / folder_id (the "Meet Recordings" folder), or pass a
     raw Drive q. files keep Drive's names: id, name, createdTime,
-    webViewLink."""
+    webViewLink.
+    account: the address of a connected Google account; None = the default one."""
     if not q:
         clauses = ["mimeType='application/vnd.google-apps.document'"]
         contains = str(name_contains or "Transcript").replace("'", "\\'")
@@ -318,13 +328,15 @@ def find_transcript_docs(q=None, folder_id=None, name_contains=None,
 
 
 @span("googleDrive.export_doc_text", kind="getter")  # noqa: F821 - guest global
-def export_doc_text(file_id):
+@_auth._for_account
+def export_doc_text(file_id, account=None):
     """Export a Google Doc as plain text → {ok, fileId, text} (derived keys).
 
     Drive v3 files/{id}/export?mimeType=text/plain — the response body
     IS the text (not JSON). Works for transcript Docs of any age and
     generic Docs. Drive's export cap is 10 MB — larger Docs fail with a
-    Google error, surfaced as {ok: False}."""
+    Google error, surfaced as {ok: False}.
+    account: the address of a connected Google account; None = the default one."""
     if not file_id or not isinstance(file_id, str):
         return {"ok": False, "error": "file_id is required"}
     r = _get(_DRIVE_BASE + "/files/" + _quote(file_id) + "/export"
