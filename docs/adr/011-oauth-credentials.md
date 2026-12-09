@@ -977,6 +977,9 @@ fail `not_configured`. No fallback to previously stored connect pairs.
 - If the user approves as a different connected account whose client
   differs, revoke the new token and fail `client_changed` (same pattern
   as `account_mismatch`, §12.2).
+- An account with no known client (no pair in its slot and no seeded
+  client) is not refused: there is nothing to compare, and the consent
+  stores its pair.
 - *Rejected alternative:* silently running the grant consent on the
   account's old client keeps the account pinned to a deprecated client.
 
@@ -987,7 +990,7 @@ client**, in the slot the account already has:
    token rows of the account's other grants: they belong to the old
    client.
 3. Return `ended: [<grant>, ...]` listing grants that must be
-   re-authorized.
+   re-authorized. The field is absent when no grant ended.
 
 Address-keyed state (default row §11.3, sync state ADR-012 §2) is
 unchanged. Base reconnect on the *same* client behaves as before (other
