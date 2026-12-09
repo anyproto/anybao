@@ -160,16 +160,18 @@ work in §6, not to grow this table.
   (`identity_scopes`).
 - **A name the ref does not declare** fails typed `unknown_grant`. The
   message lists the declared names.
-- **Another grant needs the base grant, and the same account.** With
-  no base grant, `oauth.connect` for another grant fails
-  `not_connected` and opens no consent. The consent sends the
-  connected address in the descriptor's `login_hint_param`. If the
-  token response names another address, the host revokes that token,
-  stores nothing and fails typed `account_mismatch`. Stored under the
-  connected account, a token of another account would write to the
-  wrong one.
-- **One consent is pending per grant.** A second `connect` for the same
-  grant joins it (ADR-011 §5).
+- **Another grant goes to a connected account.** With no base grant
+  on the account the call means, `oauth.connect` for another grant
+  fails `not_connected` and opens no consent. The consent sends that
+  account's address in the descriptor's `login_hint_param`. The
+  address in the token response decides where the grant is stored
+  (ADR-011 §11.2). If that address is not a connected account, the
+  host revokes the token, stores nothing and fails typed
+  `account_mismatch`: alone, the grant would be a token with no
+  account.
+- **One consent is pending per provider** (ADR-011 §11.4). A `connect`
+  for the same account and grant joins it; any other fails
+  `consent_busy`.
 - **`oauth.refresh`** payload and `meta.credential` gain `grant`.
   `invalid_grant` drops that one grant.
 - **`oauth.status`** lists the grants that hold a token:

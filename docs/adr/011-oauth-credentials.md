@@ -536,7 +536,7 @@ One topic = one commit; the ADR is accepted before any code lands.
 5. Transport B when remote instances become real, gated on the
    upstream `agent` message field.
 
-### 11. Several accounts per provider (proposed 2026-12-08, not accepted)
+### 11. Several accounts per provider (accepted 2026-12-09)
 
 Replaces resolved question 5. One person connects more than one
 account of a provider (a personal and a work Google account). Each
@@ -601,6 +601,14 @@ device on an older runtime. That device reports "not connected" for it.
 The token cache, the single-flight gate (§6) and `invalid_grant`
 handling are keyed by the slot. A dead grant drops its own slot only.
 
+**The host lists accounts from the metadata rows it holds in memory**
+(loaded at boot, updated by its own consents). A request resolves its
+account on every call, so this takes no store read. Consequence: an
+account connected on another device after boot is not in `accounts`,
+and is not a candidate for the default, until this runtime restarts. A
+request that names that address still works: the slot derives from the
+address, and the token row is read from the store.
+
 #### 11.3 The default account
 
 A request with no `account` resolves in this order:
@@ -616,20 +624,31 @@ A request with no `account` resolves in this order:
 it. So the first account of a new install is the default, and adding a
 second account does not change which account an existing call reads.
 
+`oauth.disconnect` of the account the default row names deletes the
+row. The next request then resolves by rules 2 to 4.
+
+With nothing connected, a request with no `account` fails
+`not_connected`, as before this section.
+
 #### 11.4 Effects
 
 | Effect | Change |
 |---|---|
 | `oauth.connect` | Optional `account`: sent to the provider as `login_hint`. The address in the token response decides the slot, never the hint. The result is `{ok, provider, account, grantedScopes}`, plus `requested` when the hint differs from the result. |
-| `oauth.status` | Optional `account`. Returns today's fields for the resolved account, plus `accounts: [{account, scopes, default}]`. With no resolved account: `connected: false` and the list. |
-| `oauth.disconnect` | Optional `account`. With more than one connected account it is required (`account_required`): the host does not guess which grant to revoke. |
+| `oauth.status` | Optional `account`. Returns today's fields for the resolved account, plus `accounts: [{account, scopes, default, grants}]`: the first slot first, the rest by address. With no resolved account: `connected: false` and the list. |
+| `oauth.disconnect` | Optional `account`. With more than one connected account it is required (`account_required`): the host does not guess which grant to revoke. The result names the `account` it ended. |
 | `oauth.refresh` | Host-emitted only, as before. Payload and `meta.credential` gain `account`. |
 | `oauth.set_default` | New, mutate: `{provider, account}` writes the default row. Fails `not_connected` for an unknown address. |
 
 One consent is pending per provider at a time. A `connect` with the
-same `account` (or with none) joins the pending flow, as in §5. A
-`connect` that names a different `account` fails typed `consent_busy`:
-joining would return the result of the wrong account.
+same `account` (or with none) and the same grant joins the pending
+flow, as in §5. A `connect` that names a different `account` or
+another grant fails typed `consent_busy`: joining would return the
+result of the wrong consent.
+
+The http record and the hosted `oauth.refresh` record carry the address
+that resolved in `meta.credential.account`, also when the guest named
+none.
 
 #### 11.5 Guest surface (amends §7)
 
@@ -668,9 +687,7 @@ methods. The mechanism is in ADR-036 and is not repeated here.
 The Google facts below were read from Google's documentation on
 2026-12-08.
 
-§11 is not accepted yet. Until it is, every `account` part of this
-section is absent: the grant has no slot in its keys, and the guest
-methods have no `account` argument.
+The `account` parts of this section follow §11.
 
 #### 12.1 Two grants
 
@@ -764,7 +781,8 @@ sending. That review is the design.
 - The address in the token response decides the slot, as for `read`.
   When the user picks another account than the hint, the grant lands
   on the account the user approved, and the result says so
-  (`requested`, §11.4).
+  (`requested`, §11.4). That account must be connected: if it is not,
+  the host revokes the token and fails `account_mismatch` (ADR-036 §4).
 
 #### 12.3 Disconnect
 

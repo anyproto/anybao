@@ -157,8 +157,7 @@ re-list cheap (existing `gmail_id`s skip); the drain re-captures a
 fresh cursor. `sync_now`/cron q never re-lists — widening a drained
 sync's window is exclusively `start_backfill`'s job.
 
-**Several mailboxes in one space** (proposed 2026-12-08, not accepted;
-ADR-011 §11). A space syncs one mailbox for each connected account.
+**Several mailboxes in one space** (accepted 2026-12-09; ADR-011 §11). A space syncs one mailbox for each connected account.
 The storage needs no change: ADR-016 §1 already keeps one `mailbox`
 object per address, and the record ids are per mailbox object. The
 state and the triggers change:

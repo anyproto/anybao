@@ -24,7 +24,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::admit::{CredGrant, RequestView};
 use crate::caps::GrantSet;
-use crate::oauth::{ConsentScopes, OauthState, OAUTH_REF_PREFIX};
+use crate::oauth::{ConnectAsk, ConsentScopes, OauthState, OAUTH_REF_PREFIX};
 use crate::replay::{
     never_mockable, resolve_blobs, DivergenceError, MockIndex, MockSpec, ReplayCursor, Unmatched,
 };
@@ -1171,9 +1171,12 @@ impl Broker {
             meta.insert("hosted".into(), json!(true));
             if let Some(p) = payload.get("provider").and_then(|p| p.as_str()) {
                 let mut cred = json!({"ref": format!("{OAUTH_REF_PREFIX}{p}")});
-                // ADR-036 §4: the grant whose token this refresh renews
-                if let Some(g) = payload.get("grant").filter(|g| g.is_string()) {
-                    cred["grant"] = g.clone();
+                // ADR-011 §11.4, ADR-036 §4: the account and the grant
+                // whose token this refresh renews
+                for field in ["account", "grant"] {
+                    if let Some(v) = payload.get(field).filter(|v| v.is_string()) {
+                        cred[field] = v.clone();
+                    }
                 }
                 meta.insert("credential".into(), cred);
             }
@@ -1230,7 +1233,9 @@ impl Broker {
         }
         match name {
             // ADR-011 §5: the token lifecycle mutates device state
-            "oauth.connect" | "oauth.disconnect" | "oauth.refresh" => "mutate",
+            "oauth.connect" | "oauth.disconnect" | "oauth.refresh" | "oauth.set_default" => {
+                "mutate"
+            }
             // ADR-006 §3: a store row + the live map
             "config.set" => "mutate",
             // ADR-025 §3: a serve-state write folded into the next beat
@@ -1299,6 +1304,7 @@ impl Broker {
             "oauth.status" => self.sys_oauth_status(payload),
             "oauth.disconnect" => self.sys_oauth_disconnect(payload),
             "oauth.refresh" => self.sys_oauth_refresh(payload),
+            "oauth.set_default" => self.sys_oauth_set_default(payload),
             "module.resolve" => self.sys_module_resolve(payload),
             // ADR-025 §3: the status line crosses the effect boundary
             // into serve state — serve (sole publisher) folds it into
@@ -1447,13 +1453,26 @@ impl Broker {
                     .to_string(),
             )
         });
-        // the base grant has no part in its stored key
-        let part = grant.filter(|_| at > 0).map(|g| g.name.as_str());
-        let mut out = state.connect(provider, part, scopes, timeout, client)?;
+        let ask = ConnectAsk {
+            account: Self::account_of(payload).map(str::to_string),
+            // the base grant has no part in its stored key
+            grant: grant.filter(|_| at > 0).map(|g| g.name.clone()),
+            scopes,
+        };
+        let mut out = state.connect(provider, ask, timeout, client)?;
         if let Some(g) = grant {
             out["grant"] = json!(g.name);
         }
         Ok(out)
+    }
+
+    /// The `account` of an oauth payload or a credential (ADR-011
+    /// §11.1): an address; absent or empty means the default account.
+    fn account_of(v: &Value) -> Option<&str> {
+        v.get("account")
+            .and_then(|a| a.as_str())
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
     }
 
     fn sys_oauth_status(&mut self, payload: &Value) -> Result<Value, EffectFailure> {
@@ -1462,7 +1481,22 @@ impl Broker {
             .get("provider")
             .and_then(|p| p.as_str())
             .unwrap_or("");
-        state.status(provider, &self.grant_names(provider))
+        state.status(
+            provider,
+            Self::account_of(payload),
+            &self.grant_names(provider),
+        )
+    }
+
+    /// `oauth.set_default` (ADR-011 §11.4): which account a request with
+    /// no `account` reads.
+    fn sys_oauth_set_default(&mut self, payload: &Value) -> Result<Value, EffectFailure> {
+        let state = self.oauth_state()?;
+        let provider = payload
+            .get("provider")
+            .and_then(|p| p.as_str())
+            .unwrap_or("");
+        state.set_default(provider, Self::account_of(payload).unwrap_or(""))
     }
 
     fn grant_names(&self, provider: &str) -> Vec<String> {
@@ -1486,6 +1520,7 @@ impl Broker {
         let at = Self::named_grant(provider, grants.as_deref(), name)?;
         state.disconnect(
             provider,
+            Self::account_of(payload),
             &self.grant_names(provider),
             name.filter(|_| at > 0),
         )
@@ -1514,17 +1549,22 @@ impl Broker {
         let grants = self.declared_grants(provider);
         let name = payload.get("grant").and_then(|g| g.as_str());
         let at = Self::named_grant(provider, grants.as_deref(), name)?;
-        state.refresh(provider, name.filter(|_| at > 0))
+        let account = state.resolve_account(provider, Self::account_of(payload))?;
+        state.refresh(provider, &account, name.filter(|_| at > 0))
     }
 
     /// ADR-011 §6: managed-ref resolution at injection time — cached
     /// access token while it outlives the margin, else a single-flight
-    /// refresh through a host-emitted `oauth.refresh` record. `grant`:
-    /// the declared grant the request selected, as (place, name) — place
-    /// 0 is the base grant; None = the ref declares no grants.
+    /// refresh through a host-emitted `oauth.refresh` record. `account`:
+    /// the credential's, None = the default account (ADR-011 §11).
+    /// `grant`: the declared grant the request selected, as (place,
+    /// name) — place 0 is the base grant; None = the ref declares no
+    /// grants. The http record gets `meta.credential`: the ref, the
+    /// account that resolved and the grant.
     fn resolve_managed(
         &mut self,
         r: &str,
+        account: Option<&str>,
         grant: Option<(usize, &str)>,
     ) -> Result<String, EffectFailure> {
         let state = self.oauth.clone().ok_or_else(|| EffectFailure {
@@ -1545,9 +1585,18 @@ impl Broker {
                 ),
             });
         }
+        let account = state.resolve_account(provider, account)?;
+        let mut named = json!({"ref": r});
+        if let Some(address) = &account.address {
+            named["account"] = json!(address);
+        }
+        if let Some((_, name)) = grant {
+            named["grant"] = json!(name);
+        }
+        self.effect_meta = Some(Map::from_iter([("credential".into(), named.clone())]));
         // the base grant has no part in its stored key (ADR-036 §4)
         let part = grant.filter(|(at, _)| *at > 0).map(|(_, name)| name);
-        let key = crate::oauth::grant_key(r, part);
+        let key = crate::oauth::grant_key(&account.handle, part);
         if let Some(tok) = state.fresh_token(&key) {
             return Ok(tok);
         }
@@ -1558,12 +1607,12 @@ impl Broker {
         }
         if state.secret(&format!("{key}.refresh")).is_none() {
             // no grant, nothing happened — no refresh record either
-            return Err(OauthState::no_token(provider, part));
+            return Err(OauthState::no_token(provider, &account, part));
         }
-        let mut refresh = json!({"provider": provider});
-        if let Some((_, name)) = grant {
-            refresh["grant"] = json!(name);
-        }
+        // the refresh names the same account and grant as the request
+        let mut refresh = named;
+        refresh.as_object_mut().expect("an object").remove("ref");
+        refresh["provider"] = json!(provider);
         self.call_hosted("oauth.refresh", refresh)?;
         state.fresh_token(&key).ok_or_else(|| EffectFailure {
             type_: "RuntimeError".into(),
@@ -1813,6 +1862,12 @@ impl Broker {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                // ADR-011 §11.1: which account of a managed ref
+                let account = cred
+                    .get("account")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|a| !a.is_empty());
                 let value = if r.starts_with(OAUTH_REF_PREFIX) {
                     match self.declared.as_ref().and_then(|d| d.grants(&r)) {
                         // ADR-036 §2: `hosts`, then the first grant with a
@@ -1834,6 +1889,7 @@ impl Broker {
                                     headers: payload.get("headers").and_then(|h| h.as_object()),
                                     body,
                                     cred_ref: &r,
+                                    account,
                                 };
                                 crate::admit::select(&grants, &view)
                                     .map(|(at, g)| (at, g.name.clone()))
@@ -1854,14 +1910,10 @@ impl Broker {
                                     ),
                                 });
                             };
-                            self.effect_meta = Some(Map::from_iter([(
-                                "credential".into(),
-                                json!({"ref": r, "grant": name}),
-                            )]));
-                            self.resolve_managed(&r, Some((at, &name)))?
+                            self.resolve_managed(&r, account, Some((at, &name)))?
                         }
                         None => {
-                            let value = self.resolve_managed(&r, None)?;
+                            let value = self.resolve_managed(&r, account, None)?;
                             self.managed_host_check(&r, &url)?;
                             value
                         }
@@ -4155,6 +4207,134 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.type_, "credential_request_refused");
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    /// One connected account of the test provider in its slot (ADR-011
+    /// §11.2), with the grants named in `grants` beside the base grant.
+    fn seed_account(state: &OauthState, address: &str, grants: &[&str]) {
+        let handle = format!(
+            "connector.oauth.testprov:{}",
+            crate::oauth::slot_of(address)
+        );
+        let name = address.split('@').next().unwrap();
+        let mut rows = BTreeMap::from([(format!("{handle}.refresh"), format!("refresh-{name}"))]);
+        for grant in grants {
+            rows.insert(
+                format!("{handle}.{grant}.refresh"),
+                format!("refresh-{name}-{grant}"),
+            );
+        }
+        state.seed(&mut rows);
+        state.seed_meta(&format!("{handle}.account"), json!(address));
+    }
+
+    fn account_payload(api_url: &str, account: &str) -> Value {
+        let mut payload = oauth_payload(api_url);
+        payload["credential"]["account"] = json!(account);
+        payload
+    }
+
+    #[test]
+    fn a_credential_names_the_account_whose_token_rides() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let api_url = api_endpoint(seen.clone());
+        let state = oauth_state(&echo_token_endpoint(), false);
+        seed_account(&state, "home@example.com", &[]);
+        seed_account(&state, "work@example.com", &[]);
+        let mut b = make_broker("run_accounts");
+        b.oauth = Some(state);
+
+        // two accounts and no default: the host does not pick one
+        let err = b.call("http.get", oauth_payload(&api_url)).unwrap_err();
+        assert_eq!(err.type_, "account_required");
+        assert!(err.message.contains("home@example.com, work@example.com"));
+
+        let out = b
+            .call(
+                "oauth.set_default",
+                json!({"provider": "testprov", "account": "home@example.com"}),
+            )
+            .unwrap();
+        assert_eq!(out["account"], json!("home@example.com"));
+        assert_eq!(
+            b.writer.records.last().unwrap()["meta"]["class"],
+            json!("mutate")
+        );
+
+        b.call("http.get", oauth_payload(&api_url)).unwrap();
+        b.call("http.get", account_payload(&api_url, "Work@Example.com"))
+            .unwrap();
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["Bearer tok-refresh-home", "Bearer tok-refresh-work"]
+        );
+        // the refresh and the request both name the account that resolved
+        let effects: Vec<&Value> = b
+            .writer
+            .records
+            .iter()
+            .filter(|r| r["kind"] == "effect")
+            .collect();
+        let (refresh, request) = (effects[effects.len() - 2], effects[effects.len() - 1]);
+        assert_eq!(
+            refresh["input"],
+            json!({"provider": "testprov", "account": "work@example.com"})
+        );
+        for record in [refresh, request] {
+            assert_eq!(
+                record["meta"]["credential"],
+                json!({"ref": "connector.oauth.testprov", "account": "work@example.com"})
+            );
+        }
+        // the default account is named too, though the guest named none
+        assert_eq!(
+            effects[effects.len() - 3]["meta"]["credential"]["account"],
+            json!("home@example.com")
+        );
+
+        // an address that is not connected is a typed miss that names it
+        let err = b
+            .call("http.get", account_payload(&api_url, "nobody@example.com"))
+            .unwrap_err();
+        assert_eq!(err.type_, "not_connected");
+        assert!(err.message.contains("nobody@example.com"));
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_grant_is_looked_up_under_the_account_of_the_request() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let api_url = api_endpoint(seen.clone());
+        let state = oauth_state(&echo_token_endpoint(), false);
+        seed_account(&state, "home@example.com", &[]);
+        seed_account(&state, "work@example.com", &["drafts"]);
+        state.set_default("testprov", "home@example.com").unwrap();
+        let mut b = make_broker("run_account_grants");
+        b.oauth = Some(state);
+        b.declared = Some(declared_grants());
+        let draft = |account: Option<&str>| {
+            let mut cred = grant_cred();
+            if let Some(a) = account {
+                cred["account"] = json!(a);
+            }
+            json!({"url": format!("{api_url}/v1/drafts"), "json": {}, "credential": cred})
+        };
+        b.call("http.post", draft(Some("work@example.com")))
+            .unwrap();
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["Bearer tok-refresh-work-drafts"]
+        );
+        assert_eq!(
+            b.writer.records.last().unwrap()["meta"]["credential"],
+            json!({"ref": "connector.oauth.testprov", "account": "work@example.com",
+                   "grant": "drafts"})
+        );
+        // the default account did not allow drafts: its miss, not work's token
+        let err = b.call("http.post", draft(None)).unwrap_err();
+        assert_eq!(err.type_, "grant_required");
+        assert!(err.message.contains("home@example.com"));
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]
