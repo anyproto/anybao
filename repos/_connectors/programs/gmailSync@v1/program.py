@@ -80,6 +80,10 @@ EMAIL_DATASET = {
         {"key": "body", "kind": "string"},
         {"key": "signature", "kind": "string"},
         {"key": "participants", "kind": "array"},
+        # the bulk-mail signals, raw header values ("" when absent):
+        # a filter that drops newsletters reads these, not Gmail
+        {"key": "list_unsubscribe", "kind": "string"},
+        {"key": "precedence", "kind": "string"},
         # annotation fields (ADR-016 §1 amendment): written by the UI /
         # agent AFTER ingest, never by sync — sync upserts omit them,
         # so a re-hydrate or label flip can't clobber an edit
@@ -350,6 +354,8 @@ def _trim_full(raw):
             "from": h["from"], "to": h["to"], "cc": h["cc"],
             "subject": h["subject"],
             "date": h["date"], "snippet": raw.get("snippet") or "",
+            "list_unsubscribe": h["list-unsubscribe"],
+            "precedence": h["precedence"],
             "html": html or "", "text": text or ""}
 
 
@@ -516,6 +522,22 @@ def _ensure_mailbox(space, state_id, state, address):
     return mid
 
 
+def _ensure_dataset(space):
+    """The email_messages dataset on the Mailbox type. A dataset declared
+    before a field joined EMAIL_DATASET gets that field added (additive,
+    ADR-017 §1): records stored before keep lacking the key."""
+    made = _any._create_dataset(space, "mailbox", EMAIL_DATASET)
+    if made.get("created"):
+        return
+    for d in _any._list_datasets(space, "mailbox"):
+        if d.get("key") != _DATASET:
+            continue
+        have = {f.get("key") for f in d.get("fields") or []}
+        for f in EMAIL_DATASET["fields"]:
+            if f["key"] not in have:
+                _any._add_dataset_field(space, "mailbox", d["id"], f)
+
+
 def _checkpoint(space, state_id, cursor, page_token, synced_count):
     # §2: written only after the batch it covers has landed
     _any.update_object(space, state_id, {"sync_state": {
@@ -563,7 +585,9 @@ def _record_of(msg):
         "internalDate": msg["internalDate"], "snippet": msg["snippet"],
         "labelIds": msg["labelIds"], "body": cleaned["markdown"],
         "signature": cleaned["signature"],
-        "participants": _participants(msg)}}
+        "participants": _participants(msg),
+        "list_unsubscribe": msg.get("list_unsubscribe") or "",
+        "precedence": msg.get("precedence") or ""}}
 
 
 def _upsert(out, space, mailbox_id, records):
@@ -833,7 +857,7 @@ def _tick(address, space, q=None, cap=None):
                         "small max_messages"}
     _any.create_type(space, MAILBOX_TYPE)   # ADR-016 §1 provisioning:
     _any.create_type(space, STATE_TYPE)     # idempotent ensure-resolve
-    _any._create_dataset(space, "mailbox", EMAIL_DATASET)
+    _ensure_dataset(space)
     state_id, state = _ensure_state(space, address)
     mailbox_id = _ensure_mailbox(space, state_id, state, address)
     if not mailbox_id:
@@ -1071,7 +1095,7 @@ def _start_backfill(address, space, agent_space, q):
     q = q or _DEFAULT_Q
     _any.create_type(space, MAILBOX_TYPE)
     _any.create_type(space, STATE_TYPE)
-    _any._create_dataset(space, "mailbox", EMAIL_DATASET)
+    _ensure_dataset(space)
     state_id, state = _ensure_state(space, address)
     gen = int(state.get("chain_gen") or 0) + 1
     updates = {"chain_failures": 0, "chain_gen": gen, "last_q": q,

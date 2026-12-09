@@ -89,7 +89,11 @@ runtime dataset **`email_messages`** declared via
   fields `body` (clean_html markdown, ADR-012 §4 unchanged),
   `signature` (the §4 split, previously discarded — persona raw
   material now lands), `participants` (normalized from+to+cc address
-  array, see §3); annotation fields `summary` (generated digest — the
+  array, see §3); the bulk-mail signals `list_unsubscribe` and
+  `precedence` (raw header values, `""` when absent; write-once —
+  amended 2026-12-09: a newsletter filter reads them from the record,
+  not from Gmail, and a dataset declared before gets them added,
+  ADR-017 §1); annotation fields `summary` (generated digest — the
   UI fills it via a small program on a cheap model tier; on failure it
   shows the error and fills nothing) and `notes` (the user's own
   markdown, edited as plain text in the UI — a block editor cannot

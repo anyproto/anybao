@@ -38,8 +38,12 @@ class FakeAny:
     Progress rides the process registry (ADR-014 §2 swap): `processes`
     maps process id -> row, `process_frames` keeps every frame."""
 
-    def __init__(self, mail=None, states=None, mailboxes=None):
+    def __init__(self, mail=None, states=None, mailboxes=None, dataset_fields=None):
         self.mail = dict(mail or {})           # record id -> fields
+        # dataset_fields: the email_messages def already exists with
+        # these field keys (None: the first _create_dataset creates it)
+        self.dataset_fields = dataset_fields
+        self.fields_added = []
         self.states = list(states or [])       # sync_state object rows
         self.mailboxes = list(mailboxes or [])  # mailbox object rows
         self.types_created = []
@@ -108,8 +112,21 @@ class FakeAny:
     def _create_dataset(self, space, type_key, draft):
         self.datasets_created.append((type_key, draft["key"]))
         self.dataset_drafts.append(draft)
+        created = self.dataset_fields is None
+        if created:
+            self.dataset_fields = [f["key"] for f in draft["fields"]]
         return {"datasetDefId": "ds1", "collection": "T_MAILBOX_email_messages",
-                "created": True}
+                "created": created}
+
+    def _list_datasets(self, space, type_key):
+        return [{"id": "ds1", "key": "email_messages",
+                 "fields": [{"id": "f_" + k, "key": k} for k in self.dataset_fields]}]
+
+    def _add_dataset_field(self, space, type_key, def_id, field):
+        assert def_id == "ds1"
+        self.fields_added.append(field["key"])
+        self.dataset_fields.append(field["key"])
+        return {"fieldDefId": "f_" + field["key"]}
 
     # -- objects
     def query_objects(self, space, filter=None, limit=None, **kw):
@@ -245,7 +262,7 @@ def b64url(text):
     return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
 
 
-def raw_msg(mid, subject="s", html="<p>hello</p>", labels=("INBOX",)):
+def raw_msg(mid, subject="s", html="<p>hello</p>", labels=("INBOX",), headers=()):
     return {"id": mid, "threadId": "t" + mid, "labelIds": list(labels),
             "internalDate": "1786000000000", "snippet": "snip " + mid,
             "payload": {"mimeType": "multipart/alternative", "headers": [
@@ -253,6 +270,7 @@ def raw_msg(mid, subject="s", html="<p>hello</p>", labels=("INBOX",)):
                 {"name": "To", "value": "me@example.com"},
                 {"name": "Subject", "value": subject},
                 {"name": "Date", "value": "Tue, 12 Aug 2026 10:00:00 +0200"},
+                *({"name": k, "value": v} for k, v in headers),
             ], "parts": [{"mimeType": "text/html",
                           "body": {"data": b64url(html)}}]}}
 
@@ -633,6 +651,32 @@ def test_full_slice_creates_skips_and_checkpoints():
     assert all(f["mutableBy"] == "author" for f in annot.values())
     assert not any("summary" in r or "notes" in r
                    for r in fake.mail.values())
+
+
+def test_records_keep_the_bulk_mail_headers():
+    raws = {"m1": raw_msg("m1", headers=[
+                ("List-Unsubscribe", "<https://news.example.com/u?x=1>"),
+                ("Precedence", "bulk")]),
+            "m2": raw_msg("m2")}
+    fake = FakeAny()
+    load(gmail_fx(raws, pages=[{"messages": ["m1", "m2"]}]), fake).sync_now("sp")
+    assert fake.mail["m1"]["list_unsubscribe"] == "<https://news.example.com/u?x=1>"
+    assert fake.mail["m1"]["precedence"] == "bulk"
+    assert fake.mail["m2"]["list_unsubscribe"] == "" and fake.mail["m2"]["precedence"] == ""
+    keys = [f["key"] for f in fake.dataset_drafts[0]["fields"]]
+    assert "list_unsubscribe" in keys and "precedence" in keys
+    assert fake.fields_added == []          # a fresh dataset declares them
+
+
+def test_an_older_dataset_gets_the_new_fields_added():
+    old = ["threadId", "from", "to", "cc", "subject", "date", "internalDate",
+           "snippet", "labelIds", "body", "signature", "participants",
+           "summary", "notes", "creator", "createdAt", "modifiedAt"]
+    fake = FakeAny(dataset_fields=list(old))
+    load(gmail_fx({"m1": raw_msg("m1")}, pages=[{"messages": ["m1"]}]), fake).sync_now("sp")
+    assert fake.fields_added == ["list_unsubscribe", "precedence"]
+    load(gmail_fx({}, history={"historyId": "H100"}), fake).sync_now("sp")
+    assert fake.fields_added == ["list_unsubscribe", "precedence"]   # once
 
 
 def test_tick_refuses_cleanly_when_run_budget_already_spent():
