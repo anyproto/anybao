@@ -30,10 +30,11 @@ _PROVIDER = "google"
 # client is a PUBLIC client — its id and "secret" are extractable by
 # design and prove nothing; PKCE + the loopback redirect are the
 # protection. Only the refresh token is a secret, and it never leaves
-# the host. The host remembers the pair it connected with as
-# non-secret metadata rows, so refresh works across restarts and with
-# no guest call; a space with no client program falls back to those
-# rows, and a self-hosted override is a
+# the host. The host stores the pair a consent ran on with the account
+# it connected, after the consent succeeds, and refreshes that account
+# with it (ADR-011 §13): a space can change its client, and each
+# account stays on its own until the user reconnects it. A space with
+# no client program needs the self-hosted override, a
 # `connector.oauth.google.client_id` row in Credentials.
 _CLIENT_PROGRAM = "googleOAuthClient@v1"
 # ADR-021 §8.1: the managed ref's declared destinations — the Google
@@ -107,7 +108,7 @@ _CONFIGURE_HINT = (
 def _client():
     """The OAuth client of this connectors space → {client_id,
     client_secret}, or {} when the space holds none: the host then
-    uses the pair it already stores, or fails not_configured."""
+    uses a self-hosted override, or fails not_configured."""
     try:
         mod = use(_CLIENT_PROGRAM)  # noqa: F821 - guest global
     except Exception:  # noqa: BLE001 - a missing program is the normal miss
@@ -142,6 +143,10 @@ def _friendly(msg):
         return (msg + " — if the user did not say which account, ask them; then "
                       'pass account="<address>" (googleAuth.accounts() lists them, '
                       "set_default(account) picks the one calls read with no account).")
+    if msg.startswith("client_changed"):
+        return (msg + " — bao moved to a new Google app and this account is "
+                      "still on the earlier one. Ask the user: it takes two "
+                      "Google consents, the reconnect and then the grant.")
     if msg.startswith("consent_busy"):
         return msg + " — ask the user to finish that consent in their browser first."
     if msg.startswith("credential_request_refused"):
@@ -251,7 +256,9 @@ def connect(grant=None, timeout=None, account=None):
     account: the address to preselect. grant: None = read access
     (gmail, calendar, drive, sheets, meet transcripts); "drafts" adds Gmail
     drafts and tentative Calendar events to an account that is already
-    connected — a second consent, only after the user agreed."""
+    connected — a second consent, only after the user agreed.
+    `ended` in the result lists grants that this reconnect removed (the
+    account moved to bao's new Google app): the user allows them again."""
     payload = {"provider": _PROVIDER, **_client()}
     if grant:
         payload["grant"] = str(grant)
@@ -298,7 +305,18 @@ def status(account=None):
     returns them. connected=False with a non-empty accounts means
     several accounts and no default: pass `account`."""
     payload, err = _named({"provider": _PROVIDER}, account)
-    return err or _call("oauth.status", payload)
+    return err or _mark_reconnect(_call("oauth.status", payload))
+
+
+def _mark_reconnect(st):
+    """`reconnect: True` on each account of a status that is on another
+    OAuth client than this space has (ADR-011 §13.6). The account works
+    on its own client until the user reconnects it."""
+    space = _client().get("client_id")
+    for entry in (st.get("accounts") or []) if space else []:
+        if entry.get("client") and entry["client"] != space:
+            entry["reconnect"] = True
+    return st
 
 
 @span("googleAuth.accounts", kind="getter")  # noqa: F821 - guest global
@@ -308,8 +326,11 @@ def accounts():
     account is the address to pass as `account=` to any Google method;
     default marks the one a call with no `account` reads. When more
     than one is connected and the user did not say which, ask them or
-    read each. An empty list: nothing is connected — offer connect()."""
-    st = _call("oauth.status", {"provider": _PROVIDER})
+    read each. An empty list: nothing is connected — offer connect().
+    reconnect=True: the account still works, on an earlier Google app
+    of bao — offer connect(account=…) to move it; drafts must then be
+    allowed again."""
+    st = _mark_reconnect(_call("oauth.status", {"provider": _PROVIDER}))
     if st.get("ok") is False:
         return st
     if "accounts" in st:
