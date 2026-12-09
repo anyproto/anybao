@@ -35,6 +35,11 @@
 
             rustToolchain  # cargo/rustc/clippy/rustfmt for runtime/
                            # (rustls-only deps — no openssl/pkg-config)
+
+            quint          # the trigger model (runtime/model, ADR-037):
+                           # `make model-check` + `make test-model`; brings
+                           # the JDK its exhaustive checker (TLC) runs on.
+                           # CI installs the same version from npm.
           ];
 
           # uv manages the workspace venv; keep it from downloading its own

@@ -53,11 +53,29 @@ uv run pytest          # guest-module + wire tests; rt_e2e skips w/o kernel+bina
 uv run ruff check .
 ```
 
-`make test` chains kernel + cargo test (shell features) + pytest;
+`make test` chains kernel + cargo test (shell features) + the trigger
+model + pytest;
 `make test-runtime [FEATURES=shell]` is one cargo leg — CI runs both;
 `make lint` = ruff +
 runtime-check (clippy -D warnings + fmt --check). CI runs these through
 the flake.
+
+**The trigger model (ADR-037).** Every decision about a trigger record
+write lives in the pure crate `runtime/crates/triggers`
+(`anyrt-triggers`, `machine::Device::step`) — no I/O dependency may
+enter it. `runtime/model/spec/triggers.qnt` is the Quint model of that
+machine and of the store around it. A change to a trigger decision
+changes three places together: the machine, the model action, and the
+driver arm in `runtime/model/tests/replay.rs`.
+
+```
+make model-check       # quint: typecheck, scripted tests, simulation, TLC over the bounded models
+make test-model        # quint-connect: replay the model against the Rust machine
+QUINT_SEED=<seed> make test-model   # reproduce a failed replay
+```
+
+Both need `quint` on PATH (the flake's dev shell has it). `runtime/model`
+has its own `Cargo.lock`, outside the runtime workspace.
 
 Gotcha: `tests/fixtures/*.jsonl` are JSONL — one record per line is the
 parse contract. View pretty with `jq . <file>`; never reformat the
