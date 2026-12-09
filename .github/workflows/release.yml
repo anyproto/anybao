@@ -48,6 +48,10 @@ jobs:
         include:
           - runner: ubuntu-latest
             target: x86_64-linux
+          # native arm64 runner (free for public repos): Snapdragon /
+          # other arm64 Linux laptops
+          - runner: ubuntu-24.04-arm
+            target: aarch64-linux
           - runner: macos-15
             target: aarch64-darwin
     runs-on: ${{ matrix.runner }}

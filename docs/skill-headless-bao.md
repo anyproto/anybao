@@ -63,6 +63,10 @@ public; `anyproto/any-ui` (the desktop app) is private.
 | `any` server | `anyproto/any` | `vX.Y.Z` (stable), `vX.Y.Z-nightly.<date>.N` (pre-release) | `any-vX.Y.Z-linux-x86_64.tar.gz` + one `SHA256SUMS` |
 | `anyrt` (bao runtime) | `anyproto/anybao` | `vX.Y.Z` | `anyrt-vX.Y.Z-x86_64-linux.tar.gz` + `.sha256` |
 
+Linux arm64 (`aarch64-linux`): `anyrt-vX.Y.Z-aarch64-linux.tar.gz`, from
+the first release after v0.14.1. The `any` server has no Linux arm64
+asset yet.
+
 macOS assets: `any-…-darwin-arm64.tar.gz`, `anyrt-…-aarch64-darwin.tar.gz`.
 
 **Stable app:** take the latest non-pre-release of each repo. That is
