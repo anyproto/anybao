@@ -2329,6 +2329,70 @@ def test_id_shaped_spaceconfig_skips_the_catalog():
     assert [p for _, p, _ in fx.calls] == [f"/v1/spaces/{SID}/types"]
 
 
+# --- short object ids (ADR-035 §5a, BOB-242) -----------------------------------
+
+_FULL_OID = "bafyrei" + ("a4iso" + _H)[:52]
+
+
+def load_spans(fx):
+    """load(), with a span that records each call's input: what a
+    run's chips and refs are read from (ADR-035 §2)."""
+    g = load(fx)
+    spans = []
+
+    def span(name=None, kind=None, label=None):
+        def wrap(f):
+            def run(**named):
+                spans.append((name, dict(named)))
+                return f(**named)
+            return run
+        return wrap
+
+    g["span"] = span
+    for n, m in list(g["_Client"].__dict__.items()):
+        if hasattr(m, "__any_public__"):
+            g[n] = g["_export"](n, m)
+    return g, spans
+
+
+def test_a_short_object_id_reaches_the_span_as_the_full_id():
+    fx = wire(replies={"/objects/a4iso": {"objectId": _FULL_OID},
+                       "/objects/bafyreia4iso": {"objectId": _FULL_OID}},
+              config={"any.base_url": "http://any"})
+    g, spans = load_spans(fx)
+    g["trash"](SID, "a4iso")
+    g["trash"](SID, f"any://o/{SID}/a4iso")            # a link with a short id
+    g["trash"](SID, "bafyreia4iso")                     # the head with its prefix
+    assert [s[1]["object_id"] for s in spans] == [_FULL_OID] * 3
+    writes = [p for v, p, _ in fx.calls if v == "POST"]
+    assert writes == [f"/v1/spaces/{SID}/properties/{_FULL_OID}/collections/bin"] * 3
+    reads = [p for v, p, _ in fx.calls if v == "GET" and "/objects/" in p]
+    assert reads == [f"/v1/spaces/{SID}/objects/a4iso",
+                     f"/v1/spaces/{SID}/objects/a4iso",
+                     f"/v1/spaces/{SID}/objects/bafyreia4iso"]
+
+
+def test_a_full_object_id_and_other_ids_take_no_read():
+    fx = wire(replies={}, config={"any.base_url": "http://any"})
+    g, spans = load_spans(fx)
+    g["trash"](SID, _FULL_OID)
+    g["trash"](SID, "o9")                               # not a short id: as written
+    g["trash"](SID, "a4is")                             # four characters: as written
+    g["open_in_ui"](SID)                                # no object
+    assert [p for v, p, _ in fx.calls if v == "GET" and "/objects/" in p] == []
+    assert [s[1]["object_id"] for s in spans[:3]] == [_FULL_OID, "o9", "a4is"]
+
+
+def test_an_unknown_or_ambiguous_short_object_id_writes_nothing():
+    for status, code in ((404, "object.not_found"), (409, "object.ambiguous_id")):
+        fx = wire(replies={"/objects/a4iso": {"error": {"code": code, "message": "m"}}},
+                  status=status, config={"any.base_url": "http://any"})
+        g, spans = load_spans(fx)
+        with pytest.raises(g["AnyError"], match=code):
+            g["trash"](SID, "a4iso")
+        assert spans == [] and [v for v, _, _ in fx.calls] == ["GET"]
+
+
 def test_space_rows_are_trimmed_push_never_leaks():
     fx = wire(replies=_SPACES, config={"any.base_url": "http://any"})
     g = load(fx)
