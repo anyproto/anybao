@@ -146,9 +146,12 @@ enum Cmd {
     },
     /// publish a repo folder (programs/, skills/, README.md) to a
     /// space (hash-gated), so a running serve picks changes up on its
-    /// next run — no restart (ADR-009 §2)
+    /// next run — no restart (ADR-009 §2). A folder outside git may
+    /// hold oauth-clients/<provider>.json: the OAuth client of a
+    /// connectors space (ADR-011 §3a)
     Deploy {
-        /// repo folder: <src>/programs/, <src>/skills/, README.md
+        /// repo folder: <src>/programs/, <src>/skills/, README.md,
+        /// <src>/oauth-clients/
         #[arg(long, default_value = ".")]
         source: PathBuf,
         /// target space id, or an overlay name from [overlays];
@@ -718,6 +721,9 @@ fn main() -> Result<()> {
             println!("skills → {:?}", repo.skills);
             if let Some(st) = repo.readme {
                 println!("readme → {st}");
+            }
+            if !repo.oauth_clients.is_empty() {
+                println!("oauth clients → {:?}", repo.oauth_clients);
             }
             Ok(())
         }

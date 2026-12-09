@@ -13,6 +13,7 @@ user-facing turns only; after consent_timeout poll status()."""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
+import datetime
 import inspect
 
 # The whole token lifecycle is host-side (ADR-011 §6): the broker
@@ -23,10 +24,11 @@ import inspect
 # not apply to managed refs).
 
 _PROVIDER = "google"
-# The OAuth client (ADR-011 §3) is NOT in this source. It is a program
-# of the connectors space, `googleOAuthClient@v1`, with two constants,
-# CLIENT_ID and CLIENT_SECRET; whoever owns the space plants it there,
-# so a fork never ships this project's client. A Google "Desktop app"
+# The OAuth client (ADR-011 §3a) is NOT in this source. It is an object
+# of the connectors space, of the type `oauth_client`, with the
+# properties `provider`, `client_id` and `client_secret`; whoever owns
+# the space writes it there with `anyrt deploy` from a folder outside
+# git, so a fork never ships this project's client. A Google "Desktop app"
 # client is a PUBLIC client — its id and "secret" are extractable by
 # design and prove nothing; PKCE + the loopback redirect are the
 # protection. Only the refresh token is a secret, and it never leaves
@@ -34,9 +36,9 @@ _PROVIDER = "google"
 # it connected, after the consent succeeds, and refreshes that account
 # with it (ADR-011 §13): a space can change its client, and each
 # account stays on its own until the user reconnects it. A space with
-# no client program needs the self-hosted override, a
-# `connector.oauth.google.client_id` row in Credentials.
-_CLIENT_PROGRAM = "googleOAuthClient@v1"
+# no client object needs the self-hosted override, the rows
+# `connector.oauth.google.client_id` / `.client_secret`.
+_CLIENT_TYPE = "oauth_client"
 # ADR-021 §8.1: the managed ref's declared destinations — the Google
 # API hosts the family (gmail/calendar/drive/sheets) sends the access
 # token to; the token endpoint is host-side and not listed here.
@@ -97,34 +99,114 @@ _ACCOUNTS_KNOWN = [None]
 _OLD_RUNTIME = ("this runtime is older than several Google accounts — update the app; "
                 "until then, call without `account`.")
 
-_CONFIGURE_HINT = (
-    " — the connectors space holds no Google OAuth client (the program "
-    "googleOAuthClient@v1, planted by the owner of the space), or the "
-    "provider table lacks google; a self-hosted override is a "
-    "connector.oauth.google.client_id row in Credentials in the app."
+# One read of the connectors space per run: [(pair, miss)]. A guest
+# instance lives for one run, so a client the owner writes later is
+# seen by the next run.
+_CLIENT_READ = []
+
+# ADR-011 §3a.4: what someone with their own space, or their own Google
+# app, needs to act on `not_configured`. The scopes come from the
+# grants declared above, so the list cannot go stale.
+_SETUP_STEPS = (
+    "To use a Google app of your own: (1) create a project in the Google "
+    "Cloud console; (2) enable the Gmail API, the Google Calendar API, the "
+    "Google Drive API, the Google Sheets API and the Google Meet REST API; "
+    "(3) set up the OAuth consent screen and add these scopes: {scopes}; "
+    "(4) while the app is in \"Testing\", add each Google account as a "
+    "test user; (5) create an OAuth client of the type \"Desktop app\" "
+    "and download its JSON file. Then give bao the client. The owner of a "
+    "connectors space saves the file as oauth-clients/google.json in a "
+    "folder outside git and runs `anyrt deploy --source <that folder> "
+    "--target connectors` through the server of the owner account: it "
+    "serves every user of the space. Someone who runs their own `anyrt "
+    "serve` adds the lines connector.oauth.google.client_id=<id> and "
+    "connector.oauth.google.client_secret=<secret> to the .connectors.env "
+    "file beside the config file. Then call connect() again."
 )
+
+
+def _created(row):
+    """Sort key of an object's `createdAt` instant; a row with none
+    ranks oldest, as in the deploy that writes the object."""
+    stamp = row.get("createdAt")
+    text = stamp.get("$date") if isinstance(stamp, dict) else None
+    if not isinstance(text, str):
+        return float("-inf")
+    try:
+        return datetime.datetime.fromisoformat(
+            text.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return float("-inf")
+
+
+def _read_space_client():
+    """→ (pair, miss): the `oauth_client` object of this provider in the
+    connectors space (ADR-011 §3a.3), or {} and the reason there is none."""
+    try:
+        aliases = effect("runtime.get", {"key": "overlays.aliases"})["value"] or {}  # noqa: F821
+    except Exception:  # noqa: BLE001 - a run with no repo spaces wired
+        aliases = {}
+    space = aliases.get("connectors")
+    if not space:
+        return {}, "this runtime has no connectors space wired"
+    try:
+        # loaded here, not at import: the Google connectors load this
+        # module and must not pay for any@v1
+        store = use("agent:any@v1")  # noqa: F821 - guest global
+        declared = any((t.get("xKey") or t.get("key")) == _CLIENT_TYPE
+                       for t in store.list_types(space))
+        rows = (store.query_objects(space, filter={"any.type": _CLIENT_TYPE})
+                if declared else [])
+    except Exception as e:  # noqa: BLE001 - a failed read is a miss; the next run reads again
+        return {}, f"the read of the connectors space {space} failed ({e})"
+    mine = [r for r in rows
+            if (r.get(_CLIENT_TYPE) or {}).get("provider") == _PROVIDER]
+    if not mine:
+        return {}, (f"the connectors space {space} holds no OAuth client for "
+                    f"{_PROVIDER} (no `{_CLIENT_TYPE}` object)")
+    # several: the oldest, the one a deploy writes — a duplicate made
+    # by hand cannot take over
+    row = min(mine, key=lambda r: (_created(r), r.get("id") or ""))
+    group = row.get(_CLIENT_TYPE) or {}
+    client_id = str(group.get("client_id") or "").strip()
+    if not client_id:
+        return {}, (f"the `{_CLIENT_TYPE}` object for {_PROVIDER} in the connectors "
+                    f"space {space} has no client_id")
+    return {"client_id": client_id,
+            "client_secret": str(group.get("client_secret") or "")}, None
+
+
+def _space_client():
+    if not _CLIENT_READ:
+        _CLIENT_READ.append(_read_space_client())
+    return _CLIENT_READ[0]
 
 
 def _client():
     """The OAuth client of this connectors space → {client_id,
     client_secret}, or {} when the space holds none: the host then
     uses a self-hosted override, or fails not_configured."""
-    try:
-        mod = use(_CLIENT_PROGRAM)  # noqa: F821 - guest global
-    except Exception:  # noqa: BLE001 - a missing program is the normal miss
-        return {}
-    client_id = str(getattr(mod, "CLIENT_ID", "") or "")
-    if not client_id:
-        return {}
-    return {"client_id": client_id,
-            "client_secret": str(getattr(mod, "CLIENT_SECRET", "") or "")}
+    return _space_client()[0]
+
+
+def _configure_hint():
+    """What is missing, and how to get a Google app (ADR-011 §3a.4)."""
+    miss = _space_client()[1]
+    if miss is None:
+        return (" — the connectors space has a Google OAuth client, so this "
+                "runtime lacks the google provider, or this account has no "
+                "client: update the app, then call connect() again.")
+    scopes = ["openid", "email"]  # the host adds these two to every consent
+    for grant in __any_credentials__[0]["grants"]:
+        scopes += [s for s in grant["scopes"] if s not in scopes]
+    return f" — {miss}. " + _SETUP_STEPS.format(scopes=", ".join(scopes))
 
 
 def _friendly(msg):
     """Map the host's typed failure prefixes (ADR-011 §5/§6) to
     actionable guidance; unknown types pass through verbatim."""
     if msg.startswith("not_configured"):
-        return msg + _CONFIGURE_HINT
+        return msg + _configure_hint()
     if msg.startswith("consent_timeout"):
         return (msg + " — ask the user to finish the Google consent in their "
                       "browser, then call status(): it flips to connected "
@@ -312,9 +394,11 @@ def _mark_reconnect(st):
     """`reconnect: True` on each account of a status that is on another
     OAuth client than this space has (ADR-011 §13.6). The account works
     on its own client until the user reconnects it."""
-    space = _client().get("client_id")
-    for entry in (st.get("accounts") or []) if space else []:
-        if entry.get("client") and entry["client"] != space:
+    entries = [e for e in (st.get("accounts") or []) if e.get("client")]
+    # a runtime that names no client compares nothing: no read of the space
+    space = _client().get("client_id") if entries else None
+    for entry in entries if space else []:
+        if entry["client"] != space:
             entry["reconnect"] = True
     return st
 

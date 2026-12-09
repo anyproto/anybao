@@ -140,7 +140,10 @@ matters only for where the browser and the redirect receiver run (§5.1). The
 corrected in place.
 
 **Amended 2026-12-09: the OAuth client is a program of the connectors
-space, not a constant in the connector.** `googleAuth@v1` had the
+space, not a constant in the connector.** *The program form of this
+amendment is replaced by §3a, before any release: the client is an
+object, written by `anyrt deploy` and read through `any@v1`. The
+reasons below stand.* `googleAuth@v1` had the
 client id and secret of its Desktop client as two literals. That is
 the wrong home: every fork ships this project's client, and a change
 of the client is a change of the source. The pair now lives in the
@@ -169,6 +172,161 @@ constants, `CLIENT_ID` and `CLIENT_SECRET`. No file in git holds it.
   stored only after a successful exchange; a grant never changes the
   client of its account) is §13. Until a runtime with §13 ships, a
   space whose users are connected must not get a different client.
+
+#### 3a. The OAuth client is an object of the connectors space (accepted 2026-12-09)
+
+Replaces the program form of the amendment above. The program form is
+on `main` and in no release; only the staging space holds a planted
+program. The pair is data, so it is stored as data: one object with two
+values, not a program with two constants.
+
+**3a.1 Shape**
+
+| | |
+|---|---|
+| Type | xKey `oauth_client`, name "OAuth Client". A plain user type, declared by the writer (3a.2). |
+| Properties | `provider`, `client_id`, `client_secret`. All strings, none a search target (`index: none`, as the `program` properties). |
+| Object | One per provider. `provider` is the provider name of the managed ref (`google` for `connector.oauth.google`). `any.name` = `<provider> OAuth client`. |
+
+Each connectors space (stable, nightly, a test copy, a fork) holds its
+own object. No file in git holds the pair.
+
+**3a.2 Who writes it: `anyrt deploy`**
+
+A deploy source folder gets a fourth kind beside `programs/`, `skills/`
+and `README.md`:
+
+```
+<a folder outside git>/
+└── oauth-clients/
+    └── google.json      the file name is the provider
+```
+
+- The file is the client file that the Google console downloads
+  (`{"installed": {"client_id": …, "client_secret": …}}`), or the flat
+  form `{"client_id": …, "client_secret": …}`.
+- Deploy ensures the type (it creates only the missing pieces), then
+  finds the object by `provider`. No object: create. Equal values:
+  `unchanged`, no write. Other values: update the same object.
+- The command is the one the program form used:
+  `anyrt deploy --source <folder> --target connectors`, through the
+  server of the account that owns the space.
+- The repo deploy from `repos/_connectors` has no `oauth-clients/`
+  folder, and a deploy deletes nothing, so it leaves the object alone.
+  A test fails when a folder under `repos/` holds `oauth-clients/`.
+
+Only the owner's `anyrt` needs this change. A user's runtime gets
+nothing new.
+
+**3a.3 Who reads it: `googleAuth@v1`**
+
+`_client()` reads the object instead of `use("googleOAuthClient@v1")`:
+
+1. Get the id of the connectors space: `runtime.get overlays.aliases`,
+   key `connectors`.
+2. Read the `oauth_client` objects of that space through `any@v1`.
+3. Take the object whose `provider` is `google`. Return
+   `{client_id, client_secret}`.
+
+The result is kept for the run, so one run reads the space once.
+`googleAuth` loads `agent:any@v1` inside `_client()`, not at import:
+the other Google connectors load `googleAuth` at import and must not
+pay for it.
+
+| Case | `_client()` returns | Then |
+|---|---|---|
+| No `connectors` alias, no type, no object, empty `client_id` | `{}` | The host uses the seeded client, else `not_configured` (§13.1). As the missing program today. |
+| The read fails | `{}` | Same. The server is local; a failed read is rare, and the next run reads again. |
+| Several objects for one provider | The oldest (`createdAt`, then id) | Deploy never creates a second; a hand-made duplicate cannot take over. |
+| The device has `googleAuth` but the object has not synced yet | `{}` | `not_configured` until the space syncs. A later run works. |
+
+**3a.4 The message when no client is found**
+
+Today the `not_configured` hint names the missing program and the
+override rows. It does not say how to get a client. Someone who runs
+their own space, or wants their own Google app, cannot act on it.
+
+`googleAuth` answers `not_configured` with three parts:
+
+1. **What is missing, exactly.** `_client()` keeps the reason of its
+   miss: no connectors space is wired, the space has no `oauth_client`
+   object for `google`, or the read failed. The message states it, with
+   the space id.
+2. **How to create the Google app.** Short steps, in the message, so
+   bao can relay them with no further call:
+   - Create a project in the Google Cloud console.
+   - Enable the APIs that bao calls: Gmail, Calendar, Drive, Sheets,
+     Meet.
+   - Set up the consent screen and add the scopes. The message lists
+     them from the grants declaration (§12.1), so the list cannot go
+     stale.
+   - While the app is in "Testing", add each account as a test user.
+   - Create an OAuth client of type "Desktop app". Download its file.
+3. **Where to put the pair.** Two ways, one line each:
+   - The owner of a connectors space: `oauth-clients/google.json` and
+     `anyrt deploy` (3a.2). It serves every user of the space.
+   - Someone who runs their own `anyrt serve`: the lines
+     `connector.oauth.google.client_id=…` and `.client_secret=…` in the
+     `.connectors.env` beside the config file (the override, unchanged).
+     The released app has no screen that takes these two rows, so the
+     message names no such screen.
+
+The connectors README carries the same steps in full, for the owner
+who reads the repo. The message is the short form; the README is the
+reference.
+
+When the space does hold a client and the host still answers
+`not_configured`, the cause is elsewhere (the runtime has no `google`
+provider, or the account has no client). The message then says to
+update the app and connect again, and gives no setup steps.
+
+Not in the message: the pair itself, and any step that depends on the
+state of this project's own Google app.
+
+**3a.5 What does not change**
+
+- §13, all of it. `googleAuth` passes the same pair in the same wire
+  form to `oauth.connect`, and compares the same `client_id` for the
+  `reconnect` mark.
+- The self-hosted override (`connector.oauth.google.client_id` /
+  `.client_secret` rows).
+- The pair is a public-client pair that proves nothing. Every member of
+  the connectors space can read the object, as they could read the
+  program. The read result is in the trace, as the `oauth.connect`
+  payload is (§13.9, decided).
+
+**3a.6 What goes away**
+
+- The program `googleOAuthClient@v1` and the `_CLIENT_PROGRAM` constant.
+- The planted program in the staging space: its owner deletes it by
+  hand (deploy has no delete). Nothing reads it after this change.
+
+**3a.7 Alternatives**
+
+| Alternative | Why not |
+|---|---|
+| Keep the program | No new mechanism, but data sits in code, and the space lists a program that is none. |
+| The host reads the object; the connector passes no pair | A runtime change and a new wire form for no gain to the user. §13 keeps the connector as the source of the space client. |
+| A new `anyrt` command, or a script, for the write | Deploy already resolves the target space and writes through the owner server. A second tool repeats that. |
+| One generic settings object (key and value records) | It has one user today. `oauth_client` with a `provider` property already serves every OAuth provider. |
+
+**3a.8 Rollout**
+
+One change: this section, the `oauth-clients/` kind in deploy,
+`googleAuth._client()`, their tests, the connectors README. It lands
+before the bao release after 0.14.1, so no released `googleAuth` reads
+the program form. The owner writes the object into a channel's space
+before that channel's first release with the new `googleAuth`. Writing
+it early is safe: an older `googleAuth` does not read it.
+
+**3a.9 Decided in the review**
+
+1. The writer is `anyrt deploy` with `oauth-clients/`, not a command of
+   its own.
+2. Several objects for one provider: the oldest wins.
+3. The type is listed, as `program` is. any-ui hides the repo spaces by
+   name, so today no user sees the object there.
+4. The setup steps live in the `not_configured` message, not in a skill.
 
 ### 4. Host binding deferred; guest shape stays `{ref, header, prefix}` (resolves review Q4)
 
@@ -922,7 +1080,7 @@ Identity is `client_id` (same `client_id` + different `client_secret` =
 rotated secret for the same client).
 
 - **Space client:** passed by connector in `oauth.connect` (from the
-  space's `googleOAuthClient@v1`, §3).
+  space's `oauth_client` object, §3a).
 - **Seeded client:** self-hosted override in secret rows
   `connector.oauth.<provider>.client_id` / `.client_secret` (§3).
 - **Account client:** stored in the account's slot (§13.3); if absent,

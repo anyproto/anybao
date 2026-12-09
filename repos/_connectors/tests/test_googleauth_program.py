@@ -6,7 +6,7 @@ prefix-matched typed-failure → actionable-message mapping (ADR-011
 §5/§6 failure contract; managed refs do NOT use the static
 "no secret for credential ref" substring)."""
 
-from connectorenv import GOOGLE_CLIENT, connector_kernel
+from connectorenv import CONNECTORS_SPACE, GOOGLE_CLIENT, client_row, connector_kernel
 
 
 def typed(type_name, message):
@@ -34,10 +34,11 @@ class FakeOauth:
         return resp
 
 
-def load(routes, google_client=True):
+def load(routes, google_client=True, **space):
     fake = FakeOauth(routes)
-    ga = connector_kernel(effect=fake, google_client=google_client).use("googleAuth@v1")
-    return ga, fake
+    kernel = connector_kernel(effect=fake, google_client=google_client, **space)
+    fake.connectors = kernel.connectors
+    return kernel.use("googleAuth@v1"), fake
 
 
 def test_cred_is_the_managed_google_ref():
@@ -52,7 +53,7 @@ def test_connect_passes_grant_and_timeout_and_never_scopes():
     ga, fake = load({"oauth.connect": granted})
     out = ga.connect(grant="drafts", timeout=30)
     assert out == granted
-    # the client is the one planted in the connectors space (ADR-011 §3)
+    # the client is the object of the connectors space (ADR-011 §3a)
     client = GOOGLE_CLIENT
     # the host owns the scopes of a grant (ADR-036 §4): none in the payload
     assert fake.calls == [("oauth.connect", {
@@ -69,19 +70,111 @@ def test_the_source_holds_no_oauth_client():
     assert "googleusercontent.com" not in src and "GOCSPX" not in src
 
 
-def test_connect_in_a_space_with_no_client_program_passes_none():
-    # the host then uses the pair it stores, or fails not_configured
-    ga, fake = load({"oauth.connect": {"ok": True, "provider": "google",
-                                       "grant": "read", "grantedScopes": ["s1"],
-                                       "account": "u@example.com"}},
-                    google_client=False)
+GRANTED = {"ok": True, "provider": "google", "grant": "read",
+           "grantedScopes": ["s1"], "account": "u@example.com"}
+NO_CLIENT = typed("not_configured", "no OAuth client for google")
+
+
+def test_connect_in_a_space_with_no_client_object_passes_none():
+    # the host then uses the seeded client, or fails not_configured
+    ga, fake = load({"oauth.connect": GRANTED}, google_client=False)
     assert ga.connect()["ok"] is True
     assert fake.calls == [("oauth.connect", {"provider": "google"})]
 
-    ga, fake = load({"oauth.connect": typed("not_configured", "no OAuth client for google")},
-                    google_client=False)
-    out = ga.connect()
-    assert out["ok"] is False and "googleOAuthClient@v1" in out["error"]
+
+def test_not_configured_says_what_is_missing_and_how_to_get_a_google_app():
+    # ADR-011 §3a.4: someone with their own space can act on the message
+    ga, _ = load({"oauth.connect": NO_CLIENT}, google_client=False)
+    error = ga.connect()["error"]
+    assert error.startswith("not_configured: no OAuth client for google — ")
+    # what is missing, with the space
+    assert f"the connectors space {CONNECTORS_SPACE} holds no OAuth client for google" in error
+    # how to create the app
+    for needle in ("Google Cloud console", "Gmail API", "Google Meet REST API",
+                   "test user", '"Desktop app"'):
+        assert needle in error, needle
+    # the scopes are the declared ones, plus the two the host adds
+    declared = [s for g in ga.__any_credentials__[0]["grants"] for s in g["scopes"]]
+    assert len(declared) == 7
+    for scope in ["openid", "email", *declared]:
+        assert scope in error, scope
+    # where the pair goes: the two ways that exist
+    for needle in ("oauth-clients/google.json", "anyrt deploy", "--target connectors",
+                   ".connectors.env", "connector.oauth.google.client_id=",
+                   "connector.oauth.google.client_secret="):
+        assert needle in error, needle
+    # never the pair of anybody
+    assert "googleusercontent" not in error and "GOCSPX" not in error
+
+
+def test_not_configured_names_each_miss():
+    cases = [
+        (dict(google_client=False, connectors_space=False),
+         "this runtime has no connectors space wired"),
+        (dict(google_client=[]), "holds no OAuth client for google"),
+        (dict(google_client=[client_row(provider="notion")]),
+         "holds no OAuth client for google"),
+        (dict(google_client=[client_row(client_id="  ", client_secret="s")]),
+         "has no client_id"),
+        (dict(google_client=RuntimeError("server is down")),
+         f"the read of the connectors space {CONNECTORS_SPACE} failed"),
+    ]
+    for space, needle in cases:
+        ga, fake = load({"oauth.connect": NO_CLIENT}, **space)
+        out = ga.connect()
+        assert fake.calls == [("oauth.connect", {"provider": "google"})], space
+        assert needle in out["error"], (space, out["error"])
+        assert '"Desktop app"' in out["error"]
+
+
+def test_not_configured_with_a_space_client_does_not_ask_for_a_google_app():
+    # the pair went to the host: the miss is the provider table or the account
+    ga, _ = load({"oauth.connect": NO_CLIENT})
+    error = ga.connect()["error"]
+    assert "update the app" in error
+    assert "Desktop app" not in error
+
+
+def test_the_oldest_client_object_wins():
+    # ADR-011 §3a.3: a duplicate made by hand cannot take over
+    def pair(tag):
+        return {"client_id": f"{tag}.apps.example", "client_secret": tag}
+
+    def connected_with(rows):
+        ga, fake = load({"oauth.connect": GRANTED}, google_client=rows)
+        ga.connect()
+        return fake.calls[0][1]["client_id"]
+
+    old = client_row("zzz", "2026-12-01T00:00:00Z", **pair("old"))
+    young = client_row("aaa", "2026-12-05T00:00:00.5Z", **pair("young"))
+    assert connected_with([young, old]) == "old.apps.example"
+    # the same instant: the smaller id
+    twin = client_row("bbb", "2026-12-01T00:00:00Z", **pair("twin"))
+    assert connected_with([old, twin]) == "twin.apps.example"
+    # a row with no stamp ranks oldest, as in the deploy
+    bare = {"id": "ccc", "oauth_client": {"provider": "google", **pair("bare")}}
+    assert connected_with([old, bare]) == "bare.apps.example"
+    # another provider's object is not ours
+    other = client_row("000", "2026-11-01T00:00:00Z", provider="notion", **pair("other"))
+    assert connected_with([other, old]) == "old.apps.example"
+
+
+def test_one_run_reads_the_connectors_space_once():
+    accounts = [{"account": "u@example.com", "default": True,
+                 "client": GOOGLE_CLIENT["client_id"]}]
+    ga, fake = load({"oauth.connect": GRANTED,
+                     "oauth.status": {"connected": True, "accounts": accounts}})
+    ga.connect()
+    ga.status()
+    ga.accounts()
+    assert fake.connectors.reads == 1
+
+
+def test_a_status_that_names_no_client_does_not_read_the_space():
+    accounts = [{"account": "u@example.com", "default": True}]
+    ga, fake = load({"oauth.status": {"connected": True, "accounts": accounts}})
+    assert ga.status()["accounts"] == accounts
+    assert fake.connectors.reads == 0
 
 
 def test_connect_names_a_runtime_older_than_grants():
@@ -148,7 +241,7 @@ def test_status_and_disconnect_pass_through():
 def test_typed_failures_map_to_actionable_messages():
     cases = [
         ("not_configured", "no OAuth client for google",
-         ("googleOAuthClient@v1", "Credentials")),
+         ("update the app",)),
         ("consent_timeout", "consent for google is still pending",
          ("status()",)),
         ("not_connected", "google is not connected",
