@@ -167,8 +167,8 @@ constants, `CLIENT_ID` and `CLIENT_SECRET`. No file in git holds it.
   second grant made after the client changed, both leave a stored
   token under the wrong client. The rule that fixes it (the pair is
   stored only after a successful exchange; a grant never changes the
-  client of its account) is not written yet. Until it is, a space
-  whose users are connected must not get a different client.
+  client of its account) is §13. Until a runtime with §13 ships, a
+  space whose users are connected must not get a different client.
 
 ### 4. Host binding deferred; guest shape stays `{ref, header, prefix}` (resolves review Q4)
 
@@ -889,6 +889,158 @@ own spec in any-ui.
    rules alone hold the line.
 7. **Drive file content.** Resolved 2026-12-09: the `read` grant holds
    `drive.readonly` and `meetings.space.readonly` (§12.1, amended).
+
+### 13. Per-account OAuth client binding (accepted 2026-12-09)
+
+Closes the gap from the §3 amendment (2026-12-09). OAuth refresh tokens
+are bound to the client that minted them; swapping a connectors space to
+a new OAuth client (e.g., a new Google Cloud project) breaks existing
+accounts if the host keeps one global pair and writes it at consent
+start.
+
+Previously, three actions broke existing accounts after a space client
+change: a cancelled consent, adding a non-base grant to an existing
+account, or connecting a second account on the new client.
+
+*Verified on staging, 2026-12-09* (direct calls to Google's token
+endpoint with a live refresh token):
+
+| Refresh with | Google answers |
+|---|---|
+| Another client's pair | 401 `unauthorized_client` |
+| The right `client_id`, a wrong secret | 401 `invalid_client` |
+| The right pair, after both failures | 200 — the token is unharmed |
+
+So a wrong pair is not `invalid_grant` and the host does not drop the
+grant (§6). The account fails `token_exchange_failed` on every refresh
+while `oauth.status` still lists it as connected, until the right pair
+is back or the user reconnects.
+
+#### 13.1 Client sources & precedence
+
+Identity is `client_id` (same `client_id` + different `client_secret` =
+rotated secret for the same client).
+
+- **Space client:** passed by connector in `oauth.connect` (from the
+  space's `googleOAuthClient@v1`, §3).
+- **Seeded client:** self-hosted override in secret rows
+  `connector.oauth.<provider>.client_id` / `.client_secret` (§3).
+- **Account client:** stored in the account's slot (§13.3); if absent,
+  defaults to the seeded client.
+
+Resolution for a consent: `oauth.connect` argument → seeded client →
+fail `not_configured`. No fallback to previously stored connect pairs.
+
+#### 13.2 Consent flow
+
+- The wire form does not change: `oauth.connect` takes `client_id` /
+  `client_secret` in its payload, as today.
+- The client pair is kept in memory for the pending flow and used for
+  code exchange. **No client rows are written before exchange succeeds.**
+  Cancelled, denied, or timed-out consents leave storage untouched.
+- Joining an existing pending flow (§5, §11.4) does not alter that
+  flow's client.
+
+#### 13.3 Storage schema (written on successful exchange)
+
+| Row | Key | Stored value / condition |
+|---|---|---|
+| Refresh token | `<handle>[:<slot>][.<grant>].refresh` | Unchanged. |
+| Client pair | `<handle>[:<slot>].client_id`, `.client_secret` (metadata) | Written only when consent client ≠ seeded client. |
+
+- First-slot keys match existing rows; no migration needed. (Ships with
+  §11, so no released runtime has written a non-first slot without a
+  pair.)
+- Seeded client is never copied into slot rows; edits in Credentials
+  take effect on the next refresh (ADR-021 §4).
+- Same `client_id` with a new `client_secret` overwrites the stored
+  secret.
+
+#### 13.4 Refresh
+
+- Every grant of an account refreshes with that account's client.
+- Both token row and client pair are read from the store on each refresh
+  (never cached from boot), because another device may reconnect the
+  account on a new client (§13.5) while this one runs.
+- Token and pair rows sync independently, so a device can briefly hold
+  the new token with the old pair. That refresh fails
+  `token_exchange_failed` and loses nothing (see the table above); the
+  next one, after the sync, works. No extra check is needed.
+- `invalid_grant` still drops the grant (§6).
+
+#### 13.5 Non-base grants & reconnect on a new client
+
+**Non-base grants never change an account's client:**
+- If consent client ≠ account client, `oauth.connect` fails typed
+  `client_changed` before opening consent (naming the address: reconnect
+  account first, then re-enable the grant).
+- If the user approves as a different connected account whose client
+  differs, revoke the new token and fail `client_changed` (same pattern
+  as `account_mismatch`, §12.2).
+- *Rejected alternative:* silently running the grant consent on the
+  account's old client keeps the account pinned to a deprecated client.
+
+**Base-grant reconnect on a different client replaces the account's
+client**, in the slot the account already has:
+1. Write the new base token and the new pair.
+2. Best-effort revoke the old base token (single call) and delete the
+   token rows of the account's other grants: they belong to the old
+   client.
+3. Return `ended: [<grant>, ...]` listing grants that must be
+   re-authorized.
+
+Address-keyed state (default row §11.3, sync state ADR-012 §2) is
+unchanged. Base reconnect on the *same* client behaves as before (other
+grants preserved).
+
+#### 13.6 Disconnect, status & UI signal
+
+- `oauth.disconnect` also deletes the account's `.client_id` /
+  `.client_secret` rows.
+- `oauth.status` adds `client` (`client_id`, already public in consent
+  URLs) to each `accounts` entry.
+- `googleAuth@v1` sets `reconnect: true` on accounts where
+  `client != space_client`. Accounts remain usable on their old client
+  until reconnected. (UI prompt specified in any-ui.)
+
+#### 13.7 Failure matrix (space switches A → B; account on A)
+
+| Action | Before | After |
+|---|---|---|
+| Start connect, then cancel | Writes B; A token fails every refresh | No store writes |
+| Enable `drafts` on account | Writes B; base token fails every refresh | Fails `client_changed` before consent |
+| Connect second account | Writes B; first account fails every refresh | Each account uses its own pair |
+| Reconnect account (base) | Works only by write-order luck | Account is on B; `drafts` returned in `ended` |
+| Peer device refreshes during the reconnect | Refreshes B token with boot-cached A until restart | Reads the store; one refresh can fail, nothing is lost |
+
+#### 13.8 Rollout & commits
+
+Ships with §11 and §12 in one release, one commit per step:
+
+1. **Runtime (storage & refresh):** in-memory consent client; pair
+   stored per slot on exchange; per-refresh store read of the pair.
+2. **Runtime (grants & API):** `client_changed`; reconnect on a new
+   client (§13.5); pair cleanup on disconnect; `client` in
+   `oauth.status`.
+3. **Connector (`googleAuth@v1`):** message for `client_changed`;
+   `reconnect` flag in `accounts()`.
+
+App and programs are assumed to update together. A runtime from before
+this section still writes the pair at consent start, so on it one case
+remains: a connected user starts a consent and does not finish it. A
+finished consent, on either runtime, repairs the account.
+
+#### 13.9 Decided & open
+
+- **Decided — client secret in trace:** `oauth.connect` records its
+  payload, the pair included. Accepted: the pair is not confidential
+  (§3), and every member of the connectors space can read it there.
+- **Decided — old client deletion:** accounts still on a client that its
+  owner deletes stop working, and the user reconnects. The `reconnect`
+  flag (§13.6) is the only warning beforehand.
+- **Open — Google's answer for a deleted client:** not tested. If it is
+  not `invalid_grant`, such an account fails every refresh and stays
+  listed as connected until the user reconnects.
 
 ## Consequences
 
