@@ -4,8 +4,9 @@ model live Gmail v1 replies. Pinned here: the trimmed message shape
 C1), base64url MIME decoding (plain, nested multipart, html-only
 fallback), repeated-key query assembly (labelIds), the managed-ref
 credential plumbing (ADR-011 §4 full shape), the typed not-connected
-contract (prefix match → googleAuth.connect() guidance), and 429
-backoff through the sleep effect."""
+contract (prefix match → googleAuth.connect() guidance), 429 and
+403-rate-limit backoff through the sleep effect, and the 403 reason
+split (throttle vs missing scope vs other)."""
 
 import base64
 import json
@@ -127,6 +128,65 @@ def test_429_backs_off_then_succeeds():
     out = gm.list_labels()
     assert out == {"ok": True, "labels": []}
     assert fake.slept == [1]
+
+
+def google_403(reason, message="", www_auth=""):
+    """A Gmail 403 body in Google's shape: errors[].reason + details."""
+    body = {"error": {"code": 403, "message": message, "status": "PERMISSION_DENIED",
+                      "errors": [{"message": message, "domain": "usageLimits",
+                                  "reason": reason}]}}
+    headers = {"www-authenticate": www_auth} if www_auth else {}
+    return {"status": 403, "headers": headers, "body": json.dumps(body), "url": ""}
+
+
+# the body run_73abfdd86f6d46f9 got from Gmail (trimmed): a throttle,
+# not a missing scope
+RATE_403 = google_403(
+    "rateLimitExceeded",
+    "Quota exceeded for quota metric 'Total Query Cost' and limit "
+    "'Units per minute per user' of service 'gmail.googleapis.com'")
+
+
+def test_403_rate_limit_backs_off_then_succeeds():
+    gm, fake = load([("/labels", [RATE_403, RATE_403, ok_json({"labels": []})])])
+    out = gm.list_labels()
+    assert out == {"ok": True, "labels": []}
+    assert fake.slept == [5, 10]
+
+
+def test_403_rate_limit_exhausted_says_throttle_not_scope():
+    gm, fake = load([("/labels", [RATE_403])])
+    out = gm.list_labels()
+    assert out["ok"] is False and out["status"] == 403
+    assert out["rate_limited"] is True
+    assert "rate limit" in out["error"] and "scope" not in out["error"]
+    assert fake.slept == [5, 10, 20]
+
+
+def test_403_daily_quota_no_retry():
+    gm, fake = load([("/labels", google_403("dailyLimitExceeded", "Daily Limit Exceeded"))])
+    out = gm.list_labels()
+    assert out["rate_limited"] is True and "Daily Limit Exceeded" in out["error"]
+    assert "scope" not in out["error"] and fake.slept == []
+
+
+def test_403_missing_scope_keeps_connect_help():
+    gm, fake = load([("/labels", google_403(
+        "insufficientPermissions", "Request had insufficient authentication scopes."))])
+    out = gm.list_labels()
+    assert "gmail.readonly" in out["error"] and "googleAuth.connect()" in out["error"]
+    assert fake.slept == []
+
+    gm, _ = load([("/labels", google_403(
+        "forbidden", "x", www_auth='Bearer error="insufficient_scope"'))])
+    assert "gmail.readonly" in gm.list_labels()["error"]
+
+
+def test_403_unknown_reason_passes_google_message():
+    gm, fake = load([("/labels", google_403("domainPolicy", "Disabled by the admin"))])
+    out = gm.list_labels()
+    assert out["error"] == "Gmail error (HTTP 403 domainPolicy): Disabled by the admin"
+    assert fake.slept == []
 
 
 # ---- listing + search -------------------------------------------------------

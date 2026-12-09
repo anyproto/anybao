@@ -146,6 +146,28 @@ def test_list_calendars_trim_and_credential_plumbing():
     assert fake.requests[0]["credential"] == CRED
 
 
+def _google_403(reason, message):
+    body = {"error": {"code": 403, "message": message, "status": "PERMISSION_DENIED",
+                      "errors": [{"message": message, "reason": reason}]}}
+    return {"status": 403, "headers": {}, "body": json.dumps(body), "url": ""}
+
+
+def test_403_rate_limit_retries_and_says_throttle():
+    gc, fake = load([("/users/me/calendarList",
+                      _google_403("rateLimitExceeded", "Rate Limit Exceeded"))])
+    out = gc.list_calendars()
+    assert out["ok"] is False and out["rate_limited"] is True
+    assert "Calendar rate limit" in out["error"] and "scope" not in out["error"]
+    assert fake.slept == [5, 10, 20]
+
+
+def test_403_missing_scope_keeps_connect_help():
+    gc, fake = load([("/users/me/calendarList", _google_403(
+        "insufficientPermissions", "Request had insufficient authentication scopes."))])
+    out = gc.list_calendars()
+    assert "calendar.readonly" in out["error"] and fake.slept == []
+
+
 def test_list_calendars_preserves_selection_and_hidden_without_filtering():
     entries = [
         {"id": "selected", "selected": True, "hidden": False},

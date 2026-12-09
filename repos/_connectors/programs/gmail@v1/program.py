@@ -31,17 +31,9 @@ _CRED = _auth._CRED
 _BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
 _DEFAULT_MAX = 20
 _HARD_MAX = 100
-_MAX_RETRIES = 3
-_TIMEOUT_S = 60
 _BODY_CAP = 20_000
 
 _DRAFT_BODY_CAP = 200_000
-
-# the host's typed failures of the managed ref (ADR-011 §5/§6, ADR-036
-# §2): googleAuth turns each into what to do next
-_AUTH_PREFIXES = ("not_connected", "oauth_reconsent_required",
-                  "not_configured", "consent_timeout", "grant_required",
-                  "credential_request_refused", "account_required")
 
 
 def _clamp(n):
@@ -72,56 +64,16 @@ def _qs(params):
 
 
 def _get(path, post=None):
-    """One authed GET — or, with `post`, a POST of that JSON — with
-    bounded 429 backoff → {ok, body} | {ok: False, error, status?}."""
-    for attempt in range(_MAX_RETRIES + 1):
-        try:
-            if post is None:
-                resp = http.get(_BASE + path, timeout=_TIMEOUT_S, credential=_auth.cred())  # noqa: F821 - guest global
-            else:
-                resp = http.post(_BASE + path, json=post, timeout=_TIMEOUT_S,  # noqa: F821 - guest global
-                                 credential=_auth.cred())
-        except EffectError as e:  # noqa: F821 - guest global
-            msg = str(e)
-            if msg.startswith(_AUTH_PREFIXES):
-                return {"ok": False, "error": _auth._friendly(msg)}
-            return {"ok": False, "error": f"request failed: {msg}"}
-        if resp.status == 429 and attempt < _MAX_RETRIES:
-            try:
-                wait = int(resp.headers.get("retry-after") or 0)
-            except ValueError:
-                wait = 0
-            effect("sleep", {"seconds": min(max(wait, 2 ** attempt), 60)})  # noqa: F821 - guest global
-            continue
-        if resp.status >= 300:
-            if resp.status == 429:
-                return {"ok": False, "status": 429,
-                        "error": f"Gmail rate limit — still throttled after "
-                                 f"{_MAX_RETRIES} retries; back off and retry later."}
-            if resp.status == 401:
-                return {"ok": False, "status": 401,
-                        "error": "Gmail rejected the token (HTTP 401) — run "
-                                 "googleAuth.connect() in a user-facing turn to reauthorize."}
-            if resp.status == 403 and post is not None:
-                return {"ok": False, "status": 403,
-                        "error": "Gmail denied the write (HTTP 403) — the drafts grant "
-                                 "is likely missing its scope; ask the user, then run "
-                                 'googleAuth.connect(grant="drafts") again.'}
-            if resp.status == 403:
-                return {"ok": False, "status": 403,
-                        "error": "Gmail denied access (HTTP 403) — the grant is likely "
-                                 "missing the gmail.readonly scope; re-run "
-                                 "googleAuth.connect() to extend consent."}
-            try:
-                api_msg = (resp.json().get("error") or {}).get("message") or f"HTTP {resp.status}"
-            except (ValueError, AttributeError):
-                api_msg = f"HTTP {resp.status}"
-            return {"ok": False, "status": resp.status, "error": f"Gmail error: {api_msg}"}
-        try:
-            return {"ok": True, "body": resp.json()}
-        except ValueError:
-            return {"ok": False, "error": "Gmail returned a non-JSON body"}
-    return {"ok": False, "error": "unreachable"}  # the last attempt returns above
+    """One authed GET — or, with `post`, a POST of that JSON — through
+    googleAuth's family request (retry on a throttle, the 403 split)
+    → {ok, body} | {ok: False, error, status?, rate_limited?}."""
+    return _auth._request(
+        _BASE + path, verb="post" if post is not None else "get", json=post,
+        name="Gmail",
+        scope_help="the grant is likely missing the gmail.readonly scope; "
+                   "re-run googleAuth.connect() to extend consent.",
+        write_help="the drafts grant is likely missing its scope; ask the "
+                   'user, then run googleAuth.connect(grant="drafts") again.')
 
 
 def _b64url(data):

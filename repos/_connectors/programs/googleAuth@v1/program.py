@@ -325,6 +325,137 @@ def _for_account(fn):
     return run
 
 
+# --- one request of the Google family (gmail/calendar/drive/sheets) --------
+
+_REQ_RETRIES = 3
+_REQ_TIMEOUT_S = 60
+# the host's typed failures of the managed ref (ADR-011 §5/§6, ADR-036
+# §2): _friendly turns each into what to do next
+_REQ_AUTH_PREFIXES = ("not_connected", "oauth_reconsent_required",
+                      "not_configured", "consent_timeout", "grant_required",
+                      "credential_request_refused", "account_required")
+# Google answers a missing scope AND a throttle with HTTP 403
+# PERMISSION_DENIED; only the body's reason tells them apart.
+_RATE_REASONS = ("rateLimitExceeded", "userRateLimitExceeded",
+                 "RATE_LIMIT_EXCEEDED")
+_QUOTA_REASONS = ("quotaExceeded", "dailyLimitExceeded")
+_SCOPE_REASONS = ("insufficientPermissions",
+                  "ACCESS_TOKEN_SCOPE_INSUFFICIENT")
+
+
+def _error_info(resp):
+    """(reasons, message) of a Google error body: errors[].reason and
+    details[].reason, and Google's own message; ((), "") when the body
+    is not a Google error."""
+    try:
+        err = resp.json().get("error") or {}
+    except (ValueError, AttributeError):
+        return (), ""
+    if not isinstance(err, dict):
+        return (), ""
+    reasons = [e.get("reason") for e in err.get("errors") or []
+               if isinstance(e, dict)]
+    reasons += [d.get("reason") for d in err.get("details") or []
+                if isinstance(d, dict)]
+    return tuple(r for r in reasons if r), str(err.get("message") or "")
+
+
+def _is_scope_403(resp, reasons):
+    auth = str((resp.headers or {}).get("www-authenticate") or "")
+    return (any(r in _SCOPE_REASONS for r in reasons)
+            or "insufficient_scope" in auth)
+
+
+def _request(url, verb="get", json=None, raw=False, name="Google",
+             scope_help="", write_help="", forbidden_help="", rate_help=""):
+    """One authed request of a Google family connector → {ok, body} |
+    {ok: False, error, status?, rate_limited?}.
+
+    The credential is cred(): the account of the running call. A 429,
+    and a 403 whose reason is a rate limit, are retried with backoff;
+    a 403 is split by the body's reason: throttle, quota, missing
+    scope, other. `name` starts each error ("Gmail", "Calendar");
+    the help texts end the error of one case: scope_help a missing
+    scope (or a 403 with no reason), write_help a non-GET 403 in its
+    place, forbidden_help a 403 of another reason, rate_help a
+    throttle that outlasted the retries. raw=True returns resp.text;
+    a non-GET with an empty reply returns body None."""
+    kw = {"timeout": _REQ_TIMEOUT_S, "credential": cred()}
+    if json is not None:
+        kw["json"] = json
+    for attempt in range(_REQ_RETRIES + 1):
+        try:
+            resp = getattr(http, verb)(url, **kw)  # noqa: F821 - guest global
+        except EffectError as e:  # noqa: F821 - guest global
+            msg = str(e)
+            if msg.startswith(_REQ_AUTH_PREFIXES):
+                return {"ok": False, "error": _friendly(msg)}
+            return {"ok": False, "error": f"request failed: {msg}"}
+        reasons, api_msg = _error_info(resp) if resp.status >= 300 else ((), "")
+        throttled = resp.status == 429 or (
+            resp.status == 403 and any(r in _RATE_REASONS for r in reasons))
+        if throttled and attempt < _REQ_RETRIES:
+            try:
+                wait = int(resp.headers.get("retry-after") or 0)
+            except ValueError:
+                wait = 0
+            # a 403 throttle is a per-minute unit quota: wait long
+            # enough (5/10/20s) for its window to move
+            base = 2 ** attempt * (1 if resp.status == 429 else 5)
+            effect("sleep", {"seconds": min(max(wait, base), 60)})  # noqa: F821 - guest global
+            continue
+        if resp.status >= 300:
+            return _request_error(resp, verb, reasons, api_msg, throttled, name,
+                                  scope_help, write_help, forbidden_help, rate_help)
+        if raw:
+            return {"ok": True, "body": resp.text}
+        if verb != "get" and (resp.status == 204 or not (resp.text or "").strip()):
+            return {"ok": True, "body": None}
+        try:
+            return {"ok": True, "body": resp.json()}
+        except ValueError:
+            return {"ok": False, "error": f"{name} returned a non-JSON body"}
+    return {"ok": False, "error": "unreachable"}  # the last attempt returns above
+
+
+def _request_error(resp, verb, reasons, api_msg, throttled, name,
+                   scope_help, write_help, forbidden_help, rate_help):
+    status = resp.status
+
+    def end(text, help_text):
+        return text + (" " + help_text if help_text else "")
+
+    if throttled:
+        return {"ok": False, "status": status, "rate_limited": True,
+                "error": end(f"{name} rate limit (HTTP {status}): "
+                             f"{api_msg or 'too many requests'} — still throttled "
+                             f"after {_REQ_RETRIES} retries; back off and retry "
+                             "later. Not a permission problem.", rate_help)}
+    if status == 401:
+        return {"ok": False, "status": 401,
+                "error": f"{name} rejected the token (HTTP 401) — run "
+                         "googleAuth.connect() in a user-facing turn to reauthorize."}
+    if status == 403 and any(r in _QUOTA_REASONS for r in reasons):
+        return {"ok": False, "status": 403, "rate_limited": True,
+                "error": f"{name} quota exhausted (HTTP 403 {reasons[0]}): "
+                         f"{api_msg or 'quota exceeded'}. Stop and retry later. "
+                         "Not a permission problem."}
+    if status == 403 and reasons and not _is_scope_403(resp, reasons):
+        return {"ok": False, "status": 403,
+                "error": end(f"{name} error (HTTP 403 {reasons[0]}): "
+                             f"{api_msg or 'forbidden'}", forbidden_help)}
+    if status == 403:
+        said = f" ({api_msg})" if api_msg else ""
+        if verb != "get" and write_help:
+            return {"ok": False, "status": 403,
+                    "error": f"{name} denied the write (HTTP 403){said} — {write_help}"}
+        return {"ok": False, "status": 403,
+                "error": f"{name} denied access (HTTP 403){said} — "
+                         + (scope_help or "re-run googleAuth.connect() to extend consent.")}
+    return {"ok": False, "status": status,
+            "error": f"{name} error: {api_msg or f'HTTP {status}'}"}
+
+
 @span("googleAuth.connect", kind="mutator")  # noqa: F821 - guest global
 def connect(grant=None, timeout=None, account=None):
     """Run Google consent → {ok, provider, grant, grantedScopes, account}.

@@ -138,6 +138,29 @@ def test_403_maps_to_workspace_only_help():
     assert "The caller does not have permission" in out["error"]
 
 
+def _google_403(reason, message):
+    body = {"error": {"code": 403, "message": message, "status": "PERMISSION_DENIED",
+                      "errors": [{"message": message, "reason": reason}]}}
+    return {"status": 403, "headers": {}, "body": json.dumps(body), "url": ""}
+
+
+def test_403_other_reason_keeps_workspace_note_without_scope_guess():
+    gd, fake = load([("conferenceRecords", _google_403(
+        "forbidden", "The caller does not have permission"))])
+    out = gd.list_conferences()
+    assert out["status"] == 403 and "WORKSPACE-ONLY" in out["error"]
+    assert "HTTP 403 forbidden" in out["error"] and "connect()" not in out["error"]
+    assert fake.sleeps == []
+
+
+def test_403_rate_limit_retries_with_meet_note():
+    gd, fake = load([("conferenceRecords",
+                      _google_403("rateLimitExceeded", "Rate Limit Exceeded"))])
+    out = gd.list_conferences()
+    assert out["rate_limited"] is True and "60 requests/min" in out["error"]
+    assert fake.sleeps == [5, 10, 20]
+
+
 def test_not_connected_maps_to_connect_help():
     not_connected = type("not_connected", (Exception,), {})
     gd, _ = load([("conferenceRecords", not_connected(

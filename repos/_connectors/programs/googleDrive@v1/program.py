@@ -38,11 +38,6 @@ _MAX_ENTRIES = 2000         # hard cap on entries assembled per transcript
 _MAX_ENTRY_PAGES = 50       # page-loop safety valve
 _DRIVE_PAGE_SIZE = 100      # Drive files.list default (max 1000)
 _DRIVE_MAX_PAGE_SIZE = 1000
-_MAX_RETRIES = 3
-_TIMEOUT_S = 60
-
-_AUTH_PREFIXES = ("not_connected", "oauth_reconsent_required",
-                  "not_configured", "consent_timeout", "account_required")
 
 
 def _clamp(n, default, cap):
@@ -72,62 +67,25 @@ def _qs(params):
     return "?" + "&".join(parts) if parts else ""
 
 
-def _api_msg(resp):
-    try:
-        return (resp.json().get("error") or {}).get("message") or f"HTTP {resp.status}"
-    except (ValueError, AttributeError):
-        return f"HTTP {resp.status}"
-
-
 def _get(url, raw=False):
-    """One authed GET with bounded 429 backoff → {ok, body} |
-    {ok: False, error, status?}. raw=True returns resp.text verbatim
-    (Drive export bodies are plain text, not JSON)."""
-    for attempt in range(_MAX_RETRIES + 1):
-        try:
-            resp = http.get(url, timeout=_TIMEOUT_S, credential=_auth.cred())  # noqa: F821 - guest global
-        except EffectError as e:  # noqa: F821 - guest global
-            msg = str(e)
-            if msg.startswith(_AUTH_PREFIXES):
-                return {"ok": False, "error": _auth._friendly(msg)}
-            return {"ok": False, "error": f"request failed: {msg}"}
-        if resp.status == 429 and attempt < _MAX_RETRIES:
-            try:
-                wait = int(resp.headers.get("retry-after") or 0)
-            except ValueError:
-                wait = 0
-            effect("sleep", {"seconds": min(max(wait, 2 ** attempt), 60)})  # noqa: F821 - guest global
-            continue
-        if resp.status >= 300:
-            if resp.status == 401:
-                return {"ok": False, "status": 401,
-                        "error": "Google rejected the token (HTTP 401) — run "
-                                 "googleAuth.connect() in a user-facing turn to reauthorize."}
-            if resp.status == 403:
-                return {"ok": False, "status": 403,
-                        "error": f"Google denied access (HTTP 403): {_api_msg(resp)}. "
-                                 "The Meet API is WORKSPACE-ONLY — it needs a paid Google "
-                                 "Workspace plan with admin-enabled transcription, and you must "
-                                 "have been the meeting organizer; it returns nothing on a "
-                                 "personal Gmail account. The Drive fallback additionally needs "
-                                 "drive.readonly: \"insufficient authentication scopes\" "
-                                 "means this account was connected before bao read "
-                                 "transcripts — ask the user, then run "
-                                 "googleAuth.connect() for it again."}
-            if resp.status == 429:
-                return {"ok": False, "status": 429,
-                        "error": f"Google rate limit (HTTP 429): {_api_msg(resp)}. The Meet "
-                                 "API allows ~60 requests/min per project — gave up after "
-                                 f"{_MAX_RETRIES} retries."}
-            return {"ok": False, "status": resp.status,
-                    "error": f"Google error: {_api_msg(resp)}"}
-        if raw:
-            return {"ok": True, "body": resp.text}
-        try:
-            return {"ok": True, "body": resp.json()}
-        except ValueError:
-            return {"ok": False, "error": "Google returned a non-JSON body"}
-    return {"ok": False, "error": "unreachable"}  # loop always returns or retries
+    """One authed GET through googleAuth's family request (retry on a
+    throttle, the 403 split) → {ok, body} | {ok: False, error, status?,
+    rate_limited?}. raw=True returns resp.text verbatim (Drive export
+    bodies are plain text, not JSON)."""
+    return _auth._request(
+        url, raw=raw, name="Google",
+        scope_help=_MEET_WORKSPACE + " The Drive fallback additionally needs "
+                   "drive.readonly: \"insufficient authentication scopes\" means "
+                   "this account was connected before bao read transcripts — "
+                   "ask the user, then run googleAuth.connect() for it again.",
+        forbidden_help=_MEET_WORKSPACE,
+        rate_help="The Meet API allows ~60 requests/min per project.")
+
+
+_MEET_WORKSPACE = ("The Meet API is WORKSPACE-ONLY — it needs a paid Google "
+                   "Workspace plan with admin-enabled transcription, and you "
+                   "must have been the meeting organizer; it returns nothing on "
+                   "a personal Gmail account.")
 
 
 def _entry_speaker(e):

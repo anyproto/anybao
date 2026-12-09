@@ -31,19 +31,11 @@ _CRED = _auth._CRED
 _BASE = "https://www.googleapis.com/calendar/v3"
 _DEFAULT_MAX = 50
 _HARD_MAX = 250  # recurrence expansion can fan out fast
-_MAX_RETRIES = 3
-_TIMEOUT_S = 60
 
 # The host changes or deletes an event only when its id starts with this
 # (ADR-011 §12.1): the mark of an event bao created. Google takes a
 # client id of a-v and 0-9, 5 to 1024 characters.
 _OWN_PREFIX = "baodraft"
-
-# the host's typed failures of the managed ref (ADR-011 §5/§6, ADR-036
-# §2): googleAuth turns each into what to do next
-_AUTH_PREFIXES = ("not_connected", "oauth_reconsent_required",
-                  "not_configured", "consent_timeout", "grant_required",
-                  "credential_request_refused", "account_required")
 
 
 def _clamp(n):
@@ -74,55 +66,17 @@ def _qs(params):
 
 
 def _get(path, verb="get", json=None):
-    """One authed request (a GET unless `verb` says otherwise) with
-    bounded 429 backoff → {ok, body} | {ok: False, error, status?}.
-    body is None for an empty reply (a DELETE)."""
-    kw = {"timeout": _TIMEOUT_S, "credential": _auth.cred()}
-    if json is not None:
-        kw["json"] = json
-    for attempt in range(_MAX_RETRIES + 1):
-        try:
-            resp = getattr(http, verb)(_BASE + path, **kw)  # noqa: F821 - guest global
-        except EffectError as e:  # noqa: F821 - guest global
-            msg = str(e)
-            if msg.startswith(_AUTH_PREFIXES):
-                return {"ok": False, "error": _auth._friendly(msg)}
-            return {"ok": False, "error": f"request failed: {msg}"}
-        if resp.status == 429 and attempt < _MAX_RETRIES:
-            try:
-                wait = int(resp.headers.get("retry-after") or 0)
-            except ValueError:
-                wait = 0
-            effect("sleep", {"seconds": min(max(wait, 2 ** attempt), 60)})  # noqa: F821 - guest global
-            continue
-        if resp.status >= 300:
-            if resp.status == 401:
-                return {"ok": False, "status": 401,
-                        "error": "Calendar rejected the token (HTTP 401) — run "
-                                 "googleAuth.connect() in a user-facing turn to reauthorize."}
-            if resp.status == 403 and verb != "get":
-                return {"ok": False, "status": 403,
-                        "error": "Calendar denied the write (HTTP 403) — bao writes only "
-                                 "to a calendar the user owns, and only with the drafts "
-                                 "grant: ask the user, then run "
-                                 'googleAuth.connect(grant="drafts") again.'}
-            if resp.status == 403:
-                return {"ok": False, "status": 403,
-                        "error": "Calendar denied access (HTTP 403) — the grant is likely "
-                                 "missing the calendar.readonly scope; re-run "
-                                 "googleAuth.connect() to extend consent."}
-            try:
-                api_msg = (resp.json().get("error") or {}).get("message") or f"HTTP {resp.status}"
-            except (ValueError, AttributeError):
-                api_msg = f"HTTP {resp.status}"
-            return {"ok": False, "status": resp.status, "error": f"Calendar error: {api_msg}"}
-        if resp.status == 204 or not (resp.text or "").strip():
-            return {"ok": True, "body": None}
-        try:
-            return {"ok": True, "body": resp.json()}
-        except ValueError:
-            return {"ok": False, "error": "Calendar returned a non-JSON body"}
-    return {"ok": False, "error": f"Calendar rate limit — gave up after {_MAX_RETRIES} retries."}
+    """One authed request (a GET unless `verb` says otherwise) through
+    googleAuth's family request (retry on a throttle, the 403 split)
+    → {ok, body} | {ok: False, error, status?, rate_limited?}. body is
+    None for an empty reply (a DELETE)."""
+    return _auth._request(
+        _BASE + path, verb=verb, json=json, name="Calendar",
+        scope_help="the grant is likely missing the calendar.readonly scope; "
+                   "re-run googleAuth.connect() to extend consent.",
+        write_help="bao writes only to a calendar the user owns, and only with "
+                   "the drafts grant: ask the user, then run "
+                   'googleAuth.connect(grant="drafts") again.')
 
 
 def _trim_attendee(a):

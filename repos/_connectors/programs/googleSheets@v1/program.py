@@ -30,11 +30,6 @@ _DRIVE_FILES = "https://www.googleapis.com/drive/v3/files"
 _DEFAULT_PAGE_SIZE = 100
 _MAX_PAGE_SIZE = 1000  # Drive files.list pageSize is 1..1000
 _MAX_RANGES = 25  # batch_get_values cap — stay well under the read quota
-_MAX_RETRIES = 3
-_TIMEOUT_S = 60
-
-_AUTH_PREFIXES = ("not_connected", "oauth_reconsent_required",
-                  "not_configured", "consent_timeout", "account_required")
 
 
 def _clamp_page_size(n):
@@ -65,44 +60,14 @@ def _qs(params):
 
 
 def _get(url):
-    """One authed GET (Sheets or Drive base) with bounded 429 backoff
-    → {ok, body} | {ok: False, error, status?}."""
-    for attempt in range(_MAX_RETRIES + 1):
-        try:
-            resp = http.get(url, timeout=_TIMEOUT_S, credential=_auth.cred())  # noqa: F821 - guest global
-        except EffectError as e:  # noqa: F821 - guest global
-            msg = str(e)
-            if msg.startswith(_AUTH_PREFIXES):
-                return {"ok": False, "error": _auth._friendly(msg)}
-            return {"ok": False, "error": f"request failed: {msg}"}
-        if resp.status == 429 and attempt < _MAX_RETRIES:
-            try:
-                wait = int(resp.headers.get("retry-after") or 0)
-            except ValueError:
-                wait = 0
-            effect("sleep", {"seconds": min(max(wait, 2 ** attempt), 60)})  # noqa: F821 - guest global
-            continue
-        if resp.status >= 300:
-            if resp.status == 401:
-                return {"ok": False, "status": 401,
-                        "error": "Sheets rejected the token (HTTP 401) — run "
-                                 "googleAuth.connect() in a user-facing turn to reauthorize."}
-            if resp.status == 403:
-                return {"ok": False, "status": 403,
-                        "error": "Sheets denied access (HTTP 403) — the grant is likely "
-                                 "missing the spreadsheets.readonly or "
-                                 "drive.readonly scope; re-run "
-                                 "googleAuth.connect() to extend consent."}
-            try:
-                api_msg = (resp.json().get("error") or {}).get("message") or f"HTTP {resp.status}"
-            except (ValueError, AttributeError):
-                api_msg = f"HTTP {resp.status}"
-            return {"ok": False, "status": resp.status, "error": f"Sheets error: {api_msg}"}
-        try:
-            return {"ok": True, "body": resp.json()}
-        except ValueError:
-            return {"ok": False, "error": "Sheets returned a non-JSON body"}
-    return {"ok": False, "error": f"Sheets rate limit — gave up after {_MAX_RETRIES} retries."}
+    """One authed GET (Sheets or Drive base) through googleAuth's family
+    request (retry on a throttle, the 403 split) → {ok, body} |
+    {ok: False, error, status?, rate_limited?}."""
+    return _auth._request(
+        url, name="Sheets",
+        scope_help="the grant is likely missing the spreadsheets.readonly or "
+                   "drive.readonly scope; re-run googleAuth.connect() to "
+                   "extend consent.")
 
 
 @span("googleSheets.list_spreadsheets", kind="getter")  # noqa: F821 - guest global
