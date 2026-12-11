@@ -1995,6 +1995,21 @@ def test_collection_membership_filters_and_column_reads():
                               "any.type": {"$in": ["bafyTASK", "page"]}}
 
 
+def test_normalize_drops_direct_collections_raw_keeps_it():
+    # any v0.7: a row carries the synced `any.directCollections` (ids)
+    # beside the derived `any.collections`. A normalized read speaks
+    # one list, in xKeys (ADR-029 §2); the raw read keeps the wire row.
+    wire_any = {"name": "Dune", "type": "bafyTASK",
+                "collections": ["bafyRL"], "directCollections": ["bafyRL"]}
+    fx = wire(replies={**_COLL, "/objects/query": {"records": [
+        {"id": "o1", "any": dict(wire_any)}]}})
+    [rec] = client(fx).query_objects("s1")
+    assert rec["any"] == {"name": "Dune", "type": "task",
+                          "collections": ["reading_list"]}
+    [raw] = client(fx).query_objects("s1", normalize=False)
+    assert raw["any"] == wire_any
+
+
 def test_collection_columns_write_through_the_owner_routes():
     # a supertag's column: written under the collection's group on an
     # object, defined through the collection's own property route
