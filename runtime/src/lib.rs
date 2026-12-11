@@ -19,6 +19,7 @@ pub mod config;
 pub mod deploy;
 pub mod drift;
 pub mod election;
+pub mod net;
 pub mod oauth;
 pub mod program_schema;
 pub mod replay;

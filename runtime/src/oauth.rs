@@ -280,7 +280,7 @@ impl OauthState {
             persist,
             consent: None,
             shutdown: Arc::new(AtomicBool::new(false)),
-            agent: ureq::Agent::new_with_config(
+            agent: crate::net::agent(
                 ureq::Agent::config_builder()
                     // a non-2xx carries the provider's error code in its
                     // body: read here as data, never a bare status
