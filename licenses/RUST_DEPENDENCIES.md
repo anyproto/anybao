@@ -5815,7 +5815,7 @@ third-party/chromium/LICENSE.
 ## MIT License
 
 Applies to:
-- anyrt 0.14.1
+- anyrt 0.15.0
 
 ```text
 Beautiful Soup is made available under the MIT license:
@@ -5855,7 +5855,7 @@ Isaac Muse
 ## MIT License
 
 Applies to:
-- anyrt 0.14.1
+- anyrt 0.15.0
 
 ```text
 Copyright (c) 2010-2024 Benjamin Peterson
@@ -6088,7 +6088,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ## MIT License
 
 Applies to:
-- anyrt 0.14.1
+- anyrt 0.15.0
 
 ```text
 MIT License
@@ -6148,8 +6148,8 @@ SOFTWARE.
 ## MIT License
 
 Applies to:
-- anyrt 0.14.1
-- anyrt 0.14.1
+- anyrt 0.15.0
+- anyrt 0.15.0
 - anyrt-triggers 0.1.0
 
 ```text
@@ -6486,7 +6486,7 @@ SOFTWARE.
 ## MIT License
 
 Applies to:
-- anyrt 0.14.1
+- anyrt 0.15.0
 
 ```text
 The MIT License (MIT)
