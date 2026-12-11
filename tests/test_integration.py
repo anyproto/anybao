@@ -70,11 +70,14 @@ def test_dataset_declared_as_a_part_lives_in_the_reported_collection(client, fre
     client.upsert_record(fresh_space, host, d["collection"], "00000001", {"seq": 1})
     [row] = client.query(fresh_space, host, d["collection"])
     assert row["seq"] == 1 and "createdAt" in row and "_addSeq" in row
-    # the bare key is no collection: a write fails loud, a read is silent
+    # the bare key is no collection: a write and a read both fail loud
+    # (the read since any v0.6.0)
     with pytest.raises(AnyError) as ei:
         client.upsert_record(fresh_space, host, "agent_turns", "00000002", {"seq": 2})
     assert ei.value.code == "dataset.unknown"
-    assert client.query(fresh_space, host, "agent_turns") == []
+    with pytest.raises(AnyError) as ei:
+        client.query(fresh_space, host, "agent_turns")
+    assert ei.value.code == "dataset.unknown"
     # a host whose type does not declare the dataset is refused
     other = client.create_object(fresh_space, {"type": "page"})["objectId"]
     with pytest.raises(AnyError) as ei:
