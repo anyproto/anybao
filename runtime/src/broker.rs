@@ -1952,7 +1952,7 @@ impl Broker {
         if ranged {
             config = config.accept_encoding(ureq::config::AutoHeaderValue::None);
         }
-        let agent = ureq::Agent::new_with_config(config.build());
+        let agent = crate::net::agent(config.build());
         let has_content_type = payload
             .get("headers")
             .and_then(|h| h.as_object())

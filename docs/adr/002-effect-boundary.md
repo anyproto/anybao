@@ -43,7 +43,9 @@ the host sends `Accept: text/event-stream` unless the caller set an
 Accept; `timeout=` is a whole-request cap in seconds, default 180, or
 `{idle, total}` — a stream may go `idle` s without a chunk (the socket
 read AND write timeout, so headers and the request body are bound too;
-connect is `min(total, 30)`) and `total` s overall (checked between
+connect is `min(total, 30)`, raced over the resolved addresses per
+RFC 8305 — families alternate, a new attempt every 250 ms or at once
+when one fails, the first socket wins; `anyrt::net`) and `total` s overall (checked between
 chunks, so a stream can overrun `total` by up to one `idle`), defaults
 60 / 900 (a stream with no `timeout` gets 900 / 60); the read loop also
 ends at the run's wall deadline and on the interrupt flag; every end is a `URLError`, and the total deadline's —
