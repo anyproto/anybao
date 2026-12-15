@@ -409,9 +409,20 @@ fn copy_value(rec: &Value, declared: Option<&[String]>) -> Value {
     Value::Object(out)
 }
 
+/// The server's refusal behind an error, under any added context.
+fn refusal_code(e: &anyhow::Error) -> Option<&str> {
+    e.downcast_ref::<crate::anyapi::AnyError>()
+        .map(|api| api.code.as_str())
+}
+
 /// Copy the records an anchor holds under its old type into the store
 /// type's collection (ADR-017 §0, "The copy"): only ids the new
 /// collection does not hold, one call per record, rejections logged.
+///
+/// The old type can be deleted: its declaration is then gone for good
+/// (`410 object.deleted`), so a retry never helps and the start must go
+/// on. Its records outlive it and are read by the collection's name
+/// while the server still serves them; after that they are given up.
 fn copy_store(
     c: &Client,
     space: &str,
@@ -420,11 +431,27 @@ fn copy_store(
     to_type: &str,
     key: &str,
 ) -> Result<()> {
-    let Some(src) = dataset_collection(c, space, from_type, key)? else {
-        info!("rewire {key}: the old type {from_type} declares no such dataset; nothing to copy");
-        return Ok(());
+    let (src, type_deleted) = match dataset_collection(c, space, from_type, key) {
+        Ok(Some(src)) => (src, false),
+        Ok(None) => {
+            info!(
+                "rewire {key}: the old type {from_type} declares no such dataset; nothing to copy"
+            );
+            return Ok(());
+        }
+        Err(e) if refusal_code(&e) == Some("object.deleted") => {
+            warn!("rewire {key}: the old type {from_type} is deleted; reading its records by name");
+            (format!("{from_type}_{key}"), true)
+        }
+        Err(e) => {
+            return Err(e).with_context(|| {
+                format!("rewire {key}: listing the datasets of the old type {from_type}")
+            })
+        }
     };
-    let to_defs = c.list_datasets(space, to_type)?;
+    let to_defs = c
+        .list_datasets(space, to_type)
+        .with_context(|| format!("rewire {key}: listing the datasets of {to_type}"))?;
     let def = to_defs
         .iter()
         .find(|d| d["key"] == key)
@@ -443,8 +470,25 @@ fn copy_store(
             .filter_map(|f| f["key"].as_str().map(str::to_string))
             .collect()
     });
-    let old = query_all(c, space, anchor, &src)?;
-    let have: BTreeSet<String> = query_all(c, space, anchor, dst)?
+    let old = match query_all(c, space, anchor, &src) {
+        Ok(old) => old,
+        Err(e)
+            if type_deleted
+                && matches!(
+                    refusal_code(&e),
+                    Some("dataset.unknown" | "dataset.not_declared")
+                ) =>
+        {
+            warn!(
+                "rewire {key}: the records of {src} are not readable any more ({e}); \
+                 nothing is copied and {key} starts without them"
+            );
+            return Ok(());
+        }
+        Err(e) => return Err(e).with_context(|| format!("rewire {key}: reading {src}")),
+    };
+    let have: BTreeSet<String> = query_all(c, space, anchor, dst)
+        .with_context(|| format!("rewire {key}: reading {dst}"))?
         .iter()
         .filter_map(|r| r["id"].as_str().map(str::to_string))
         .collect();
@@ -814,7 +858,9 @@ fn ensure_store_type(c: &Client, space: &str, spec: &StoreType) -> Result<String
     // bundle's own would keep them out for good). An adopt heals
     // absent parts, so a missing one fails this start and the next
     // ensure repairs it.
-    let declared = c.list_datasets(space, &root)?;
+    let declared = c
+        .list_datasets(space, &root)
+        .with_context(|| format!("{}: listing the datasets of {root}", spec.bundle))?;
     for draft in (spec.datasets)() {
         let key = draft["key"].as_str().unwrap_or_default();
         match declared.iter().find(|d| d["key"] == key) {
@@ -6002,6 +6048,47 @@ mod tests {
         assert_eq!(cfg.len(), 1, "the pending copy ran");
         // and the pending row is gone
         assert!(c.local_get(&coll, &anchor).is_err());
+    }
+
+    /// An account whose anchors carry a store type that is deleted.
+    fn account_with_a_deleted_type(xkey: &str, readable: bool) -> Client {
+        let fake = crate::testutil::FakeSpace::new();
+        let state = fake.clone();
+        let c = Client::with_transport(Box::new(fake));
+        let old = plain_account(&c, "sp", 1);
+        state.delete_type("sp", &old[xkey][0], readable);
+        c
+    }
+
+    #[test]
+    fn the_records_of_a_deleted_type_are_copied_while_the_server_serves_them() {
+        let c = account_with_a_deleted_type("agent_secrets", true);
+        let stores = provision_agent_stores(&c, "sp").unwrap();
+        let sec = c
+            .query("sp", &stores.secrets, &stores.secrets_ds, &json!({}))
+            .unwrap();
+        assert_eq!(sec.len(), 1);
+        assert_eq!(sec[0]["value"], json!("sk"));
+        let coll = Client::local_coll("sp", REWIRE_COLL);
+        assert!(c.local_get(&coll, &stores.secrets).is_err());
+    }
+
+    #[test]
+    fn a_deleted_type_whose_records_are_gone_does_not_stop_the_start() {
+        let c = account_with_a_deleted_type("agent_secrets", false);
+        let stores = provision_agent_stores(&c, "sp").unwrap();
+        // nothing to copy: the store is empty, the pending row is gone
+        assert!(c
+            .query("sp", &stores.secrets, &stores.secrets_ds, &json!({}))
+            .unwrap()
+            .is_empty());
+        let coll = Client::local_coll("sp", REWIRE_COLL);
+        assert!(c.local_get(&coll, &stores.secrets).is_err());
+        // the anchors after it moved too
+        assert_eq!(
+            find_chat_watch(&c, "sp", &stores.triggers, &stores.triggers_ds).unwrap(),
+            Some(CHAT_WATCH_ID.to_string())
+        );
     }
 
     #[test]

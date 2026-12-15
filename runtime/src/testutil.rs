@@ -122,9 +122,9 @@ impl Transport for StubTransport {
 /// bundles registry with children, and the catalog's `general-chat`
 /// usecase — just enough surface for deploy / skills / resolver /
 /// serve provisioning.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct FakeSpace {
-    state: Mutex<State>,
+    state: std::sync::Arc<Mutex<State>>,
 }
 
 /// The catalog's general chat: one derived, self-typed root per space.
@@ -149,6 +149,8 @@ struct State {
     /// (space, typeId) → compiled dataset rows `{id, key, collection,
     /// module, shared?, partId, …draft}`
     dataset_defs: BTreeMap<(String, String), Vec<Value>>,
+    /// (space, typeId) → are the records of the deleted type still served
+    deleted_types: BTreeMap<(String, String), bool>,
     markdown: BTreeMap<(String, String), String>,
     /// (space, fileId) → (objectId, name, bytes)
     files: BTreeMap<(String, String), (String, String, Vec<u8>)>,
@@ -193,6 +195,19 @@ impl FakeSpace {
     /// marked create is refused and names this id.
     pub fn hold_derived_bao(&self, space_id: &str) {
         self.state.lock().expect("fake lock").derived_bao = Some(space_id.to_string());
+    }
+
+    /// Delete a type. The objects that carry it keep its id and their
+    /// records; `readable` = the server still serves those records (it
+    /// does until a moved object is loaded again).
+    pub fn delete_type(&self, space: &str, tid: &str, readable: bool) {
+        let mut s = self.state.lock().unwrap();
+        if let Some(rows) = s.types.get_mut(space) {
+            rows.retain(|t| t["id"] != tid);
+        }
+        let key = (space.to_string(), tid.to_string());
+        s.dataset_defs.remove(&key);
+        s.deleted_types.insert(key, readable);
     }
 
     /// Seed one object row verbatim (property groups + top-level keys such
@@ -1095,7 +1110,15 @@ impl Transport for FakeSpace {
             }
             ("POST", ["v1", "spaces", sp, "objects", "query"]) => s.query_objects(sp, &body),
             ("POST", ["v1", "spaces", sp, "objects"]) => return Ok(s.create_object(sp, &body)),
-            ("POST", ["v1", "spaces", sp, "query"]) => s.query(sp, &body),
+            ("POST", ["v1", "spaces", sp, "query"]) => {
+                let dataset = body["dataset"].as_str().unwrap_or("");
+                if s.deleted_types.iter().any(|((dsp, tid), readable)| {
+                    dsp == sp && !readable && dataset.starts_with(&format!("{tid}_"))
+                }) {
+                    return Ok(err(400, "dataset.unknown", format!("no dataset {dataset}")));
+                }
+                s.query(sp, &body)
+            }
             ("POST", ["v1", "spaces", sp, "modify"]) => return Ok(s.modify(sp, &body)),
             ("GET", ["v1", "spaces"]) => json!({"spaces": s.spaces}),
             ("POST", ["v1", "spaces"]) => return Ok(s.create_space(&body)),
@@ -1182,6 +1205,11 @@ impl Transport for FakeSpace {
                 return Ok(s.add_part(&sp, &tid, &body));
             }
             ("GET", ["v1", "spaces", sp, "types", tid, "datasets"]) => {
+                if s.deleted_types
+                    .contains_key(&(sp.to_string(), tid.to_string()))
+                {
+                    return Ok(err(410, "object.deleted", "object is deleted"));
+                }
                 json!({"datasets": s.dataset_defs
                     .get(&(sp.to_string(), tid.to_string())).cloned().unwrap_or_default()})
             }
