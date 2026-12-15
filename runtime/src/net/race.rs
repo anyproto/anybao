@@ -69,7 +69,18 @@ pub(crate) fn race<D: Dial>(
         let now = dial.now();
         let left = deadline.map(|d| d.saturating_sub(now));
         if left == Some(Duration::ZERO) {
-            return Err(RaceError::Deadline(last));
+            // the caller may be late: what ended while it was away still
+            // counts, and a socket that connected still wins
+            loop {
+                match dial.wait(Some(Duration::ZERO)) {
+                    Ok(Some((id, Ok(conn)))) => return Ok(won(conn, &order, id)),
+                    Ok(Some((id, Err(e)))) => {
+                        tracing::debug!(addr = %order[id], error = %e, "connect attempt failed");
+                        last = Some(e);
+                    }
+                    Ok(None) | Err(_) => return Err(RaceError::Deadline(last)),
+                }
+            }
         }
         if next < order.len() && now >= due {
             let (id, addr) = (next, order[next]);
@@ -102,13 +113,7 @@ pub(crate) fn race<D: Dial>(
         match dial.wait(wait) {
             Err(e) => return Err(RaceError::Failed(e)),
             Ok(None) => {}
-            Ok(Some((id, Ok(conn)))) => {
-                return Ok(Won {
-                    conn,
-                    addr: order[id],
-                    attempt: id,
-                })
-            }
+            Ok(Some((id, Ok(conn)))) => return Ok(won(conn, &order, id)),
             Ok(Some((id, Err(e)))) => {
                 in_flight -= 1;
                 tracing::debug!(addr = %order[id], error = %e, "connect attempt failed");
@@ -117,6 +122,14 @@ pub(crate) fn race<D: Dial>(
                 due = floor;
             }
         }
+    }
+}
+
+fn won<C>(conn: C, order: &[SocketAddr], id: usize) -> Won<C> {
+    Won {
+        conn,
+        addr: order[id],
+        attempt: id,
     }
 }
 
@@ -209,6 +222,9 @@ mod tests {
         wakes: Vec<u64>,
         /// Waits left before the test calls the race endless.
         waits: usize,
+        /// The caller comes back this late from its first wait that
+        /// timed out: a thread that was not scheduled.
+        stall: Option<u64>,
         log: Rc<RefCell<Log>>,
     }
 
@@ -268,6 +284,9 @@ mod tests {
             }
             self.now = self.now.max(end);
             let Some(i) = event else {
+                if timeout.is_some_and(|t| !t.is_zero()) {
+                    self.now += ms(self.stall.take().unwrap_or(0));
+                }
                 return Ok(None);
             };
             let (_, id, fate) = self.in_flight.swap_remove(i);
@@ -307,6 +326,10 @@ mod tests {
     }
 
     fn run(case: &Case) -> Ran {
+        run_stalled(case, None)
+    }
+
+    fn run_stalled(case: &Case, stall: Option<u64>) -> Ran {
         let addrs: Vec<SocketAddr> = case
             .hosts
             .iter()
@@ -326,6 +349,7 @@ mod tests {
             in_flight: Vec::new(),
             wakes: case.wakes.clone(),
             waits: 1_000,
+            stall,
             log: log.clone(),
         };
         let result = race(&addrs, case.budget.map(ms), ms(case.delay), sim);
@@ -441,10 +465,7 @@ mod tests {
             }
             Err(RaceError::Deadline(last)) => {
                 prop_assert_eq!(Some(ran.end), deadline);
-                prop_assert!(
-                    earliest.is_none_or(|t| t >= ran.end),
-                    "a success was missed"
-                );
+                prop_assert!(earliest.is_none_or(|t| t > ran.end), "a success was missed");
                 prop_assert_eq!(last.as_ref().map(|e| e.kind()), failures.last().copied());
             }
             Err(RaceError::Failed(e)) if !ran.log.endless_waits.is_empty() => {
@@ -512,6 +533,27 @@ mod tests {
             let ran = run(&case);
             check(&case, &ran)?;
             prop_assert_eq!(ran.result.unwrap().attempt, 1);
+        }
+
+        /// A caller that comes back late, past the deadline, takes the
+        /// socket that connected while it was away.
+        #[test]
+        fn a_late_caller_takes_the_socket_that_connected(
+            budget in 100u64..2_000,
+            handshake in 0u64..=100,
+            late in 0u64..5_000,
+        ) {
+            // the handshake ends within the budget
+            let handshake = budget * handshake / 100;
+            let hosts = vec![(true, Fate::Connect(handshake)), (false, Fate::Silent)];
+            let case = Case { hosts, budget: Some(budget), delay: 250, wakes: Vec::new() };
+            let ran = run_stalled(&case, Some(budget + late));
+            prop_assert_eq!(ran.result.unwrap().attempt, 0);
+            // and with no socket connected, late is the deadline
+            let hosts = vec![(true, Fate::Silent), (false, Fate::Silent)];
+            let case = Case { hosts, budget: Some(budget), delay: 250, wakes: Vec::new() };
+            let ran = run_stalled(&case, Some(budget + late));
+            prop_assert!(matches!(ran.result, Err(RaceError::Deadline(None))));
         }
 
         #[test]
@@ -597,6 +639,7 @@ mod tests {
             in_flight: Vec::new(),
             wakes: Vec::new(),
             waits: 1_000,
+            stall: None,
             log: Rc::default(),
         };
         let won = race(&[v6(0)], Some(Duration::MAX), ms(250), sim).unwrap();

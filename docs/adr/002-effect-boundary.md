@@ -95,8 +95,10 @@ family gets almost no time, while curl and browsers connect.
 - **The first socket that connects wins.** Every other attempt closes
   when the race ends: the race is one loop over non-blocking sockets on
   the calling thread, so no thread and no socket outlives it.
-- **The budget bounds the whole race**, not each attempt. At the
-  deadline the error is the timeout of the step — unless an attempt
+- **The budget bounds the whole race**, not each attempt. A socket
+  that has connected when the race looks at it wins, also when the
+  caller comes back late, past the deadline (curl does the same). At
+  the deadline the error is the timeout of the step — unless an attempt
   failed with an answer (a refusal, no route): then it is that error,
   as it is when every attempt failed.
 - **Logs**: each failed attempt and the winner at debug, with the
