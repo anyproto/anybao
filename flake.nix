@@ -23,6 +23,21 @@
         # pin CI and release install too, so the shell never drifts from
         # what the workflows build with
         rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+        # licenses/README.md pins the notice generator; nixpkgs carries
+        # another version, and the output must not depend on the channel
+        cargoAbout = pkgs.cargo-about.overrideAttrs (final: prev: {
+          version = "0.9.2";
+          src = pkgs.fetchFromGitHub {
+            owner = "EmbarkStudios";
+            repo = "cargo-about";
+            tag = final.version;
+            hash = "sha256-WtFiY9SsUw063d7+WuPaVdmsOSInd/ElPemY8/oZ1nM=";
+          };
+          cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
+            inherit (final) pname version src;
+            hash = "sha256-wd7c8daUHqnmp830KwiGoTwMcwAbhyl3ZP6Psi092kg=";
+          };
+        });
       in
       {
         devShells.default = pkgs.mkShell {
@@ -40,6 +55,9 @@
                            # `make model-check` + `make test-model`; brings
                            # the JDK its exhaustive checker (TLC) runs on.
                            # CI installs the same version from npm.
+
+            cargoAbout     # the Rust dependency notices, at the pinned version
+                           # (licenses/README.md "Rust dependency updates")
           ];
 
           # uv manages the workspace venv; keep it from downloading its own
