@@ -20,7 +20,8 @@ def pdf(pages, fields=None):
     """pages: [[(text, size, bold, y), ...], ...] — one list per page,
     x fixed at 72, y in points from the bottom of a 612×792 page.
     fields: {name: value} → AcroForm text fields on page 1 (non-ASCII
-    values as UTF-16BE)."""
+    values as UTF-16BE). A (field type, PDF source) pair instead of a
+    string writes that value as its own object: ("/Sig", "<< … >>")."""
     objs = []   # 1-based object bodies
 
     def add(body):
@@ -44,8 +45,12 @@ def pdf(pages, fields=None):
         annots = ""
         if n == 0 and fields:
             for i, (name, value) in enumerate(fields.items()):
-                w = add(f"<< /Type /Annot /Subtype /Widget /FT /Tx /T ({_esc(name)}) "
-                        f"/V {_text_string(value)} /Rect [300 {700 - 30 * i} 500 {720 - 30 * i}] >>"
+                if isinstance(value, tuple):
+                    ft, v = value[0], f"{add(value[1].encode('latin-1'))} 0 R"
+                else:
+                    ft, v = "/Tx", _text_string(value)
+                w = add(f"<< /Type /Annot /Subtype /Widget /FT {ft} /T ({_esc(name)}) "
+                        f"/V {v} /Rect [300 {700 - 30 * i} 500 {720 - 30 * i}] >>"
                         .encode("latin-1"))
                 widgets.append(w)
             annots = " /Annots [" + " ".join(f"{w} 0 R" for w in widgets) + "]"

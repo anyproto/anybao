@@ -677,13 +677,15 @@ def test_pdf_converts_in_the_wasm_kernel(backends):
         "    return use('toMarkdown@v1').pdf(base64.b64decode(args['pdf']))\n")
     doc = pdf([[("Report", 20, False, 720)]
                + body_lines(["Body text converted inside the kernel."], top=680)],
-              fields={"city": "Zürich – Привет"})
+              fields={"city": "Zürich – Привет",
+                      "sig": ("/Sig", "<< /Type /Sig /Contents <ABCD> >>")})
     proc, out, _ = run_rt(backends, "pdfcheck@v1",
                           {"pdf": base64.b64encode(doc).decode()}, programs=programs)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert out["status"] == "ok", out
     assert out["value"]["markdown"] == ("# Report\n\nBody text converted inside the kernel."
-                                        "\n\n## Fields\n\n- city: Zürich – Привет")
+                                        "\n\n## Fields\n\n- city: Zürich – Привет"
+                                        "\n- sig: signed (signature not verified)")
 
 
 def test_html_and_selectors_run_in_the_wasm_kernel(backends):
