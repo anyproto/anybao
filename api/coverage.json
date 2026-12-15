@@ -1,5 +1,10 @@
 {
   "endpoints": {
+    "DELETE /account/deletion": {
+      "excluded": "account deletion from the network: a client flow, the user's own act; never an agent call",
+      "fingerprint": "sha256:e83993489934723f",
+      "helper": null
+    },
     "DELETE /account/icon": {
       "excluded": null,
       "fingerprint": "sha256:610b869e0d43824f",
@@ -8,6 +13,11 @@
     "DELETE /auth": {
       "excluded": "harness auth/boot",
       "fingerprint": "sha256:db0a1b3ea0fbd82e",
+      "helper": null
+    },
+    "DELETE /auth/login": {
+      "excluded": "harness auth/boot",
+      "fingerprint": "sha256:948d8ca8c9b7a3bf",
       "helper": null
     },
     "DELETE /devices/{peerId}": {
@@ -52,7 +62,7 @@
     },
     "DELETE /spaces/{spaceId}/guest-key": {
       "excluded": null,
-      "fingerprint": "sha256:f6291d7e53c931c5",
+      "fingerprint": "sha256:5d20d71907481263",
       "helper": "helper.revoke_guest_key"
     },
     "DELETE /spaces/{spaceId}/invites": {
@@ -67,7 +77,7 @@
     },
     "DELETE /spaces/{spaceId}/objects/{objectId}": {
       "excluded": null,
-      "fingerprint": "sha256:d981c8287b4c3907",
+      "fingerprint": "sha256:ef22c86145b41bec",
       "helper": "helper.delete_object"
     },
     "DELETE /spaces/{spaceId}/objects/{objectId}/chat/messages/{msgId}": {
@@ -117,7 +127,7 @@
     },
     "GET /account": {
       "excluded": null,
-      "fingerprint": "sha256:c801ddd86c666245",
+      "fingerprint": "sha256:66b6780bd04f7062",
       "helper": "helper.me"
     },
     "GET /account/icon": {
@@ -132,7 +142,7 @@
     },
     "GET /auth": {
       "excluded": "harness auth/boot",
-      "fingerprint": "sha256:7b8dcd3edbb446b0",
+      "fingerprint": "sha256:a350ab0268b16adc",
       "helper": null
     },
     "GET /backlinks": {
@@ -177,7 +187,7 @@
     },
     "GET /health": {
       "excluded": "harness lifecycle",
-      "fingerprint": "sha256:6f732bf38591cabd",
+      "fingerprint": "sha256:89aad672abfc2491",
       "helper": null
     },
     "GET /identities": {
@@ -222,7 +232,7 @@
     },
     "GET /processes": {
       "excluded": null,
-      "fingerprint": "sha256:6b12d21aa4a69571",
+      "fingerprint": "sha256:e2dfa9d3095e8376",
       "helper": "helper.list_processes"
     },
     "GET /push/subscriptions": {
@@ -237,37 +247,32 @@
     },
     "GET /spaces": {
       "excluded": null,
-      "fingerprint": "sha256:8d32072e5fe43b55",
+      "fingerprint": "sha256:3429c2582b9ec6a2",
       "helper": "helper.list_spaces"
-    },
-    "GET /spaces/derived": {
-      "excluded": "removed upstream (any #369): the agent space is the row marked anySpaceType (ADR-006 §0); leaves with the next pin",
-      "fingerprint": "sha256:378db190c536d090",
-      "helper": null
     },
     "GET /spaces/{spaceId}": {
       "excluded": null,
-      "fingerprint": "sha256:897ee56a66b5945c",
+      "fingerprint": "sha256:e7614391d0f9231a",
       "helper": "anyclient.get_space"
     },
     "GET /spaces/{spaceId}/bundles": {
       "excluded": null,
-      "fingerprint": "sha256:a22c1ce730c16311",
+      "fingerprint": "sha256:353fb1ea9d686f3a",
       "helper": "helper.list_bundles"
     },
     "GET /spaces/{spaceId}/bundles/{bundleId}": {
       "excluded": null,
-      "fingerprint": "sha256:d6843cf700e29bcf",
+      "fingerprint": "sha256:66ee97ed65d60804",
       "helper": "helper.get_bundle"
     },
     "GET /spaces/{spaceId}/collections": {
       "excluded": null,
-      "fingerprint": "sha256:4db872177d38985d",
+      "fingerprint": "sha256:bfd22b1856e0f324",
       "helper": "helper catalog (list_collections)"
     },
     "GET /spaces/{spaceId}/collections/{collectionId}": {
       "excluded": null,
-      "fingerprint": "sha256:d699c9f4fe59cf9f",
+      "fingerprint": "sha256:6a39b528d22ec179",
       "helper": "helper.get_collection"
     },
     "GET /spaces/{spaceId}/collections/{collectionId}/properties": {
@@ -282,12 +287,12 @@
     },
     "GET /spaces/{spaceId}/debug": {
       "excluded": "diagnostic (harness/human)",
-      "fingerprint": "sha256:2f1ba5227b0375ad",
+      "fingerprint": "sha256:a93961e68185739b",
       "helper": null
     },
     "GET /spaces/{spaceId}/debug/objects/{objectId}": {
       "excluded": "diagnostic (harness/human)",
-      "fingerprint": "sha256:00de2562ddc1fed0",
+      "fingerprint": "sha256:12c119d2648fa45c",
       "helper": null
     },
     "GET /spaces/{spaceId}/files": {
@@ -312,7 +317,7 @@
     },
     "GET /spaces/{spaceId}/files/{fileId}/content": {
       "excluded": null,
-      "fingerprint": "sha256:703ca572b15bd539",
+      "fingerprint": "sha256:6e215e32208fc6d3",
       "helper": "download_file"
     },
     "GET /spaces/{spaceId}/files/{fileId}/status": {
@@ -457,7 +462,7 @@
     },
     "PATCH /spaces/{spaceId}/collections/{collectionId}": {
       "excluded": null,
-      "fingerprint": "sha256:9a8ce426ac3d54c7",
+      "fingerprint": "sha256:26dbccfdc3a61510",
       "helper": "helper.patch_collection"
     },
     "PATCH /spaces/{spaceId}/collections/{collectionId}/properties/{propId}": {
@@ -467,7 +472,7 @@
     },
     "PATCH /spaces/{spaceId}/objects/{objectId}/chat/messages/{msgId}": {
       "excluded": null,
-      "fingerprint": "sha256:60c982bccbf2c947",
+      "fingerprint": "sha256:4653027e6d363b57",
       "helper": "helper.chat_edit"
     },
     "PATCH /spaces/{spaceId}/objects/{objectId}/editor/{collection}/blocks/{blockId}": {
@@ -515,9 +520,14 @@
       "fingerprint": "sha256:df25cac084e14c54",
       "helper": null
     },
+    "POST /account/deletion": {
+      "excluded": "account deletion from the network: a client flow, the user's own act; never an agent call",
+      "fingerprint": "sha256:e83993489934723f",
+      "helper": null
+    },
     "POST /auth": {
       "excluded": "harness auth/boot",
-      "fingerprint": "sha256:9fd0c6414f994bca",
+      "fingerprint": "sha256:7f5fc8ddadd03da9",
       "helper": null
     },
     "POST /catalog/{usecaseId}/setup": {
@@ -532,7 +542,7 @@
     },
     "POST /devices/query": {
       "excluded": "client device management (UI); no agent use case so far",
-      "fingerprint": "sha256:68f51fa134f44e5d",
+      "fingerprint": "sha256:924701b464e3d458",
       "helper": null
     },
     "POST /devices/query/subscribe": {
@@ -587,7 +597,7 @@
     },
     "POST /local/query": {
       "excluded": "low-level (harness) — the trace store (ADR-023): host anyapi only, no guest route",
-      "fingerprint": "sha256:8c58e01a418242a0",
+      "fingerprint": "sha256:c7dedd6d1adb9340",
       "helper": null
     },
     "POST /local/update": {
@@ -632,22 +642,17 @@
     },
     "POST /spaces": {
       "excluded": null,
-      "fingerprint": "sha256:7a7383d2c5d77a8a",
+      "fingerprint": "sha256:982bd1620ea6ccf1",
       "helper": "anyclient.create_space / helper.create_space"
-    },
-    "POST /spaces/derived/{name}": {
-      "excluded": "removed upstream (any #369): the agent space is the row marked anySpaceType (ADR-006 §0); leaves with the next pin",
-      "fingerprint": "sha256:72dda28ba8287895",
-      "helper": null
     },
     "POST /spaces/join": {
       "excluded": null,
-      "fingerprint": "sha256:a517f4f04d8ea2d7",
+      "fingerprint": "sha256:f391605bd735dc81",
       "helper": "anyclient.join_space / helper.join_space"
     },
     "POST /spaces/one-to-one": {
       "excluded": null,
-      "fingerprint": "sha256:a4bc101b110b1cc0",
+      "fingerprint": "sha256:57b075e13f33490a",
       "helper": "helper.open_direct_space"
     },
     "POST /spaces/one-to-one/register-incoming": {
@@ -657,7 +662,7 @@
     },
     "POST /spaces/query": {
       "excluded": null,
-      "fingerprint": "sha256:850675a4d337a2ba",
+      "fingerprint": "sha256:9ac5f68549dbf60f",
       "helper": "helper.query_spaces"
     },
     "POST /spaces/query/subscribe": {
@@ -667,7 +672,7 @@
     },
     "POST /spaces/{spaceId}/acl/accept": {
       "excluded": null,
-      "fingerprint": "sha256:917e963960917710",
+      "fingerprint": "sha256:cf39cb896ffc14cb",
       "helper": "anyclient.acl_accept / helper.answer_join_request"
     },
     "POST /spaces/{spaceId}/acl/add": {
@@ -682,7 +687,7 @@
     },
     "POST /spaces/{spaceId}/acl/decline": {
       "excluded": null,
-      "fingerprint": "sha256:d198277706829809",
+      "fingerprint": "sha256:be16816f0eade4c0",
       "helper": "helper.answer_join_request (permission=None)"
     },
     "POST /spaces/{spaceId}/acl/ownership": {
@@ -732,7 +737,7 @@
     },
     "POST /spaces/{spaceId}/collections": {
       "excluded": null,
-      "fingerprint": "sha256:10a94fc144471433",
+      "fingerprint": "sha256:11be912c2768008e",
       "helper": "helper.create_collection"
     },
     "POST /spaces/{spaceId}/collections/{collectionId}/properties": {
@@ -747,7 +752,7 @@
     },
     "POST /spaces/{spaceId}/datasets/query": {
       "excluded": null,
-      "fingerprint": "sha256:a08cbaa3d815a9cf",
+      "fingerprint": "sha256:c3c4d4c764c21d7b",
       "helper": "helper.query_dataset"
     },
     "POST /spaces/{spaceId}/datasets/query/subscribe": {
@@ -777,12 +782,12 @@
     },
     "POST /spaces/{spaceId}/guest-key": {
       "excluded": null,
-      "fingerprint": "sha256:770ea06b6d17d653",
+      "fingerprint": "sha256:27579ff5701fa1d8",
       "helper": "helper.create_guest_key"
     },
     "POST /spaces/{spaceId}/invite/accept": {
       "excluded": null,
-      "fingerprint": "sha256:3ed540d7831ec586",
+      "fingerprint": "sha256:11708983f03bbac8",
       "helper": "helper.answer_space_invite (accept=True)"
     },
     "POST /spaces/{spaceId}/invite/decline": {
@@ -797,7 +802,7 @@
     },
     "POST /spaces/{spaceId}/modify": {
       "excluded": null,
-      "fingerprint": "sha256:c7bfde2401fdec67",
+      "fingerprint": "sha256:dd574601ebb9db36",
       "helper": "anyclient.modify / helper.modify (unlisted, ADR-010 §1)"
     },
     "POST /spaces/{spaceId}/objects": {
@@ -812,7 +817,7 @@
     },
     "POST /spaces/{spaceId}/objects/query": {
       "excluded": null,
-      "fingerprint": "sha256:774687f850181062",
+      "fingerprint": "sha256:58ea19bea3b77613",
       "helper": "anyclient.query_objects / helper.query_objects"
     },
     "POST /spaces/{spaceId}/objects/query/subscribe": {
@@ -862,7 +867,7 @@
     },
     "POST /spaces/{spaceId}/objects/{objectId}/files/query": {
       "excluded": null,
-      "fingerprint": "sha256:6a3a46060d269026",
+      "fingerprint": "sha256:40d73f1c32dba0e3",
       "helper": "helper.query_files"
     },
     "POST /spaces/{spaceId}/objects/{objectId}/files/query/subscribe": {
@@ -872,7 +877,7 @@
     },
     "POST /spaces/{spaceId}/one-to-one/accept": {
       "excluded": null,
-      "fingerprint": "sha256:897ee56a66b5945c",
+      "fingerprint": "sha256:e7614391d0f9231a",
       "helper": "helper.answer_direct_space (accept=True)"
     },
     "POST /spaces/{spaceId}/one-to-one/decline": {
@@ -887,7 +892,7 @@
     },
     "POST /spaces/{spaceId}/properties/{objectId}/set/{typeId}": {
       "excluded": null,
-      "fingerprint": "sha256:039ebb25ec1d8287",
+      "fingerprint": "sha256:2fd9bd2364fe8685",
       "helper": "helper.update_object"
     },
     "POST /spaces/{spaceId}/properties/{objectId}/type/{typeId}": {
@@ -897,7 +902,7 @@
     },
     "POST /spaces/{spaceId}/query": {
       "excluded": null,
-      "fingerprint": "sha256:a62143ec1a78049a",
+      "fingerprint": "sha256:02a9f78d5647eaa4",
       "helper": "anyclient.query"
     },
     "POST /spaces/{spaceId}/query/subscribe": {
@@ -907,7 +912,7 @@
     },
     "POST /spaces/{spaceId}/search": {
       "excluded": null,
-      "fingerprint": "sha256:074f5246d083edf0",
+      "fingerprint": "sha256:1fbf510bdd7201a0",
       "helper": "helper.search"
     },
     "POST /spaces/{spaceId}/sync": {

@@ -54,6 +54,86 @@ raw spaces/modify (helper wraps it internally).
   invite accept/decline, guest-key mint/revoke (owner-side overlay op —
   today done via the `any` CLI, `docs/repo-overlay-e2e.md`).
 
+## C12. Drift refresh 2026-12-11 (pin → any v0.7.2 `8c16517f`, scratch server on that build, `/v1/openapi.json`)
+
+156 paths: 2 added, 2 removed. 197 endpoint keys: 3 added, 2 removed,
+37 re-fingerprinted. `anyrt drift` is clean. The pin covers any
+v0.5.0 to v0.7.2. Every change to a kept route adds something; no
+field and no route that anybao calls is gone. One client change comes
+with this pin: a normalized read of `any@v1` drops
+`any.directCollections` (below).
+
+**Removed (2)** — `GET /spaces/derived`, `POST /spaces/derived/{name}`
+(any #369). The manifest entries are deleted; the agent space is the
+row marked `anySpaceType` (ADR-006 §0).
+
+**Added (3), all excluded**
+
+- `DELETE /auth/login` — discards a login that waits for its first
+  sync. Harness auth/boot.
+- `POST` / `DELETE /account/deletion` — request and cancel the deletion
+  of the account from the network. A client flow, never an agent call.
+
+**Re-fingerprinted (37)**
+
+- **Nested collections (any #377)** — `parentId` on the collection
+  create and `PATCH` bodies and on the rows of `GET …/collections` and
+  `GET …/collections/:c`. Create also documents `404` and `410` (the
+  parent), `PATCH` documents `409 collection.cycle`. Membership is
+  split: `any.directCollections` is the synced field, `any.collections`
+  is derived (the direct collections and their ancestors). `any@v1`
+  writes membership only through the membership routes and the
+  `collections` key of an object create, so the split changes no write.
+  A filter on `any.collections` matches the members of child
+  collections too.
+  **Held back on purpose:** `create_collection` and `patch_collection`
+  do not send `parentId`, and no docstring names it. A normalized read
+  drops `any.directCollections` (ADR-029 §2). The UI has no nesting
+  yet (the user's call, 2026-12-11); bao learns it when the UI does.
+  Checked on a scratch v0.7.2 server: the `any@v1` collection calls
+  pass, also against a nested collection made with a raw request.
+- **Space upgrade gate (any #381)** — `upgradeRequired` on `SpaceInfo`
+  (list, get, create, join, invite accept, one-to-one). `anySpaceType`
+  shows on the same rows; the runtime reads it since any #369.
+  `POST /spaces` documents `409 space.derived_exists`.
+- **Store epoch (any #376)** — `storeEpoch` on every query reply
+  (space, objects, datasets, files, devices, local).
+- **Login state (any #374)** — `login` on `GET /health`, `GET /auth`
+  and `POST /auth`; `GET /auth` takes `?wait`. `GET /account` carries
+  `deletion`.
+- **Chat (any #362)** — the edit body takes `attachments`; an edit
+  replaces the attachments of the message.
+- **Search** — `scoreScale` on the reply (`recall@v1` and
+  `autorecall@v1` read it already).
+- **Debug (any #376)** — `health` on the space debug reply; parked
+  changes and upgrade marks on the object debug reply.
+- **Processes** — `embedding` on a process row.
+- **New documented statuses, no shape change** — `409` on
+  `GET …/files/:f/content` (any #358: content that is not there
+  answers `409`, not an empty `2xx`), `409` on the two bundle reads,
+  `404` and `409` on `POST …/modify`, `404` on
+  `POST …/properties/:o/set/:t` and on acl accept / decline, `403` on
+  the guest-key routes and on `DELETE …/objects/:o`.
+
+**Not in the spec, open** — each is its own change, none is done here:
+
+1. A newer release that writes into a shared space makes the space
+   read-only on older servers: `upgradeRequired: true`, and a synced
+   write answers `409 sdk.crdt_version_newer` with `details.scope:
+   "space"`. The server docs tell a client to stop its background
+   writes there. The runtime has no handling for either. It does not
+   block v0.7.2, the newest CRDT version; it must land before the next
+   CRDT wire or format bump.
+2. A subscriber must drop its cached rows when `storeEpoch` changes.
+   The runtime does not read `storeEpoch`.
+3. `edit_message` and the new `attachments` key: not checked.
+4. The blob read path and the `409` of file content: not checked.
+5. `parentId` in `any@v1`: waits for the UI (above). That change
+   also owns two things. `remove_from_collection` on a parent does
+   nothing and reports success when the object is filed only under a
+   child. `list_collections` and `get_collection` show `parentId` as a
+   raw id.
+
 ## C11. Drift refresh 2026-11-17 (pin → any 35c15512, scratch server on that build, `/v1/openapi.json`)
 
 156 paths, none added, none removed; 33 endpoint keys

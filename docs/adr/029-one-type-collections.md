@@ -91,6 +91,15 @@ never a user type, never the any-ui feature. The Collections app
   collection — to `out[<ownerXKey>][<propXKey>]`. The meta groups
   `type` and `collection` (a definition's own metadata) pass through
   like `any`.
+- **Amended 2026-12-11 (any v0.7.2, nested collections):** the wire
+  row also carries `any.directCollections`, the synced memberships;
+  `any.collections` is now derived, the direct collections and their
+  ancestors. A normalized read drops `any.directCollections`: while
+  no collection has a parent it repeats `any.collections`, and the
+  agent is not taught nesting before the UI has it. `normalize=False`
+  keeps the field. Writes do not change: membership goes through the
+  membership routes and the `collections` key of a create, never
+  through a raw write on either field.
 - The guest catalog is ONE map over both surfaces: `GET
   …/types?includeHidden=true` and `GET …/collections?includeHidden=true`,
   rows tagged by kind, `by_id` / `by_xkey` shared because the server

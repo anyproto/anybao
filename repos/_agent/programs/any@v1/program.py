@@ -1790,7 +1790,9 @@ class _Client:
         verbatim — their keys are already literal handles; `any.type`
         and `any.collections` VALUES become xKeys. `_ver` (CRDT
         version noise) is DROPPED — tokens the model can't use;
-        normalize=False keeps it."""
+        normalize=False keeps it. `any.directCollections` is DROPPED
+        too (ADR-029 §2, amended 2026-12-11); normalize=False keeps
+        it."""
         if not isinstance(rec, dict):
             return rec
         cat = self._catalog(space)
@@ -1824,6 +1826,10 @@ class _Client:
                 ag["type"] = self._dexify(space, ag["type"])
             if isinstance(ag.get("collections"), list):
                 ag["collections"] = self._dexify(space, ag["collections"])
+            # the synced direct memberships (any v0.7): raw ids that
+            # repeat `collections` while no collection has a parent.
+            # Nesting is not taught yet, so the read speaks one list.
+            ag.pop("directCollections", None)
             out["any"] = ag
         return out
 
