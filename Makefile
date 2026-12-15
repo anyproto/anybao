@@ -4,9 +4,13 @@
 # ~1.4s build; the guest tests need it. Artifact is gitignored.
 kernel: bin/kernel.wasm
 
+# Every guest source, vendored packages included. Directories are listed
+# too: deleting a file changes only its directory's mtime.
+GUEST_SRC := $(shell find runtime/guest -name __pycache__ -prune -o \( -type d -o -name '*.py' \) -print)
+
 # compileall first: from a tree without .pyc files the pre-init snapshot
 # keeps the compiler's heap (+2 MB today, +25 MB with pypdf; ADR-031 §7)
-bin/kernel.wasm: runtime/guest/app.py runtime/wit/kernel.wit
+bin/kernel.wasm: $(GUEST_SRC) runtime/wit/kernel.wit uv.lock
 	mkdir -p bin
 	uv run python -m compileall -q runtime/guest
 	uv run componentize-py -d runtime/wit -w kernel componentize -p runtime/guest app -o bin/kernel.wasm
