@@ -14,7 +14,7 @@ For every entry in licenses/vendored-python.json:
 Drift, advisories and a check that could not run fail (exit 1). A newer
 release only reports, unless --strict. Needs network access; wheels are
 cached in --cache. GH_TOKEN, when set, raises GitHub's rate limit.
---report writes the findings as Markdown for tools/vendored-issue.sh.
+--report writes the findings as Markdown, for a CI run's summary.
 """
 
 import argparse
@@ -174,18 +174,14 @@ def check(pkg, cache, offline=False):
 
 
 def plain(text):
-    """Text from outside, safe in an issue: one line, no markup, no @mention."""
+    """Text from outside, safe in Markdown: one line, no markup, no @mention."""
     text = re.sub(r"[\[\]<>`*|]", "", " ".join(text.split()))
     return text.replace("@", "(at)")[:300]
 
 
 def report(rows):
-    """Markdown. The first line carries the findings' keys: the issue
-    script compares it to tell a new finding from a known one."""
-    keys = sorted(key for _, findings, _ in rows for key, _ in findings)
-    lines = [f"<!-- vendored-check: {' '.join(keys)} -->",
-             "`make vendored-check` found problems in the packages vendored into the "
-             "guest kernel (`runtime/guest/VENDORED.md`).", "",
+    """The findings as Markdown."""
+    lines = ["Packages vendored into the guest kernel (`runtime/guest/VENDORED.md`):", "",
              "| package | vendored | newest | findings |", "|---|---|---|---|"]
     lines += [f"| {p['name']} | {p['version']} | {newest or '?'} | {len(findings)} |"
               for p, findings, newest in rows]
@@ -193,8 +189,7 @@ def report(rows):
         if findings:
             lines += ["", f"**{p['name']} {p['version']}**", ""]
             lines += [f"- {plain(text)}" for _, text in findings]
-    lines += ["", "To upgrade, follow `licenses/README.md` (Kernel or vendored Python updates). "
-                  "The weekly check closes this issue when nothing is left."]
+    lines += ["", "To upgrade, follow `licenses/README.md` (Kernel or vendored Python updates)."]
     return "\n".join(lines) + "\n"
 
 

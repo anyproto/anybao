@@ -4,30 +4,17 @@ name: vendored-check
 # against their wheels, OSV and their own GitHub advisories. No manifest
 # names these packages, so Dependabot cannot see them.
 #
-# On a pull request it is a check that is NOT required: red means a
-# vendored package needs attention, usually not because of that pull
-# request. It does not block the merge; keep it out of the branch
-# protection's required checks (an upstream can turn it red any day).
-# A RELEASE does stop on it: see release.yml, with its escape hatch.
-#
-# Weekly, because nobody watches this tab: tools/vendored-issue.sh keeps ONE issue
-# (label `vendored-check`) that opens, changes and closes with the
-# findings. A newer release alone opens nothing; the run's summary lists it.
-#
-# Set the repository variable VENDORED_CHECK_ASSIGNEE to a GitHub login
-# to have the issue assigned to that person, which notifies them.
+# This check is NOT required: red means a vendored package needs
+# attention, usually not because of this pull request. It does not block
+# the merge; keep it out of the branch protection's required checks (an
+# upstream can turn it red any day). A RELEASE does stop on it: see
+# release.yml, with its escape hatch.
 
 on:
   pull_request:
-  schedule:
-    - cron: "41 6 * * 1"
-  workflow_dispatch:
 
 permissions:
   contents: read
-  issues: write
-
-concurrency: vendored-check-${{ github.ref }}
 
 jobs:
   vendored:
@@ -46,9 +33,3 @@ jobs:
       - name: summary
         if: always() && steps.check.outcome != 'skipped'
         run: cat report.md >> "$GITHUB_STEP_SUMMARY"
-      - name: issue
-        if: always() && steps.check.outcome != 'skipped' && github.event_name != 'pull_request'
-        env:
-          ASSIGNEE: ${{ vars.VENDORED_CHECK_ASSIGNEE }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: tools/vendored-issue.sh report.md

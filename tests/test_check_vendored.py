@@ -1,6 +1,5 @@
 """tools/check_vendored.py, offline: the hand-typed version ranges of
-GitHub advisories, the merge of both advisory sources, and the report
-that tools/vendored-issue.sh reads."""
+GitHub advisories, the merge of both advisory sources, and the report."""
 
 import importlib.util
 import json
@@ -62,14 +61,12 @@ def test_a_check_that_cannot_run_is_a_finding(monkeypatch, tmp_path):
     assert newest is None
 
 
-def test_report_names_its_findings_and_defuses_outside_text():
+def test_report_lists_findings_and_defuses_outside_text():
     pkg = {"name": "pypdf", "version": "1"}
     text = cv.report([(pkg, [("GHSA-b:pypdf", "b @someone [x](http://e)\n# h"),
                              ("GHSA-a:pypdf", "a")], "2")])
-    assert text.splitlines()[0] == "<!-- vendored-check: GHSA-a:pypdf GHSA-b:pypdf -->"
+    assert "| pypdf | 1 | 2 | 2 |" in text
     assert "- b (at)someone x(http://e) # h" in text
-    # what vendored-issue.sh takes for "nothing found"
-    assert cv.report([(pkg, [], "1")]).splitlines()[0] == "<!-- vendored-check:  -->"
 
 
 def test_every_record_names_its_advisory_source():
