@@ -7,7 +7,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from kernelenv import kernel_globals
+import pytest
+from kernelenv import kernel_globals, load_kernel
 
 PROGRAMS_DIR = Path(__file__).resolve().parents[1] / "repos" / "_agent" / "programs"
 
@@ -19,6 +20,7 @@ def run_main(src_name, fake, args):
 
 
 _K = kernel_globals()
+_MODULES = load_kernel().use   # the real programs, for their pure functions
 
 
 def at(seconds):
@@ -102,7 +104,9 @@ class FakeGuest:
         if spec == "any@v1":
             return self   # flat module surface (ADR-010 §8)
         if spec == "llm@v1":
-            return SimpleNamespace(chat=self.chat)
+            return SimpleNamespace(chat=self.chat, json_values=_MODULES("llm@v1").json_values)
+        if spec == "schemas@v1":
+            return _MODULES(spec)
         if spec == "memory@v1":
             return SimpleNamespace(memory=lambda client: self)
         if spec == "recall@v1":
@@ -133,7 +137,7 @@ def test_extraction_enforces_shapes_confidence_cap_and_provenance():
                      llm_texts=[json.dumps(raw)])
     out = run_main("extraction@v1.py", fake, EXT_ARGS)
     assert out == {"scanned": 3, "saved": 2, "deduplicated": 0,
-                   "skipped": 2, "errors": 0}
+                   "skipped": 2, "errors": 0, "rejected": 0}
     first, second = fake.saves
     assert first["confidence"] == 6                       # capped ≤ 6
     assert first["provenance"] == {"fromSeq": 2}          # provenance kept
@@ -161,6 +165,40 @@ def test_extraction_empty_scan_is_free():
     fake = FakeGuest(turns=[turn(1)], state=[{"id": "extraction", "lastSeq": 1}])
     out = run_main("extraction@v1.py", fake, EXT_ARGS)
     assert out["scanned"] == 0 and fake.llm_calls == [] and fake.state_writes == []
+
+
+GOOD_A = '{"category": "fact", "context": "a", "confidence": "high", "fromSeq": null}'
+GOOD_B = '{"category": "lesson", "context": "b", "fromSeq": 2}'
+
+
+def test_extraction_keeps_the_good_items_of_a_partly_broken_reply():
+    reply = f'{GOOD_A}\n{{"category": "fact", "context": "trunc\n{GOOD_B}'
+    fake = FakeGuest(turns=[turn(1), turn(2)], llm_texts=[reply])
+    out = run_main("extraction@v1.py", fake, EXT_ARGS)
+    assert out == {"scanned": 2, "saved": 2, "deduplicated": 0, "skipped": 0,
+                   "errors": 0, "rejected": 1}
+    assert [s["context"] for s in fake.saves] == ["a", "b"]
+    assert fake.saves[0]["confidence"] == 6               # "high" is no number: the cap
+    assert fake.saves[0]["provenance"] == {"fromSeq": 2}
+    assert fake.state_writes[-1]["value"] == {"lastSeq": 2}
+
+
+def test_extraction_finds_the_items_inside_a_wrapper():
+    fake = FakeGuest(turns=[turn(1)], llm_texts=[f'{{"candidates": [{GOOD_A}, {GOOD_B}]}}'])
+    assert run_main("extraction@v1.py", fake, EXT_ARGS)["saved"] == 2
+
+
+def test_extraction_none_advances_the_cursor():
+    fake = FakeGuest(turns=[turn(1)], llm_texts=["NONE"])
+    assert run_main("extraction@v1.py", fake, EXT_ARGS)["saved"] == 0
+    assert fake.state_writes[-1]["value"] == {"lastSeq": 1}
+
+
+def test_extraction_nothing_usable_keeps_the_cursor():
+    fake = FakeGuest(turns=[turn(1)], llm_texts=['{"category": "fact", "context": "tr'])
+    with pytest.raises(ValueError, match="no usable item"):
+        run_main("extraction@v1.py", fake, EXT_ARGS)
+    assert fake.state_writes == [] and fake.saves == []
 
 
 # --- linkgen -------------------------------------------------------------------

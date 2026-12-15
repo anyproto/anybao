@@ -1794,6 +1794,81 @@ def read(file, prompt, tier="vision", system="", max_tokens=None, space=None):
     return "\n".join(p["text"] for p in reply["parts"] if p["type"] == "text")
 
 
+# --- JSON out of a reply (ADR-005 §1.8) --------------------------------------
+
+class NoValues(ValueError):
+    """`json_values` accepted nothing and the reply is no empty answer.
+    `rejected`: why each `{` was refused."""
+
+    def __init__(self, text, rejected):
+        self.rejected = rejected
+        why = f"{len(rejected)} rejected, first: {rejected[0]}" if rejected else "no JSON object"
+        super().__init__(f"no usable item in the reply ({why}): {text[:200]!r}")
+
+
+def _refuse_constant(name):
+    raise ValueError(f"{name} is not JSON")
+
+
+# raw newlines and tabs inside a string are accepted (models emit them)
+_REPLY_JSON = json.JSONDecoder(strict=False, parse_constant=_refuse_constant)
+# a legal escape (kept), or a lone backslash (dropped)
+_ESCAPE = re.compile(r'\\(["\\/bfnrt]|u[0-9a-fA-F]{4})?')
+_FENCED = re.compile(r"```\w*\s*(.*?)\s*```", re.S)
+
+
+# In the wasm kernel the json parser does not raise RecursionError on deep
+# nesting: it overruns the stack and traps the run. Refuse before decoding.
+_MAX_NESTING = 100
+_NESTING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]', re.S)
+
+
+def _check_nesting(text, i):
+    depth = 0
+    for m in _NESTING.finditer(text, i):
+        if m.group() in ("{", "["):
+            depth += 1
+            if depth > _MAX_NESTING:
+                raise ValueError(f"nested deeper than {_MAX_NESTING}")
+        elif m.group() in ("}", "]"):
+            depth -= 1
+            if depth == 0:
+                return
+
+
+def json_values(text, accept, empty=("NONE", "null", "[]")):
+    # ADR-005 §1.8
+    """Read the JSON objects out of a model reply → `(values, rejected)`.
+
+    `values`: the objects that `accept` takes, in reply order.
+    `accept(obj)` raises ValueError when `obj` is not the wanted item —
+    a function of `schemas@v1`, or your own. Prose, code fences, and an
+    array or an object around the items are skipped. `rejected`: one
+    message per `{` that did not decode or was not accepted. Raises
+    `NoValues` when nothing was accepted, unless the whole reply is one
+    of `empty`. For ONE object take `values[0]`, the first that fits."""
+    source = _ESCAPE.sub(lambda m: m.group(0) if m.group(1) else "", text)
+    values, rejected, i = [], [], source.find("{")
+    while i != -1:
+        try:
+            _check_nesting(source, i)
+            obj, end = _REPLY_JSON.raw_decode(source, i)
+            accept(obj)
+        except ValueError as e:
+            rejected.append(str(e))
+            end = i + 1
+        else:
+            values.append(obj)
+        i = source.find("{", end)
+    if not values:
+        bare = text.strip()
+        fenced = _FENCED.fullmatch(bare)
+        bare = (fenced.group(1) if fenced else bare).rstrip(".").lower()
+        if bare not in {e.lower() for e in empty}:
+            raise NoValues(text, rejected)
+    return values, rejected
+
+
 # --- Judge (ADR-030): typed questions over a state ---------------------------
 # A second call shape beside `chat`: noul / choice / score questions,
 # answered with probabilities. Its wires are their own table, keyed by

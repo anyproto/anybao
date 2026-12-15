@@ -1,0 +1,12 @@
+{
+  "description": "One memory candidate of extraction@v1. The category allow-list and the confidence cap are the program's (ADR-007 §1b).",
+  "type": "object",
+  "required": ["category", "context"],
+  "properties": {
+    "category": {"type": "string"},
+    "context": {"type": "string"},
+    "body": {"type": ["string", "null"]},
+    "confidence": {"type": ["number", "string", "null"]},
+    "fromSeq": {"type": ["number", "string", "null"]}
+  }
+}
