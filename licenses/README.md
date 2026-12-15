@@ -51,7 +51,8 @@ versions: from OSV, and from the repository in the record's `github`
 field (null when the project is not on GitHub). `vendored-check.yml`
 runs the same check on every pull request (not required, so red does not
 block a merge) and every Monday, when it reports in one issue with the label
-`vendored-check`.
+`vendored-check`. `release.yml` stops on a finding; run the check before
+you tag. The comment at the top of that file has the escape hatch.
 
 For vendored packages, copy the original upstream license files as well
 as the code. Update `runtime/guest/VENDORED.md` and

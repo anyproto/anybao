@@ -8,6 +8,7 @@ name: vendored-check
 # vendored package needs attention, usually not because of that pull
 # request. It does not block the merge; keep it out of the branch
 # protection's required checks (an upstream can turn it red any day).
+# A RELEASE does stop on it: see release.yml, with its escape hatch.
 #
 # Weekly, because nobody watches this tab: tools/vendored-issue.sh keeps ONE issue
 # (label `vendored-check`) that opens, changes and closes with the
