@@ -6,6 +6,8 @@ tool-level and JSON-RPC errors — the wire shapes bao will meet behind
 the browser relay and any other streamable-HTTP server.
 """
 
+import base64
+import hashlib
 import json
 
 import pytest
@@ -111,6 +113,7 @@ class FakeAny:
 
 def kernel(server, rows=None, raise_http=None):
     rows = rows if rows is not None else {"mcp.server.t": ROW}
+    blob_store = {}
 
     def eff(name, payload):
         if name == "config.get":
@@ -124,6 +127,15 @@ def kernel(server, rows=None, raise_http=None):
             if raise_http is not None:
                 raise raise_http
             return server(payload)
+        if name == "blob.put":
+            raw = base64.b64decode(payload["data"])
+            h = "sha256:" + hashlib.sha256(raw).hexdigest()
+            blob_store[h] = raw
+            return {"__blob": h, "bytes": len(raw), "mime": payload["mime"]}
+        if name == "blob.read":
+            off, length = payload["offset"], payload["length"]
+            chunk = blob_store[payload["hash"]][off:off + length]
+            return {"data": base64.b64encode(chunk).decode(), "bytes": len(chunk)}
         raise AssertionError(f"unexpected effect {name}")
 
     app = load_kernel(effect=eff, any_client=FakeAny(rows))
@@ -172,6 +184,9 @@ def test_call_keeps_mcp_names_and_joins_text():
     assert out["ok"] is True
     assert out["text"] == "# Title\n\nbody"
     assert out["content"][1] == {"type": "image", "data": "AA==", "mimeType": "image/png"}
+    assert len(out["blobs"]) == 1
+    assert out["blobs"][0].mime == "image/png"
+    assert bytes(out["blobs"][0]) == b"\x00"
     assert out["structuredContent"] == {"wordCount": 2}
     assert out["isError"] is False
     assert "error" not in out
@@ -180,6 +195,35 @@ def test_call_keeps_mcp_names_and_joins_text():
     m.call("t", "list_pages")
     assert [r["json"].get("method") for r in srv.requests].count("initialize") == 1
     assert srv.requests[-1]["json"]["params"] == {"name": "list_pages", "arguments": {}}
+
+
+def test_call_decodes_jpeg_screenshot_to_blob_and_passes_blob_ref_on_upload():
+    srv = ScriptedMcp()
+    payload = b"\xff\xd8\xff\xe0jpeg-bytes"
+    srv.call_results["screenshot"] = {
+        "content": [
+            {"type": "text", "text": "Screenshot"},
+            {"type": "image", "data": base64.b64encode(payload).decode(), "mimeType": "image/jpeg"},
+        ],
+        "structuredContent": {"width": 1280, "height": 800, "mimeType": "image/jpeg"},
+    }
+    m = kernel(srv)
+    shot = m.call("t", "screenshot", {"tabId": 1})
+    assert len(shot["blobs"]) == 1
+    b = shot["blobs"][0]
+    assert b.mime == "image/jpeg"
+    assert bytes(b) == payload
+
+    m.call("t", "fill_form", {
+        "tabId": 1,
+        "snapshotId": "s1",
+        "fields": [{
+            "uid": "e4",
+            "file": {"filename": "shot.jpg", "mimeType": b.mime, "dataBase64": b},
+        }],
+    })
+    uploaded = srv.requests[-1]["json"]["params"]["arguments"]["fields"][0]["file"]["dataBase64"]
+    assert uploaded == {"__blob": b.sha256, "bytes": b.size, "mime": "image/jpeg"}
 
 
 def test_sse_answers_are_parsed_and_notifications_dropped():

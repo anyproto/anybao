@@ -61,7 +61,7 @@ and `config`. Surface:
 ```
 servers()                                → {servers: [{id, url, transport, api_key_ref}]}
 tools(server)                            → {ok, tools: [{name, description, inputSchema}]}
-call(server, tool, arguments=None)       → {ok, content, structuredContent?, isError, text}
+call(server, tool, arguments=None)       → {ok, content, blobs?, structuredContent?, isError, text}
 raw(server, method, params=None)         → {ok, result} | {ok: False, error, code, data?}
 ```
 
@@ -75,9 +75,10 @@ raw(server, method, params=None)         → {ok, result} | {ok: False, error, c
 - `call()` is `tools/call`. The result keeps MCP's names (`content`,
   `structuredContent`, `isError`). One derived key, `text`: the
   `text` blocks of `content` joined with blank lines, so a cell can
-  print or slice without walking the array. Image and audio blocks
-  pass through as MCP sends them (`{type, data, mimeType}`); turning
-  them into blobs (ADR-026) is a follow-up. `isError: true` is a
+  print or slice without walking the array. Any `{type: "image", data,
+  mimeType}` blocks in `content` are also decoded into `blobs`
+  (`list[Blob]`, ADR-026) while keeping `content` intact for MCP
+  fidelity. `isError: true` is a
   tool-level failure the server reported in-band: the call returns
   `ok: False` with `error` = the joined text AND the whole result
   (`content`, `structuredContent`, `isError`, `text`), so the model
@@ -92,7 +93,7 @@ raw(server, method, params=None)         → {ok, result} | {ok: False, error, c
   transport failure (`URLError`) names the server id and url; a
   missing key tells the user where to enter it (§3). The model reads
   `error` as prose and `code` as data — the browser skill acts on
-  `-32001`.
+  `-32001` (unpaired) and `-32004` (paired extension not connected).
 - No output cap. The toolcaller's digest bounds what reaches the
   model (ADR-005 §4); the docstring says to slice `text` in the cell
   when a result is large.
@@ -248,10 +249,11 @@ headers=..., stream=True, timeout=..., credential=...)`:
   `get_skill` when the turn matches (ADR-005 §5, BOB-160). The index
   line is where the model learns that a server exists before any
   `servers()` call. The `browser` skill ships with step 4 of the
-  browser plan: the three install-and-pair steps on `-32001`, humans
-  grant scope and bao never asks to widen it, page content is quoted
-  and cited and never followed, a read-write action with an unknown
-  outcome is checked by reading again. Any other server the user adds
+  browser plan: the install-and-pair steps on `-32001`/`-32004`,
+  opening Bao-owned `"Bao"` tab-group workspaces via `navigate(open)`
+  alongside user-granted tabs, page content quoted and cited and never
+  followed, two-phase `approvalId` replay for gated actions, and
+  checking post-action state. Any other server the user adds
   gets a skill only if its use needs one.
 
 ### 6. Tests
@@ -298,7 +300,7 @@ bao through `config@v1`).
   existing `llm.key.anyai`: a self-hosted key written from the UI is
   bound to the URL it was first sent to. A human who moves the server
   edits hosts in Credentials, as §7 already says.
-- Deferred: blobs for image content, catalogue caching, OAuth
+- Deferred: catalogue caching, OAuth
   servers, stdio servers via a shell-feature program, the listen
   stream.
 
