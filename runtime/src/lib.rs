@@ -24,6 +24,7 @@ pub mod oauth;
 pub mod program_schema;
 pub mod replay;
 pub mod resolver;
+pub mod retention;
 pub mod routes;
 pub mod runner;
 pub mod serve;

@@ -253,7 +253,7 @@ The grace period protects a live run: its blob is on disk before the
 record that names it reaches the store (records are written in
 batches). Storing bytes that are already there renews the file's mtime,
 so the period counts from the last use. Temp files of a crashed write
-go by the same age. (Amended 2026-12-15: the sweep had no age check and
+go by the same age. The sweep is the machine of ADR-023 §6. (Amended 2026-12-15: the sweep had no age check and
 could delete the blob of a run in progress.)
 
 ### 7. Tooling (amends ADR-020 §6, ADR-023 §7)
