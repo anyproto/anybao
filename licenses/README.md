@@ -46,7 +46,11 @@ for new native or standard-library components; a Cargo inventory alone
 does not cover the Python/WASI payload.
 
 Run `make vendored-check` (network) to see drift from the recorded
-wheels, newer releases, and OSV advisories for the pinned versions.
+wheels, newer releases, and the advisories that cover the pinned
+versions: from OSV, and from the repository in the record's `github`
+field (null when the project is not on GitHub). `vendored-weekly.yml`
+runs the same check every Monday and reports in one issue with the label
+`vendored-check`.
 
 For vendored packages, copy the original upstream license files as well
 as the code. Update `runtime/guest/VENDORED.md` and

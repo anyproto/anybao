@@ -1,0 +1,46 @@
+name: vendored-weekly
+
+# The packages vendored into the guest kernel (runtime/guest/VENDORED.md)
+# against their wheels, OSV and their own GitHub advisories. No manifest
+# names these packages, so Dependabot cannot see them.
+#
+# Nobody watches this tab: tools/vendored-issue.sh keeps ONE issue
+# (label `vendored-check`) that opens, changes and closes with the
+# findings. A newer release alone opens nothing; the run's summary lists it.
+#
+# Set the repository variable VENDORED_CHECK_ASSIGNEE to a GitHub login
+# to have the issue assigned to that person, which notifies them.
+
+on:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency: vendored-weekly
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.1.0
+        with:
+          python-version: "3.14"
+          enable-cache: true
+      - name: check
+        id: check
+        run: uv run --locked python tools/check_vendored.py --report report.md
+      - name: report
+        if: always() && steps.check.outcome != 'skipped'
+        env:
+          ASSIGNEE: ${{ vars.VENDORED_CHECK_ASSIGNEE }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          tools/vendored-issue.sh report.md
