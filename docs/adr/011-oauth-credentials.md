@@ -589,6 +589,19 @@ outlives a safety margin (120s), inject it; otherwise perform the
   status**. Publishing the app (even unverified) lifts that. The
   broker maps it to a typed `oauth_reconsent_required` failure whose
   message says to re-run connect, and drops the dead refresh token.
+- **A late answer changes nothing (amended 2026-12-15).** The user can
+  disconnect or reconnect while the provider holds a request.
+  - The answer of a refresh, `invalid_grant` included, counts only while
+    the stored refresh token is still the one that was sent. If not, the
+    host drops the answer and refreshes once more with the stored token;
+    after a disconnect that is `not_connected`.
+  - A consent that a disconnect cancelled stores nothing. Its token is
+    revoked, unless that revoke also ends a grant that is still
+    connected (`revoke_is_per_token: false`).
+  - The test and the write are one step under one lock of the process.
+    No call to a provider happens under that lock.
+  - Limit: two devices share no lock. A device that has not yet synced
+    the reconnect of another one can still delete its token.
 
 ### 7. Guest surface: `googleAuth@v1` and the family
 
