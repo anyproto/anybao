@@ -7,10 +7,9 @@ from PyPI wheels; no local patches — re-vendor to upgrade.
 | package | version | license | guest-importable |
 |---|---|---|---|
 | bs4 (beautifulsoup4) | 4.15.0 | MIT | yes |
-| soupsieve | 2.9.2 | MIT | yes (bs4 dep) |
-| markdownify | 1.2.3 | MIT | yes |
-| pypdf | 6.20.1 | BSD-3-Clause | yes |
-| six | 1.17.0 | MIT | no — markdownify internal |
+| soupsieve | 4.1.5 | MIT | yes (bs4 dep) |
+| markdownify | 1.2.4 | MIT | yes |
+| pypdf | 7.4.0 | BSD-3-Clause | yes |
 | typing_extensions | 4.16.0 | PSF-2.0 | no — bs4 internal |
 
 Original upstream license and attribution files are retained in

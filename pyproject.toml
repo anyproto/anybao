@@ -40,7 +40,6 @@ extend-exclude = [
     "runtime/guest/soupsieve",
     "runtime/guest/markdownify",
     "runtime/guest/pypdf",
-    "runtime/guest/six.py",
     "runtime/guest/typing_extensions.py",
 ]
 

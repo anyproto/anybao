@@ -15,12 +15,12 @@
   },
   {
     "name": "soupsieve",
-    "version": "2.9.2",
-    "upstream": "https://pypi.org/pypi/soupsieve/2.9.2/json",
+    "version": "4.1.5",
+    "upstream": "https://pypi.org/pypi/soupsieve/4.1.5/json",
     "artifact": {
-      "filename": "soupsieve-2.9.2-py3-none-any.whl",
-      "url": "https://files.pythonhosted.org/packages/eb/dc/ad025c1ee131eba60c69f4dd5779b18fcf1e6b21a343e2162a84d5d133c7/soupsieve-2.9.2-py3-none-any.whl",
-      "sha256": "8089a26fd974ca7a1f30276d3d8492ab266ab15af581642dfe8aa162e0c1c823"
+      "filename": "soupsieve-4.1.5-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/c5/3b/91a60d8304276888a5f4cbf0430de9d8fe68e5ac15e0721f858d368c4011/soupsieve-4.1.5-py3-none-any.whl",
+      "sha256": "dc826c879da19a5f4bac5bc326dbf02972eaae9fb63da33737ffa176112e073e"
     },
     "notices": [
       "runtime/guest/licenses/soupsieve-LICENSE.md"
@@ -28,28 +28,15 @@
   },
   {
     "name": "markdownify",
-    "version": "1.2.3",
-    "upstream": "https://pypi.org/pypi/markdownify/1.2.3/json",
+    "version": "1.2.4",
+    "upstream": "https://pypi.org/pypi/markdownify/1.2.4/json",
     "artifact": {
-      "filename": "markdownify-1.2.3-py3-none-any.whl",
-      "url": "https://files.pythonhosted.org/packages/04/10/fa543d484e8b1199243fe20eedd02cc5af050edebce98a7293a5773df592/markdownify-1.2.3-py3-none-any.whl",
-      "sha256": "a189a0bedfd14009030fde5f85bb6f77c56897cb839b5c25315dd7d4e3e290ba"
+      "filename": "markdownify-1.2.4-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/df/37/9905803c2df99e10c69df1b0ecaad16a559d51cec20e2929006975d1bedc/markdownify-1.2.4-py3-none-any.whl",
+      "sha256": "e0375484fdd2bb007e86779fe34c59673d0011b14f8299953aaf0bf092269220"
     },
     "notices": [
       "runtime/guest/licenses/markdownify-LICENSE"
-    ]
-  },
-  {
-    "name": "six",
-    "version": "1.17.0",
-    "upstream": "https://pypi.org/pypi/six/1.17.0/json",
-    "artifact": {
-      "filename": "six-1.17.0-py2.py3-none-any.whl",
-      "url": "https://files.pythonhosted.org/packages/b7/ce/149a00dd41f10bc29e5921b496af8b574d8413afcd5e30dfa0ed46c2cc5e/six-1.17.0-py2.py3-none-any.whl",
-      "sha256": "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274"
-    },
-    "notices": [
-      "runtime/guest/licenses/six-LICENSE"
     ]
   },
   {
@@ -67,12 +54,12 @@
   },
   {
     "name": "pypdf",
-    "version": "6.20.1",
-    "upstream": "https://pypi.org/pypi/pypdf/6.20.1/json",
+    "version": "7.4.0",
+    "upstream": "https://pypi.org/pypi/pypdf/7.4.0/json",
     "artifact": {
-      "filename": "pypdf-6.20.1-py3-none-any.whl",
-      "url": "https://files.pythonhosted.org/packages/71/f8/4cbd09988b4b158260b7e0df38bf16f19e998bf0e257a18661a8da04280e/pypdf-6.20.1-py3-none-any.whl",
-      "sha256": "aa5a55ddcffdc5e5ab291d5decb23f6383f4e56f8e3263dc39af41fff03885ad"
+      "filename": "pypdf-7.4.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/71/66/ee656e10e45e7b452921a1dacf4a76878c89885fea815f96b1b55e07ec1a/pypdf-7.4.0-py3-none-any.whl",
+      "sha256": "3a424a03c8eb7fee05a7224b74db97f117b2fadb1627bfdee0cf5b27561492e9"
     },
     "notices": [
       "runtime/guest/licenses/pypdf-LICENSE"

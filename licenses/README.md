@@ -45,6 +45,9 @@ with its unchanged Cargo.lock. Check for missing manifest licenses and
 for new native or standard-library components; a Cargo inventory alone
 does not cover the Python/WASI payload.
 
+Run `make vendored-check` (network) to see drift from the recorded
+wheels, newer releases, and OSV advisories for the pinned versions.
+
 For vendored packages, copy the original upstream license files as well
 as the code. Update `runtime/guest/VENDORED.md` and
 `vendored-python.json`, retaining exact versions, wheel URLs and hashes.

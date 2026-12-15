@@ -4,7 +4,7 @@ import sys
 from enum import Enum, IntFlag, auto, unique
 from typing import Any
 
-from ._utils import deprecate_with_replacement
+from ._utils import deprecation_with_replacement
 
 if sys.version_info >= (3, 11):
     from enum import StrEnum
@@ -334,6 +334,7 @@ class ImageAttributes:
     IMAGE_MASK = "/ImageMask"  # boolean, optional
     MASK = "/Mask"  # 1-bit image mask stream
     S_MASK = "/SMask"  # dictionary or name, optional
+    MATTE = "/Matte"  # array of floats, optional (soft-mask image dictionary, §11.6.5.3)
 
 
 class ColorSpaces:
@@ -647,13 +648,13 @@ class _CatalogDictionaryMeta(type):
         value = super().__getattribute__(name)
 
         if not name.startswith("__"):
-            deprecate_with_replacement("CatalogDictionary", "CatalogAttributes", "7.0.0")
+            deprecation_with_replacement("CatalogDictionary", "CatalogAttributes", "7.0.0")
         return value
 
 
 class CatalogDictionary(CatalogAttributes, metaclass=_CatalogDictionaryMeta):
     def __init__(self) -> None:
-        deprecate_with_replacement("CatalogDictionary", "CatalogAttributes", "7.0.0")
+        deprecation_with_replacement("CatalogDictionary", "CatalogAttributes", "7.0.0")
 
 
 class OutlineFontFlag(IntFlag):
@@ -731,10 +732,12 @@ class ImageType(IntFlag):
 
 
 _INLINE_IMAGE_VALUE_MAPPING = {
+    # Short color space names.
     "/G": "/DeviceGray",
     "/RGB": "/DeviceRGB",
     "/CMYK": "/DeviceCMYK",
     "/I": "/Indexed",
+    # Short filter names.
     "/AHx": "/ASCIIHexDecode",
     "/A85": "/ASCII85Decode",
     "/LZW": "/LZWDecode",
@@ -742,10 +745,12 @@ _INLINE_IMAGE_VALUE_MAPPING = {
     "/RL": "/RunLengthDecode",
     "/CCF": "/CCITTFaxDecode",
     "/DCT": "/DCTDecode",
+    # Long color space names.
     "/DeviceGray": "/DeviceGray",
     "/DeviceRGB": "/DeviceRGB",
     "/DeviceCMYK": "/DeviceCMYK",
     "/Indexed": "/Indexed",
+    # Long filter names.
     "/ASCIIHexDecode": "/ASCIIHexDecode",
     "/ASCII85Decode": "/ASCII85Decode",
     "/LZWDecode": "/LZWDecode",
@@ -753,7 +758,11 @@ _INLINE_IMAGE_VALUE_MAPPING = {
     "/RunLengthDecode": "/RunLengthDecode",
     "/CCITTFaxDecode": "/CCITTFaxDecode",
     "/DCTDecode": "/DCTDecode",
+    # Rendering intents (table 69 of ISO 3200-2:2020).
+    "/AbsoluteColorimetric": "/AbsoluteColorimetric",
     "/RelativeColorimetric": "/RelativeColorimetric",
+    "/Saturation": "/Saturation",
+    "/Perceptual": "/Perceptual",
 }
 
 _INLINE_IMAGE_KEY_MAPPING = {
