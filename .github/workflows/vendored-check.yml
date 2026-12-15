@@ -1,10 +1,15 @@
-name: vendored-weekly
+name: vendored-check
 
 # The packages vendored into the guest kernel (runtime/guest/VENDORED.md)
 # against their wheels, OSV and their own GitHub advisories. No manifest
 # names these packages, so Dependabot cannot see them.
 #
-# Nobody watches this tab: tools/vendored-issue.sh keeps ONE issue
+# On a pull request it is a check that is NOT required: red means a
+# vendored package needs attention, usually not because of that pull
+# request. It does not block the merge; keep it out of the branch
+# protection's required checks (an upstream can turn it red any day).
+#
+# Weekly, because nobody watches this tab: tools/vendored-issue.sh keeps ONE issue
 # (label `vendored-check`) that opens, changes and closes with the
 # findings. A newer release alone opens nothing; the run's summary lists it.
 #
@@ -12,6 +17,7 @@ name: vendored-weekly
 # to have the issue assigned to that person, which notifies them.
 
 on:
+  pull_request:
   schedule:
     - cron: "41 6 * * 1"
   workflow_dispatch:
@@ -20,10 +26,10 @@ permissions:
   contents: read
   issues: write
 
-concurrency: vendored-weekly
+concurrency: vendored-check-${{ github.ref }}
 
 jobs:
-  check:
+  vendored:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -36,11 +42,12 @@ jobs:
       - name: check
         id: check
         run: uv run --locked python tools/check_vendored.py --report report.md
-      - name: report
+      - name: summary
         if: always() && steps.check.outcome != 'skipped'
+        run: cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: issue
+        if: always() && steps.check.outcome != 'skipped' && github.event_name != 'pull_request'
         env:
           ASSIGNEE: ${{ vars.VENDORED_CHECK_ASSIGNEE }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          cat report.md >> "$GITHUB_STEP_SUMMARY"
-          tools/vendored-issue.sh report.md
+        run: tools/vendored-issue.sh report.md

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Where the weekly vendored check reports (.github/workflows/
-# vendored-weekly.yml): ONE GitHub issue, opened, updated and closed here.
+# vendored-check.yml): ONE GitHub issue, opened, updated and closed here.
 #
 #   tools/vendored-issue.sh <report.md>
 #

@@ -85,6 +85,6 @@ licenses-check:
 	uv run --locked python tools/check_licenses.py
 
 # vendored guest packages vs their wheels, PyPI, OSV and their GitHub
-# advisories (network); vendored-weekly.yml runs it and keeps an issue
+# advisories (network); vendored-check.yml runs it and keeps an issue
 vendored-check:
 	uv run --locked python tools/check_vendored.py
