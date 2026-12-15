@@ -20,10 +20,12 @@ unchanged in a release archive.
 
 ## Rust dependency updates
 
-Install the pinned generator, then regenerate the runtime notices:
+The flake's dev shell (`nix develop`) provides the pinned generator,
+cargo-about 0.9.2. Without nix, install it with the first line. Then
+regenerate the runtime notices:
 
 ```sh
-cargo install cargo-about --version 0.9.2 --locked
+cargo install cargo-about --version 0.9.2 --locked   # only without nix
 cargo-about generate --locked --all-features --fail \
   --manifest-path runtime/Cargo.toml --config licenses/about.toml \
   --output-file licenses/RUST_DEPENDENCIES.md licenses/about.hbs
