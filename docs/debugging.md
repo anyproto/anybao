@@ -23,6 +23,13 @@ local store of the run's space (`--from-space`, else `bao.space`) on
 `--addr`; there is no file store. `--traces-dir` (default `traces/`)
 is only the raw-blob directory (ADR-026 §1).
 
+A `blob_missing` / `blob_write_failed` in a run is about that directory,
+not about the any server's file cache (`file_info`'s `cached`). The
+serve log has the blob's history; search it for the hash:
+`blob stored`, `blob write failed` (with the OS error), `blob swept`,
+`blob missing`, `blob read failed`. The boot line `blob directory …`
+names the place.
+
 Every `trace` subcommand takes `--addr <any url> [--space bao]` to
 read a server's store (default `http://127.0.0.1:7001`).
 

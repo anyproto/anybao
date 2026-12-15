@@ -837,7 +837,7 @@ impl TraceStore for AnyTraceStore {
                 .flatten()
                 .filter_map(|h| h.as_str().map(str::to_string))
                 .collect();
-            let swept = dir.sweep(&keep)?;
+            let swept = dir.sweep(&keep, crate::blob::SWEEP_GRACE)?;
             if swept > 0 {
                 tracing::info!("trace retention: {swept} raw blobs swept");
             }

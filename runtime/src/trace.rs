@@ -113,40 +113,47 @@ impl TraceWriter {
     /// write failure degrades back to buffered mode — `dump()` at run
     /// end is the fallback rewrite, so no records are ever lost.
     pub fn stream_to(&mut self, store: &dyn TraceStore) -> anyhow::Result<()> {
+        // the directory does not depend on the sink: a run whose records
+        // buffer until the end still reads and writes its blobs
+        self.blob_dir = store.blob_dir().cloned();
         let mut sink = store.open_sink(&self.run_id())?;
         for r in &self.records {
             sink.append(r)?;
         }
         self.sink = Some(sink);
         self.streamed = true;
-        self.blob_dir = store.blob_dir().cloned();
         Ok(())
     }
 
-    /// Bytes → the directory → a raw ref (ADR-026 §1). Without a
-    /// directory (buffered writer) the ref is still minted so the record
-    /// keeps its shape; the warning names the run and hash.
-    pub fn put_raw(&self, bytes: &[u8], mime: &str) -> Value {
+    /// Bytes → the directory → a raw ref (ADR-026 §1), for a value the
+    /// guest gets back: a ref nothing can read is never returned, the
+    /// caller fails its effect with the cause (ADR-026 §2).
+    pub fn store_raw(&self, bytes: &[u8], mime: &str) -> anyhow::Result<Value> {
         let hash = blob::hash_of(bytes);
-        match &self.blob_dir {
-            Some(dir) => match dir.put(bytes, mime) {
-                Ok(r) => r,
-                Err(e) => {
-                    tracing::warn!(
-                        "blob write failed (run {}, {hash}): {e}; the ref is recorded unresolved",
-                        self.run_id()
-                    );
-                    blob::raw_ref(&hash, bytes.len(), mime)
+        let stored = match &self.blob_dir {
+            Some(dir) => dir.put(bytes, mime),
+            None => Err(anyhow::anyhow!("this run has no blob directory")),
+        };
+        if let Err(e) = &stored {
+            tracing::warn!(
+                "blob write failed (run {}, {hash}, {} bytes, {}): {e:#}",
+                self.run_id(),
+                bytes.len(),
+                match &self.blob_dir {
+                    Some(dir) => dir.dir().display().to_string(),
+                    None => "no directory".into(),
                 }
-            },
-            None => {
-                tracing::warn!(
-                    "no blob directory (run {}, {hash}): the ref is recorded unresolved",
-                    self.run_id()
-                );
-                blob::raw_ref(&hash, bytes.len(), mime)
-            }
+            );
         }
+        stored
+    }
+
+    /// The trace's own oversize spill: the run goes on when the write
+    /// fails, the record keeps its shape and the ref stays unresolved
+    /// (ADR-026 §2). `store_raw` logs the cause.
+    fn spill_raw(&self, bytes: &[u8], mime: &str) -> Value {
+        self.store_raw(bytes, mime)
+            .unwrap_or_else(|_| blob::raw_ref(&blob::hash_of(bytes), bytes.len(), mime))
     }
 
     fn push(&mut self, rec: Value) {
@@ -192,7 +199,7 @@ impl TraceWriter {
         let hash = format!("sha256:{}", hex::encode(h.finalize()));
         let bytes = text.len();
         if bytes > RAW_TEXT_CUTOFF && self.blob_dir.is_some() {
-            let r = self.put_raw(text.as_bytes(), JSON_MIME);
+            let r = self.spill_raw(text.as_bytes(), JSON_MIME);
             self.raw_text.insert(hash.clone());
             self.blobs.push((hash, text));
             return r;
@@ -475,5 +482,38 @@ mod tests {
         assert_eq!(w.failed_blobs.len(), 1);
         effect_rec(&mut w, json!({"ok": 1}));
         assert!(w.sink.is_some());
+    }
+
+    struct NoSinkStore(MemTraceStore);
+    impl crate::tracestore::TraceStore for NoSinkStore {
+        fn open_sink(&self, _run_id: &str) -> anyhow::Result<Box<dyn TraceSink>> {
+            anyhow::bail!("store down")
+        }
+        fn blob_dir(&self) -> Option<&BlobDir> {
+            crate::tracestore::TraceStore::blob_dir(&self.0)
+        }
+        fn write_run(&self, _: &str, _: &[Value], _: &[(String, String)]) -> anyhow::Result<()> {
+            unimplemented!()
+        }
+        fn list(&self) -> anyhow::Result<Vec<crate::tracestore::RunMeta>> {
+            unimplemented!()
+        }
+        fn load(&self, _: &str) -> anyhow::Result<Vec<Value>> {
+            unimplemented!()
+        }
+        fn blobs(&self, _: &str) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
+            unimplemented!()
+        }
+    }
+
+    /// A store that refuses the stream costs the live records only: the
+    /// run keeps its blob directory (ADR-026 §1).
+    #[test]
+    fn a_refused_stream_keeps_the_blob_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NoSinkStore(MemTraceStore::with_blob_dir(dir.path()));
+        let mut w = TraceWriter::new(json!({"id": "run_n", "program": "p"}));
+        assert!(w.stream_to(&store).is_err());
+        w.store_raw(b"photo", "image/jpeg").unwrap();
     }
 }
