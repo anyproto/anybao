@@ -227,6 +227,7 @@ def test_linkgen_writes_only_curated_vocabulary_to_real_neighbors():
     proposals = [
         {"to": "n1", "type": "relates_to"},     # ok
         {"to": "n1", "type": "invented_type"},  # vocabulary ✗
+        {"to": "n1", "type": "supersedes"},     # the dedup judge's edge ✗
         {"to": "ghost", "type": "caused_by"},   # not a neighbor ✗
         {"to": "m2", "type": "caused_by"},      # a target, not a key ✗
         {"to": "n1", "type": "relates_to"},     # duplicate ✗

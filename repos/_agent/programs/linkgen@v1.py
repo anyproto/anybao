@@ -11,8 +11,10 @@ Cursor = a plain agent_job_state record on the brain object. args:
 (ADR-017).
 """
 
-EDGE_TYPES = ("relates_to", "caused_by", "supersedes", "decided_in",
-              "part_of", "owned_by", "discussed_in")
+# not `supersedes`: two texts do not tell which one is newer; memory@v1
+# decides that when it saves (ADR-007 §2)
+EDGE_TYPES = ("relates_to", "caused_by", "decided_in", "part_of", "owned_by",
+              "discussed_in")
 BATCH = 20
 TIER = "classify"
 MAX_LINKS = 3
