@@ -677,10 +677,42 @@ def test_pdf_converts_in_the_wasm_kernel(backends):
         "    return use('toMarkdown@v1').pdf(base64.b64decode(args['pdf']))\n")
     doc = pdf([[("Report", 20, False, 720)]
                + body_lines(["Body text converted inside the kernel."], top=680)],
-              fields={"city": "Zürich – Привет"})
+              fields={"city": "Zürich – Привет",
+                      "sig": ("/Sig", "<< /Type /Sig /Contents <ABCD> >>")})
     proc, out, _ = run_rt(backends, "pdfcheck@v1",
                           {"pdf": base64.b64encode(doc).decode()}, programs=programs)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert out["status"] == "ok", out
     assert out["value"]["markdown"] == ("# Report\n\nBody text converted inside the kernel."
-                                        "\n\n## Fields\n\n- city: Zürich – Привет")
+                                        "\n\n## Fields\n\n- city: Zürich – Привет"
+                                        "\n- sig: signed (signature not verified)")
+
+
+def test_html_and_selectors_run_in_the_wasm_kernel(backends):
+    # ADR-012 §6 / ADR-031: bs4 imports soupsieve inside a try, so a
+    # soupsieve dependency missing from the wasm image (threading, copyreg
+    # in 4.x) would only show as select() failing — host tests can't see it
+    import shutil
+
+    FakeBackends.reset([])
+    programs = Path(tempfile.mkdtemp())
+    shutil.copytree(ROOT / "repos" / "_agent" / "programs" / "toMarkdown@v1",
+                    programs / "toMarkdown@v1")
+    (programs / "htmlcheck@v1.py").write_text(
+        "import bs4\n"
+        "def main(args):\n"
+        "    soup = bs4.BeautifulSoup(args['html'], 'html.parser')\n"
+        "    return {'md': use('toMarkdown@v1').html(args['html'])['markdown'],\n"
+        "            'links': [a['href'] for a in soup.select('div > a[href]')],\n"
+        "            'has': len(soup.select('div:has(> a)'))}\n")
+    page = ('<div><a href="https://ex.com/a">A</a></div>'
+            '<template><div><a href="https://ex.com/t">T</a></div></template>'
+            '<h2>Title</h2><p>body</p>')
+    proc, out, _ = run_rt(backends, "htmlcheck@v1", {"html": page}, programs=programs)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert out["status"] == "ok", out
+    md = out["value"]["md"]
+    assert md.startswith("[A](https://ex.com/a)") and md.endswith("## Title\n\nbody")
+    # soupsieve >= 4: <template> content is not part of the document
+    assert out["value"]["links"] == ["https://ex.com/a"]
+    assert out["value"]["has"] == 1

@@ -169,6 +169,7 @@ _BOLD = re.compile(r"bold|black|heavy|semibold|demi", re.I)
 _BULLET = re.compile(r"^\s*([•◦▪‣·∙\-–*]|\(?\d{1,3}[.)]|\(?[a-z][.)])\s+")
 _DIGITS = re.compile(r"\d+")
 _SPACES = re.compile(r"\s+")
+_PDF_DATE = re.compile(r"D:(\d{4})(\d\d)(\d\d)")
 
 
 class TooLarge(ValueError):
@@ -318,12 +319,42 @@ def _blocks(per_page, drop):
     return out
 
 
+def _scalar(v):
+    """A PDF string / name / number as text; "" for null and for every
+    object whose str() is raw data (dictionaries, streams, bytes)."""
+    from pypdf.generic import NullObject
+
+    v = v.get_object() if hasattr(v, "get_object") else v
+    if v is None or isinstance(v, (NullObject, dict, list, bytes)):
+        return ""
+    return str(v).strip().lstrip("/")
+
+
+def _signature(sig):
+    """A signature dictionary as one line. Its /Contents is the signature
+    blob, tens of kB of bytes; nothing here checks it."""
+    def part(key):
+        return _SPACES.sub(" ", _scalar(sig.get(key)))
+
+    when = _PDF_DATE.match(part("/M"))
+    bits = ["signed by " + part("/Name") if part("/Name") else "signed",
+            "-".join(when.groups()) if when else "",
+            "reason: " + part("/Reason") if part("/Reason") else ""]
+    return ", ".join(b for b in bits if b) + " (signature not verified)"
+
+
 def _fields(reader):
     """§3 pass 5: AcroForm fields that carry a value → [(name, value)]."""
     out = []
     for name, f in (reader.get_fields() or {}).items():
         v = f.get("/V") if hasattr(f, "get") else None
-        v = str(v).strip().lstrip("/") if v is not None else ""
+        v = v.get_object() if hasattr(v, "get_object") else v
+        if isinstance(v, dict) and f.get("/FT") == "/Sig":
+            v = _signature(v)
+        elif isinstance(v, list):   # a multi-select choice
+            v = ", ".join(filter(None, map(_scalar, v)))
+        else:
+            v = _scalar(v)
         if v and v not in ("Off",):
             out.append((name, v))
     return out

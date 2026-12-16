@@ -11,6 +11,7 @@ source = { virtual = "." }
 dev = [
     { name = "componentize-py" },
     { name = "fastjsonschema" },
+    { name = "packaging" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -21,6 +22,7 @@ dev = [
 dev = [
     { name = "componentize-py", specifier = ">=0.24.0" },
     { name = "fastjsonschema", specifier = ">=2.21" },
+    { name = "packaging", specifier = ">=24" },
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.8" },
 ]

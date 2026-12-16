@@ -18,6 +18,7 @@ package = false
 dev = [
     "componentize-py>=0.24.0",
     "fastjsonschema>=2.21",
+    "packaging>=24",   # version ranges in tools/check_vendored.py
     "pytest>=8",
     "ruff>=0.8",
 ]
@@ -42,7 +43,6 @@ extend-exclude = [
     "runtime/guest/soupsieve",
     "runtime/guest/markdownify",
     "runtime/guest/pypdf",
-    "runtime/guest/six.py",
     "runtime/guest/typing_extensions.py",
 ]
 
