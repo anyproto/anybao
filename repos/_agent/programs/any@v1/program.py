@@ -4,7 +4,8 @@ Flat surface: every space-scoped function takes `spaceConfig` FIRST;
 account-level calls take none. Types, collections and properties are
 named by xKey — resolved to content ids both ways; rows come back
 xKey-nested. Errors raise `AnyError` ({code, message} from the wire);
-a bad spaceConfig is a TypeError naming the accepted forms."""
+a bad spaceConfig is a TypeError naming the accepted forms.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 __any_listing__ = "names"  # `## Tools` lists the method names (ADR-010 §3)
@@ -20,7 +21,8 @@ import re
 def _sanitize_nuls(obj):
     """Strip NUL bytes from strings before any write — anyenc/fastjson
     rejects \\x00 in JSON strings, so we guard at the write boundary.
-    Binary-ish HTTP bodies are the realistic source."""
+    Binary-ish HTTP bodies are the realistic source.
+    """
     if isinstance(obj, str):
         return obj.replace("\x00", "�") if "\x00" in obj else obj
     if isinstance(obj, dict):
@@ -46,7 +48,8 @@ def _strip_title_heading(content, title):
     name — the editor already shows the name above the body, so the
     page would open with the title twice (weaker models write it on
     nearly every create). Only the first non-blank line, only an exact
-    (case/whitespace-insensitive) match; anything else is kept."""
+    (case/whitespace-insensitive) match; anything else is kept.
+    """
     if not isinstance(content, str) or not title:
         return content, False
     m = _TITLE_HEADING.match(content)
@@ -57,7 +60,8 @@ def _strip_title_heading(content, title):
 
 def _slugify_xkey(name):
     """Stable snake_case programmatic key from a display name:
-    "Agent Memory" -> "agent_memory", "ComicBook" -> "comic_book"."""
+    "Agent Memory" -> "agent_memory", "ComicBook" -> "comic_book".
+    """
     out = []
     prev_lower = False
     for ch in str(name):
@@ -260,7 +264,8 @@ def _is_instant(v):
 def _check_time_literal(key, kind, cond):
     """Raise unless every comparable operand under `cond` is an instant.
     `cond` is a bare value or an operator dict; non-comparison
-    operators ($exists, $regex, …) are the server's business."""
+    operators ($exists, $regex, …) are the server's business.
+    """
     def bad(v):
         raise ValueError(
             f'filter key "{key}" is {kind}: compare it to an instant '
@@ -284,7 +289,8 @@ def _check_time_literal(key, kind, cond):
 def _guard_filter(filt, time_keys, kind_of=None):
     """Walk a filter (through $and/$or/$nor) checking instant keys.
     `time_keys`: set of keys that are instants; `kind_of(key)` may
-    add more (e.g. catalog-resolved datetime properties)."""
+    add more (e.g. catalog-resolved datetime properties).
+    """
     if not isinstance(filt, dict):
         return
     for k, v in filt.items():
@@ -302,7 +308,8 @@ def _error_reason(details):
     member value that must be an `any://u/<identity>` URI). The message
     alone says only that something does not fit, so the agent guessed
     for minutes. Without a `reason`, a short compact form of the
-    details is shown; the text stays bounded."""
+    details is shown; the text stays bounded.
+    """
     if not isinstance(details, dict) or not details:
         return ""
     reason = details.get("reason")
@@ -318,7 +325,8 @@ def _error_reason(details):
 class AnyError(Exception):
     """A >=400 reply, decoded from the server's error envelope
     `{"error": {"code", "message"}}` — message relayed verbatim, plus
-    a client-side recovery hint for known codes."""
+    a client-side recovery hint for known codes.
+    """
 
     def __init__(self, status, code, message, details=None):
         self.status = status
@@ -421,7 +429,8 @@ def _icon_v2(assignment):
 def _format_type_icon(icon, what="type"):
     """The `icon` draft of a definition (a type or a collection) ->
     the stored string; ValueError names the shape. Lucide glyphs
-    only, never an emoji: the client's pickers show none."""
+    only, never an emoji: the client's pickers show none.
+    """
     if not isinstance(icon, dict) or not icon.get("glyph"):
         raise ValueError(f'a {what}\'s "icon" must be {_TYPE_ICON_SHAPE} — '
                          "a Lucide glyph, never an emoji")
@@ -440,7 +449,8 @@ def _format_type_icon(icon, what="type"):
 def _format_object_icon(icon):
     """An object's `icon` draft -> the stored `any.icon` value: an emoji
     (icon:v2) or the picture's file link verbatim; None clears. A
-    string draft is the emoji."""
+    string draft is the emoji.
+    """
     if icon is None:
         return ""
     if isinstance(icon, str):
@@ -499,7 +509,8 @@ _NO_VALUE = object()   # a value that does not convert to the new kind
 def _convert_value(v, kind):
     """A stored property value as the same fact in another `kind`,
     or _NO_VALUE when it has no honest reading there (the caller
-    reports it; nothing is guessed)."""
+    reports it; nothing is guessed).
+    """
     is_num = isinstance(v, (int, float)) and not isinstance(v, bool)
     if kind == "string":
         if isinstance(v, str):
@@ -563,7 +574,8 @@ def _lexid_after(pos):
 def _assign_handles(props):
     """Stamp `handle` on every property row (ADR-027 §4): the xKey when
     present and unique on the type, else the name; a true duplicate is
-    suffixed with its id so no two handles collide."""
+    suffixed with its id so no two handles collide.
+    """
     xk_count = {}
     for p in props:
         xk = p.get("xKey")
@@ -629,7 +641,8 @@ def _prop_sort_key(p):
 def _link_object_id(v):
     """The object id inside any accepted link spelling, or None: a bare
     id, `any://<id>`, legacy `any://<sid>/<id>`, typed `any://o/<sid>/
-    <id>`, or a row/stub dict carrying `id`."""
+    <id>`, or a row/stub dict carrying `id`.
+    """
     if isinstance(v, dict):
         return v.get("id") or v.get("objectId")
     if not isinstance(v, str):
@@ -670,7 +683,8 @@ def _public(kind, scoped=True, listed=True, label=None):
     (ADR-010 §1): harness plumbing other programs call, not the model.
     `label` is how the call reads to a person while it runs (ADR-034 §3):
     a template over the PUBLIC arguments (`{object_id}` is `{object}`,
-    `{spaceConfig}` is `{space}`; a dotted path reaches into one)."""
+    `{spaceConfig}` is `{space}`; a dotted path reaches into one).
+    """
     def mark(method):
         method.__any_public__ = (kind, scoped, listed, label)
         return method
@@ -682,7 +696,8 @@ def _undefined_side(path, unwind):
     (`any.type`, or each of `any.collections`) that no definition row
     of the space carries, with their object counts. A definition is a
     row of the same index, so the lookup joins the index on itself;
-    the built-ins (`page`, `bin`, the markers) are not content ids."""
+    the built-ins (`page`, `bin`, the markers) are not content ids.
+    """
     return ([{"$unwind": "$" + path}] if unwind else []) + [
         {"$group": {"_id": "$" + path, "objects": {"$count": {}}}},
         {"$match": {"id": {"$regex": "^bafy"}}},
@@ -820,7 +835,8 @@ class _Client:
         """A short object id → the full id, with one read: the server
         resolves the head within the space and answers its 404 / 409
         (`object.ambiguous_id`, with the candidates) as for any request.
-        A full id, and anything that is not a short id, passes as it is."""
+        A full id, and anything that is not a short id, passes as it is.
+        """
         if not self._is_short_object_id(oid):
             return oid
         row = self._call("get", f"/v1/spaces/{space}/objects/{oid}")
@@ -843,7 +859,8 @@ class _Client:
     def _link_issue(self, uri):
         """Why a reader could not resolve `uri` — None when its shape is
         fine. Typed links only (`any://<kind>/<spaceId>/…`); the legacy
-        bare forms live in stored data and pass."""
+        bare forms live in stored data and pass.
+        """
         path = uri[len("any://"):].split("?", 1)[0].split("#", 1)[0]
         parts = path.rstrip("/").split("/")
         kind = parts[0]
@@ -888,7 +905,8 @@ class _Client:
     def _warned(result, warnings):
         """Merge link warnings into a write's result; each also prints as
         a `warning:` line so it reaches the cell digest even when the
-        call is not the cell's last expression."""
+        call is not the cell's last expression.
+        """
         if not warnings:
             return result
         if not isinstance(result, dict):
@@ -931,7 +949,8 @@ class _Client:
     def _list_defs(self, space):
         """Both definition surfaces, each row tagged `kind` ("type" |
         "collection"); one handle namespace (ADR-029 §2). The meta
-        `collection` row lists on both — the type listing's copy wins."""
+        `collection` row lists on both — the type listing's copy wins.
+        """
         out, seen = [], set()
         for kind, rows in (("type", self._list_types_raw(space)),
                            ("collection", self._list_collections_raw(space))):
@@ -984,7 +1003,8 @@ class _Client:
         """The ACTIVE property definitions of an owner — a type or a
         collection. One archived in the app (`_is_archived`) is not
         among them: it has no handle, is not listed, and no read or
-        write resolves it (ADR-027 §4)."""
+        write resolves it (ADR-027 §4).
+        """
         return self._props_split(space, owner_id)[0]
 
     def _archived_props(self, space, owner_id):
@@ -993,7 +1013,8 @@ class _Client:
 
     def _find_archived(self, space, owner_id, seg):
         """The archived definition `seg` names (id, xKey or name), or
-        None; more than one match errors with the ids."""
+        None; more than one match errors with the ids.
+        """
         rows = self._archived_props(space, owner_id)
         for field in ("id", "xKey", "name"):
             hits = [p for p in rows if seg and p.get(field) == seg]
@@ -1027,7 +1048,8 @@ class _Client:
     def _resolve_def(self, space, seg, _retried=False):
         """An xKey or id on EITHER surface -> definition id (or None).
         Refreshes the catalog once on miss so a fresh definition
-        resolves."""
+        resolves.
+        """
         cat = self._catalog(space)
         if (seg in cat["by_id"] or seg in _BUILTIN_TYPE_IDS
                 or seg in _BUILTIN_COLLECTION_IDS):
@@ -1049,7 +1071,8 @@ class _Client:
         """A prop id, handle, name, or xKey under type_id -> prop id (or
         None). Tiers are tried in that order; a tier matching MORE than
         one property errors listing the candidates — never first-match
-        (any-ui's marker xKeys make `select` name several, ADR-022 §1)."""
+        (any-ui's marker xKeys make `select` name several, ADR-022 §1).
+        """
         props = self._type_props(space, type_id)
         for field in ("id", "handle", "name", "xKey"):
             hits = [p for p in props if seg and p.get(field) == seg]
@@ -1106,7 +1129,8 @@ class _Client:
 
     def _owners_of_object(self, space, object_id):
         """The object's ONE type and its collections, as ids:
-        {"type": <id or marker or None>, "collections": [ids]}."""
+        {"type": <id or marker or None>, "collections": [ids]}.
+        """
         key = (space, object_id)
         owners = self._object_owners.get(key)
         if owners is None:
@@ -1134,7 +1158,8 @@ class _Client:
     def _dataset_hosts(self, space, object_id):
         """The definitions whose datasets the object holds: its ONE type
         — or, for a definition row (`__type__` in the slot), itself: a
-        definition hosts its own datasets (the general-chat root)."""
+        definition hosts its own datasets (the general-chat root).
+        """
         t = self._owners_of_object(space, object_id)["type"]
         if t == "__type__":
             return [object_id]
@@ -1145,7 +1170,8 @@ class _Client:
         canonical or already-resolved collection passes through; a
         store KEY resolves against the datasets the object's type
         declares (ADR-029 §2), else an error naming the type and its
-        keys."""
+        keys.
+        """
         if not isinstance(dataset, str) or not dataset:
             raise ValueError("dataset must be a non-empty string (a store key)")
         if dataset in _CANONICAL_COLLECTIONS or self._is_collection(space, dataset):
@@ -1174,7 +1200,8 @@ class _Client:
         is recognised by SHAPE (a long alphanumeric content id, whatever
         its multibase prefix) — no catalog read, so hits from a foreign
         space (cross-space edges) resolve the same and the pre-wire
-        instant guard stays offline."""
+        instant guard stays offline.
+        """
         if not isinstance(collection, str) or collection in _CANONICAL_COLLECTIONS \
                 or "_" not in collection:
             return collection
@@ -1241,7 +1268,8 @@ class _Client:
         Unknown type/property keys ERROR — never silently dropped (a
         misplaced key once lost a whole batch of writes). With a write
         `ctx` (ADR-022 §2) every value is encoded against its
-        definition; None values are collected as unsets."""
+        definition; None values are collected as unsets.
+        """
         out = {}
         for gk, gv in groups.items():
             if gk in _RESERVED_GROUPS:
@@ -1287,7 +1315,8 @@ class _Client:
         §4) — choice names → keys (minting missing options; always an
         array, one unless `config.multiple`), relation names/URIs →
         `["any://<id>"]`, dates → instants, scalars kind-checked; None
-        ⇒ _UNSET. Raises ValueError naming the expected shape."""
+        ⇒ _UNSET. Raises ValueError naming the expected shape.
+        """
         fmt = _slug(pdef)
         kind = pdef.get("kind")
         handle = pdef.get("handle") or pdef.get("name") or pdef.get("id")
@@ -1341,7 +1370,8 @@ class _Client:
         """Every explicit link id must be an object of `space` (links
         are in-space references). One `$in` query for the ids not
         already known to the stub cache; a miss raises before any
-        write. Names never reach here — they resolved in-space."""
+        write. Names never reach here — they resolved in-space.
+        """
         stubs = self._stub_cache.setdefault(space, {})
         want = [i for i in ids if i not in stubs]
         if want:
@@ -1411,7 +1441,8 @@ class _Client:
         """Exact `any.name` match (then casefold-unique) within the
         relation's `relation.filter` (a JSON-text query condition) and
         `relation.targetTypes` (type xKeys); 0 or >1 hits error with
-        candidates."""
+        candidates.
+        """
         rel = _xformat(pdef).get("relation") or {}
         cand_filter = rel.get("filter")
         if isinstance(cand_filter, str) and cand_filter.strip():
@@ -1559,7 +1590,8 @@ class _Client:
         (any.*, bare `id`) pass through unchanged. An
         unresolvable head or prop ERRORS — the store answers a typo'd
         key with a silent empty set, never an error (ADR-006 §6 makes
-        both halves of that contract ours, reads like writes)."""
+        both halves of that contract ours, reads like writes).
+        """
         if not isinstance(path, str) or "." not in path:
             return path
         if path == "any.types":
@@ -1616,7 +1648,8 @@ class _Client:
         """Resolve type xKeys appearing as an `any.type` filter VALUE
         (string, list, or operator dict like {$in:[...]}) so the agent can
         filter by type xKey. An unknown handle ERRORS with the catalog —
-        forwarding it would only ever match the empty set."""
+        forwarding it would only ever match the empty set.
+        """
         if isinstance(v, str):
             if v in _DEF_MARKERS:
                 return v   # a definition marker, not a type
@@ -1630,7 +1663,8 @@ class _Client:
 
     def _resolve_collection_value(self, space, v):
         """Collection xKeys in an `any.collections` filter VALUE (a
-        membership test: scalar, $in / $nin / $all lists)."""
+        membership test: scalar, $in / $nin / $all lists).
+        """
         if isinstance(v, str):
             return self._resolve_collection_or_raise(space, v)
         if isinstance(v, list):
@@ -1663,7 +1697,8 @@ class _Client:
     def _encode_filter_value(self, space, resolved_key, cond):
         """Display forms in filter VALUES → wire (ADR-022 §3): option
         names → keys, object names/links → `any://<id>`. Never mints.
-        Only comparison operands are touched ($exists/$regex/… pass)."""
+        Only comparison operands are touched ($exists/$regex/… pass).
+        """
         if not isinstance(resolved_key, str) or "." not in resolved_key:
             return cond
         tid, _, pid = resolved_key.partition(".")
@@ -1715,7 +1750,8 @@ class _Client:
         cached catalog owns. The row-root instants (`createdAt`,
         `modifiedAt` — dicts, ADR-019) are the record's own fields,
         and the server's own groups (`chat`) have no definition:
-        neither is a group of a type or a collection."""
+        neither is a group of a type or a collection.
+        """
         by_id = self._catalog(space)["by_id"]
         return {k for r in recs if isinstance(r, dict)
                 for k, v in r.items()
@@ -1728,7 +1764,8 @@ class _Client:
         """"deleted" or "unknown" for a type / collection id that the
         catalog does not list: the server answers 410 object.deleted
         for a deleted definition, and 404 for one it does not know
-        or has not synced yet. One call for an id in a run."""
+        or has not synced yet. One call for an id in a run.
+        """
         key = (space, def_id)
         if key not in self._def_state:
             route = "collections" if kind == "collection" else "types"
@@ -1750,7 +1787,8 @@ class _Client:
         definition that is deleted, or not synced yet: a deleted
         definition leaves its id and its values on its objects, so
         such rows are a normal state, and they pass with the raw id.
-        The bound is per page, not per row (BOB-202)."""
+        The bound is per page, not per row (BOB-202).
+        """
         if not self._unknown_groups(space, recs):
             return
         self._cat_invalidate(space)
@@ -1792,7 +1830,8 @@ class _Client:
         version noise) is DROPPED — tokens the model can't use;
         normalize=False keeps it. `any.directCollections` is DROPPED
         too (ADR-029 §2, amended 2026-12-11); normalize=False keeps
-        it."""
+        it.
+        """
         if not isinstance(rec, dict):
             return rec
         cat = self._catalog(space)
@@ -1838,7 +1877,8 @@ class _Client:
     def _display_value(pdef, v):
         """Choice keys → option names (a dangling key passes through);
         relations stay `any://` strings here and are resolved in bulk
-        by _hydrate_links. Instants stay instants (ADR-019)."""
+        by _hydrate_links. Instants stay instants (ADR-019).
+        """
         if _slug(pdef) != "choice":
             return v
         opts = _options_of(pdef)
@@ -1852,7 +1892,8 @@ class _Client:
         """Replace relation values in normalized records with
         [{id, name, type, collections}] stubs (xKeys) — ONE batched $in
         query per page (cap 200 ids; the tail stays raw), memoized per
-        client."""
+        client.
+        """
         cat = self._catalog(space)
         slots = []   # (group dict, key, [uris])
         for rec in recs:
@@ -1901,7 +1942,8 @@ class _Client:
         """Deep-map user definition ids (types AND collections) -> xKeys
         anywhere in a result payload (strings, list items, dict keys/
         values). Builtins are already their own xKey; unknown strings
-        pass through untouched."""
+        pass through untouched.
+        """
         if isinstance(v, str):
             row = self._catalog(space)["by_id"].get(v)
             return (row.get("xKey") or v) if self._is_user_def(row) else v
@@ -1957,7 +1999,8 @@ class _Client:
         create objects); date/datetime take instant()/ISO/epoch and
         land as instants (dates at midnight UTC); number/boolean/
         string are kind-checked. `resolved` echoes every value that
-        changed on the way to the wire."""
+        changed on the way to the wire.
+        """
         body = dict(body or {})
         if "types" in body:
             raise ValueError(
@@ -2068,7 +2111,8 @@ class _Client:
     def _require_body(self, space, type_id):
         """A body needs the object's ONE type to declare an editor part
         (`page` does; every type bao mints does). Otherwise: an error
-        naming the type and the fix — never a silent retype."""
+        naming the type and the fix — never a silent retype.
+        """
         if not type_id or type_id == _PAGE_TYPE or type_id in _DEF_MARKERS \
                 or self._declares_body(space, [type_id]):
             return
@@ -2083,13 +2127,15 @@ class _Client:
     def _check_body(self, space, object_id):
         """The body gate for a write on an existing object: its type
         must declare the canonical editor collection (no write sets a
-        type — ADR-029 §3)."""
+        type — ADR-029 §3).
+        """
         self._require_body(space, self._owners_of_object(space, object_id)["type"])
 
     # --- the page tree (the catalog's wiki usecase — a COLLECTION) ------------
     def _wiki(self, space):
         """The wiki collection and its three property ids, set up once
-        per space per run (the catalog setup is idempotent)."""
+        per space per run (the catalog setup is idempotent).
+        """
         w = self._wiki_cache.get(space)
         if w is None:
             r = self._call("post", "/v1/catalog/wiki/setup", {"spaceId": space})
@@ -2108,7 +2154,8 @@ class _Client:
 
     def _next_tree_pos(self, space, wiki, parent):
         """A lexid after the last sibling under `parent` (the client
-        allocates positions; the server orders nothing)."""
+        allocates positions; the server orders nothing).
+        """
         wcid = wiki["collectionId"]
         rows = self._call("post", f"/v1/spaces/{space}/objects/query", {
             "filter": {f'{wcid}.{wiki["parentId"]}': parent},
@@ -2128,7 +2175,8 @@ class _Client:
         a position after the last sibling allocated; `folder=True/False` sets
         the folder flag. Its type is untouched. "Take it out of Folders" is
         `remove_from_collection(space, object_id, "wiki")`. Returns {"objectId",
-        "parentId", "pos"}."""
+        "parentId", "pos"}.
+        """
         wiki = self._wiki(space)
         wcid = wiki["collectionId"]
         if wcid not in self._owners_of_object(space, object_id)["collections"]:
@@ -2150,7 +2198,8 @@ class _Client:
 
         Rows are query_objects-shaped: each starts with `uri`, the link of
         the page. A space whose tree (Folders in the UI)
-        was never set up has none: returns []."""
+        was never set up has none: returns [].
+        """
         if not any(b.get("id") == _WIKI_BUNDLE for b in self.list_bundles(space)):
             return []
         wiki = self._wiki(space)
@@ -2180,7 +2229,8 @@ class _Client:
         partial update (value rules: see create_object — option names,
         object names, dates; `None` CLEARS a property via $unset).
         Patches go one per (type, scope). Returns {"objectId",
-        "resolved"?, "createdOptions"?, "warnings"?}."""
+        "resolved"?, "createdOptions"?, "warnings"?}.
+        """
         body = dict(body or {})
         for k in ("markdown", "body"):
             if k in body:
@@ -2220,7 +2270,8 @@ class _Client:
 
     def _split_by_scope(self, space, tid, patch):
         """One patch per declared scope — the set route takes a single
-        scope per call (data-types § Scopes)."""
+        scope per call (data-types § Scopes).
+        """
         if not patch:
             return []
         if tid in _RESERVED_GROUPS:
@@ -2238,7 +2289,8 @@ class _Client:
         One call, with no filter to build: `uri` first, then `any`
         (name, type, collections), the property groups by xKey, and
         `createdAt` / `modifiedAt`. The body is `get_markdown`.
-        `normalize=False` returns the raw wire record."""
+        `normalize=False` returns the raw wire record.
+        """
         try:
             r = self._call("get", f"/v1/spaces/{space}/objects/{object_id}")
         except AnyError as e:
@@ -2264,7 +2316,8 @@ class _Client:
         two apart: 410 object.deleted, 404). Unlisted: the note of a
         read names it (ADR-010 §8). One aggregate finds the ids that
         objects name and no definition carries, one read for each
-        such id sorts it, then one object query. Returns [objectId]."""
+        such id sorts it, then one object query. Returns [objectId].
+        """
         r = self._call("post", f"/v1/spaces/{space}/objects/aggregate",
                        {"pipeline": _UNDEFINED_PIPELINE})
         rec = ((r or {}).get("records") or [{}])[0]
@@ -2293,7 +2346,8 @@ class _Client:
 
         Removes the whole object — for records inside another object's
         dataset use modify/delete-records instead. No undo; confirm
-        the id (query/search) before deleting."""
+        the id (query/search) before deleting.
+        """
         return self._call("delete", f"/v1/spaces/{space}/objects/{object_id}")
 
     @_public('getter', label="Listing {filter.any.type} objects in {space}")
@@ -2327,7 +2381,8 @@ class _Client:
         read as `{"$date": "<RFC 3339>"}` (`ts_s(v)` → seconds) and a filter
         compares them only to `instant(seconds)` — a bare number raises here
         (server-side it would silently match every row). The space's own
-        index object (`spaceIndex` part, no `any` block) is omitted."""
+        index object (`spaceIndex` part, no `any` block) is omitted.
+        """
         unknown = set(opts) - {"filter", "sort", "limit", "offset"}
         if unknown:
             # an unvisited key (e.g. `filters=`) would make the server
@@ -2365,7 +2420,8 @@ class _Client:
         """`row` with the link of its object first: what a reply links,
         and what gives the id under `key` a handle on the wire
         (ADR-035 §5). A row with no id, or a space that is not an id,
-        passes as it is."""
+        passes as it is.
+        """
         if not (isinstance(row, dict) and isinstance(row.get(key), str)
                 and row[key] and isinstance(space, str)
                 and self._is_space_id(space)):
@@ -2380,7 +2436,8 @@ class _Client:
         An overlay/repo or your own working space, sorted by name —
         `summary` is the program's one-liner;
         for depth, `use()` it and `help(mod)`. Import one from another
-        space with `use("<alias-or-spaceId>:<name>@<version>")`."""
+        space with `use("<alias-or-spaceId>:<name>@<version>")`.
+        """
         out = []
         if self._resolve_type_seg(space, "program") is None:
             return []   # no program type = nothing was ever deployed here
@@ -2407,7 +2464,8 @@ class _Client:
         filter/sort/limit unchecked. Stamps (`createdAt`, `modifiedAt`) and
         datetime fields (`validFrom`, `periodStart`/ `periodEnd`) are instants
         `{"$date": …}`: read with `ts_s`, filter with `instant(seconds)` — a
-        bare number raises."""
+        bare number raises.
+        """
         # ADR-019 §4: stamps + declared datetime fields take instants
         # only — checked on the KEY before anything reaches the wire
         _guard_filter(opts.get("filter"),
@@ -2425,7 +2483,8 @@ class _Client:
         `body`: {objectId, dataset, records: [{id, upsert?, ops:
         [{type, path, value}]}]} — for partial ops. `dataset` is a
         store key (resolved against the object's types) or a
-        collection."""
+        collection.
+        """
         body = dict(body or {})
         if body.get("objectId") and body.get("dataset"):
             body["dataset"] = self._collection(space, body["objectId"], body["dataset"])
@@ -2443,7 +2502,8 @@ class _Client:
         store that was never declared cannot be written: keep ad-hoc
         state as object properties. For bulk ingest into an
         idRule: user dataset prefer upsert_records (idempotent, diffs
-        mutable fields server-side)."""
+        mutable fields server-side).
+        """
         return self.modify(space, {
             "objectId": object_id, "dataset": dataset,
             "records": [{"id": record_id, "upsert": True,
@@ -2464,7 +2524,8 @@ class _Client:
         code, reason}], pages} — 200 even with rejections, so CHECK
         rejections. One CRDT change per page (page_size default 500).
         The owning program declares the dataset; the host object is
-        created with that type ({"type": "<xKey>"})."""
+        created with that type ({"type": "<xKey>"}).
+        """
         body = {"objectId": object_id,
                 "dataset": self._collection(space, object_id, dataset),
                 "records": records}
@@ -2478,7 +2539,8 @@ class _Client:
 
         Tombstones: a deleted id is consumed forever (re-upserting it
         rejects with upsert.record_deleted). On deleteBy: author
-        datasets non-author deletes are dropped at apply."""
+        datasets non-author deletes are dropped at apply.
+        """
         return self._call("post", f"/v1/spaces/{space}/delete-records",
                           {"objectId": object_id,
                            "dataset": self._collection(space, object_id, dataset),
@@ -2499,7 +2561,8 @@ class _Client:
         search incomplete right now"). Nothing is persisted: running
         rows expire 45s after their last heartbeat, terminal rows
         (done/failed/cancelled) linger 60s then vanish. A server
-        without the facility 404s (request.not_found)."""
+        without the facility 404s (request.not_found).
+        """
         return self._call("get", "/v1/processes").get("processes") or []
 
     @_public('mutator', scoped=False)
@@ -2510,7 +2573,8 @@ class _Client:
         never a state change by itself (the row stays until the owner's
         terminal event or expiry). 409 process.ambiguous means several
         identities share the id — pass `identity` to pick one. The
-        index.* producers ignore cancels by design."""
+        index.* producers ignore cancels by design.
+        """
         body = {"identity": identity} if identity else {}
         return self._call("post", f"/v1/processes/{process_id}/cancel", body)
 
@@ -2538,7 +2602,8 @@ class _Client:
         running it (the new device takes over within one 10 s poll).
         Use it to tell the user which device answers right now, which
         others exist, and where to switch — never to claim from here.
-        A server without the registry 404s (request.not_found)."""
+        A server without the registry 404s (request.not_found).
+        """
         reg = self._call("get", "/v1/devices")
         me = reg.get("self")
         winner = (reg.get("active") or {}).get("bao")
@@ -2565,7 +2630,8 @@ class _Client:
         `permission`: owner/writer/reader; `status`: active, joining,
         removed, …. A one-member space is the user alone. Cached per run.
         A writer who has since left the space is not here: `get_identity`
-        still names them."""
+        still names them.
+        """
         rows = self._members_cache.get(space)
         if rows is None:
             r = self._call("get", f"/v1/spaces/{space}/members")
@@ -2585,7 +2651,8 @@ class _Client:
         Without `identity`: this account, so `permission` (owner /
         writer / reader) says what the agent may do in the space
         before it tries a write. Read fresh, not from the run's
-        roster cache."""
+        roster cache.
+        """
         try:
             r = self._call("get", f"/v1/spaces/{space}/members/"
                            + (_urlquote(identity) if identity else "me"))
@@ -2615,7 +2682,8 @@ class _Client:
         account that made the invite reads it back, so it can be
         absent. `permission` is "none": the owner picks the role
         when they accept the join request. `record_id` narrows to
-        one invite ([] when it is gone)."""
+        one invite ([] when it is gone).
+        """
         if record_id:
             try:
                 r = self._call("get", f"/v1/spaces/{space}/invites/{_urlquote(record_id)}")
@@ -2636,7 +2704,8 @@ class _Client:
         acl.forbidden). It makes the space shared, which counts
         against the plan's shared spaces (409 acl.limit_reached;
         account_limits). Give the token to the user; do not post it
-        anywhere yourself."""
+        anywhere yourself.
+        """
         return self._call("post", f"/v1/spaces/{space}/invites")
 
     @_public('mutator', label="Revoking an invite to {space}")
@@ -2644,7 +2713,8 @@ class _Client:
         """Revoke one invite (`record_id` from list_invites) or, without it, all; returns {}.
 
         Ask the user first. The token stops working; members who
-        already joined stay."""
+        already joined stay.
+        """
         tail = f"/{_urlquote(record_id)}" if record_id else ""
         return self._call("delete", f"/v1/spaces/{space}/invites{tail}")
 
@@ -2656,7 +2726,8 @@ class _Client:
         request and no approval. One for a space; a second call
         returns the same token. Owner only. Give the token to the
         user WHOLE in the reply (a shortened token opens nothing),
-        and write it in no other place: no page, no memory."""
+        and write it in no other place: no page, no memory.
+        """
         return self._call("post", f"/v1/spaces/{space}/guest-key")
 
     @_public('mutator', label="Revoking the public read link of {space}")
@@ -2665,7 +2736,8 @@ class _Client:
 
         Every guest stops receiving new content, and the old token
         is dead for good. 404 guest_key.not_found when there is
-        none."""
+        none.
+        """
         return self._call("delete", f"/v1/spaces/{space}/guest-key")
 
     @_public('mutator', scoped=False, label="Joining a space")
@@ -2675,7 +2747,8 @@ class _Client:
         A normal invite: the row reads status "joining" until the
         owner accepts. A guest token: the space loads read-only at
         once. `name` is shown to the owner with the request. 400
-        invite.invalid, 410 invite.revoked, 409 space.already_member."""
+        invite.invalid, 410 invite.revoked, 409 space.already_member.
+        """
         body = {"inviteToken": invite_token}
         if name:
             body["metadata"] = {"name": name}
@@ -2689,7 +2762,8 @@ class _Client:
 
         `space_id` is a row of list_spaces(status="joining").
         409 space.join_not_pending when the owner already answered:
-        read the row again."""
+        read the row again.
+        """
         r = self._call("post", f"/v1/spaces/{space_id}/acl/cancel-join")
         self._spaces_cache = None
         return r
@@ -2702,7 +2776,8 @@ class _Client:
         `accept=True` loads the space → its row (the
         load can continue in the background). `accept=False` hides
         the invite on every device → {}; a later accept still
-        works."""
+        works.
+        """
         if accept:
             r = self._call("post", f"/v1/spaces/{space_id}/invite/accept")
             self._spaces_cache = None
@@ -2721,7 +2796,8 @@ class _Client:
         `identity` from list_join_requests. `permission` "reader",
         "writer" or "admin" accepts with that role; None declines.
         409 acl.limit_reached = the plan has no free seat for that
-        role."""
+        role.
+        """
         if permission is None:
             return self._acl(space, "decline", {"identity": identity})
         req = next((r for r in self.list_join_requests(space)
@@ -2743,7 +2819,8 @@ class _Client:
         devices the space shows as pending until the account
         accepts it (answer_space_invite). Identities come from
         find_identities. It makes the space shared (409
-        acl.limit_reached at the plan's limit)."""
+        acl.limit_reached at the plan's limit).
+        """
         rows = []
         for a in accounts or []:
             row = {"identity": a.get("identity"), "permission": a.get("permission")}
@@ -2758,7 +2835,8 @@ class _Client:
 
         `changes`: {identity: "reader" | "writer" | "admin"}. One
         batch. The owner's role moves only with
-        transfer_ownership."""
+        transfer_ownership.
+        """
         return self._acl(space, "permissions", {"changes": [
             {"identity": i, "permission": p} for i, p in dict(changes or {}).items()]})
 
@@ -2768,7 +2846,8 @@ class _Client:
 
         `identities`: [account id]. They lose access to everything
         written from now on (the read key rotates); what they
-        already hold stays on their devices."""
+        already hold stays on their devices.
+        """
         ids = [identities] if isinstance(identities, str) else list(identities or [])
         return self._acl(space, "remove", {"identities": ids})
 
@@ -2778,7 +2857,8 @@ class _Client:
 
         `new_owner` is a member's identity. The user keeps the role
         `old_owner_permission` (admin / writer / reader). Only the
-        new owner can give it back."""
+        new owner can give it back.
+        """
         return self._acl(space, "ownership", {"newOwner": new_owner,
                                               "oldOwnerPerm": old_owner_permission})
 
@@ -2787,7 +2867,8 @@ class _Client:
         """Take the user out of a space that someone else owns → {}; ask the user first.
 
         The user loses access; the owner must add them again. The
-        owner cannot leave: transfer_ownership first."""
+        owner cannot leave: transfer_ownership first.
+        """
         r = self._acl(space, "self-remove")
         self._spaces_cache = None
         return r
@@ -2797,14 +2878,16 @@ class _Client:
         """Remove EVERY other member and every invite from the space → {}; no undo.
 
         Ask the user first, and name the members who lose access
-        (list_members). The space stays, private to the owner."""
+        (list_members). The space stays, private to the owner.
+        """
         return self._acl(space, "stop-sharing")
 
     @staticmethod
     def _with_uri(row):
         """A person row plus its `uri` (`any://u/<identity>`): the link a
         `member` property takes, and the form the model wall turns into a
-        handle (ADR-035). The bare `identity` stays for joins."""
+        handle (ADR-035). The bare `identity` stays for joins.
+        """
         if row and row.get("identity"):
             row = dict(row)
             row["uri"] = f"any://u/{row['identity']}"
@@ -2833,7 +2916,8 @@ class _Client:
         this one has met in a shared space — a chat `creator`, an object's
         `author`/`modifiedBy`, a members row's `identity`. `spaceIds` are
         the spaces shared with them (`get_space` names one). None for an
-        account never met."""
+        account never met.
+        """
         try:
             r = self._call("get", f"/v1/identities/{identity}")
         except AnyError as e:
@@ -2855,7 +2939,8 @@ class _Client:
         first, then names containing the text. Names are not unique: a
         list, empty when nobody matches. `spaceIds` are the spaces shared
         with each. Cached per run. For "who is in THIS space" use
-        `list_members`."""
+        `list_members`.
+        """
         q = (name or "").strip().casefold()
         if not q:
             return []
@@ -2876,7 +2961,8 @@ class _Client:
 
         `identity` is the account id (`GET /v1/account` → `id`), the same
         encoding as `creator` / `author` / `modifiedBy` and a members row's
-        `identity`; `name` is the account's display name."""
+        `identity`; `name` is the account's display name.
+        """
         r = self._call("get", "/v1/account")
         return self._with_uri({"identity": r.get("id"),
                                "name": (r.get("metadata") or {}).get("name")})
@@ -2884,7 +2970,8 @@ class _Client:
     # --- the account, this device, a space's private settings (parity §C10) ---
     def _raw(self, verb, path, data=None, mime=None):
         """One call whose body or reply is raw bytes → the effect reply.
-        `data` (a Blob, bytes or str) goes up as the body."""
+        `data` (a Blob, bytes or str) goes up as the body.
+        """
         payload = {"url": self._base + path}
         if data is not None:
             b = data if isinstance(data, Blob) else blob.of(data)  # noqa: F821 - guest globals
@@ -2929,7 +3016,8 @@ class _Client:
         `sharedSpaces.limit` is how many shared spaces the account
         may own. A part that the network has not answered yet is
         absent. Read it before a large upload or before sharing a
-        space."""
+        space.
+        """
         return self._call("get", "/v1/account/limits")
 
     @_public('getter', scoped=False)
@@ -2937,7 +3025,8 @@ class _Client:
         """This account's avatar → {mime, size, blob}, or None when none is set.
 
         `blob` is a handle (see file_content). 409 file.not_available
-        = the image is not on this device yet: retry later."""
+        = the image is not on this device yet: retry later.
+        """
         return self._icon("/v1/account/icon")
 
     @_public('getter', scoped=False)
@@ -2946,7 +3035,8 @@ class _Client:
 
         `identity` is an account id (a members row, a chat `creator`).
         The bytes come from that account: never run or render them as
-        a document."""
+        a document.
+        """
         return self._icon(f"/v1/identities/{_urlquote(identity)}/icon")
 
     @_public('mutator', scoped=False)
@@ -2956,7 +3046,8 @@ class _Client:
         `data`: a Blob, or bytes. A raster image (PNG, JPEG, GIF,
         WebP, …; no SVG) of at most 1 MiB: 415 account.icon_not_image,
         413 account.icon_too_large. Every contact sees the new image.
-        `data=None` removes the avatar and returns {}."""
+        `data=None` removes the avatar and returns {}.
+        """
         if data is None:
             return self._call("delete", "/v1/account/icon")
         reply = self._raw("put", "/v1/account/icon" + self._qs(name=name), data, mime)
@@ -2975,7 +3066,8 @@ class _Client:
         Off: the device stops looking for peers on the LAN within
         seconds, so sync goes through the network nodes only. The
         reply is the resulting state; it stays False while p2p is
-        off on the server."""
+        off on the server.
+        """
         return self._call("put", "/v1/local-discovery", {"enabled": bool(enabled)})
 
     @_public('getter')
@@ -2990,7 +3082,8 @@ class _Client:
         the call returns no changes and a cursor at the present: keep
         it and pass it later to get what arrived since. Only what is
         still unread is listed. For counts, read the `chat` group on
-        a chat's row. `limit` defaults to 100, capped at 1000."""
+        a chat's row. `limit` defaults to 100, capped at 1000.
+        """
         r = self._call("get", f"/v1/spaces/{space}/read-state/unread"
                        + self._qs(cursor=cursor, limit=limit))
         return {"changes": r.get("changes") or [], "cursor": r.get("cursor")}
@@ -3004,7 +3097,8 @@ class _Client:
         reads `notifyMode` ("all" / "mentions" / "none") for push
         notifications; other keys are the clients' own. Keys are
         single-level, no dots. The name, description and icon of a
-        space are not here: see patch_space."""
+        space are not here: see patch_space.
+        """
         body = {}
         if set:
             body["set"] = dict(set)
@@ -3041,7 +3135,8 @@ class _Client:
         stages are a 400 (aggregate.bad_pipeline). With object_id +
         dataset the pipeline runs over that object's dataset records
         instead — field refs are then the dataset's PLAIN keys
-        ("$internalDate"), no xKey resolution either way."""
+        ("$internalDate"), no xKey resolution either way.
+        """
         if bool(object_id) != bool(dataset):
             raise ValueError("aggregate over records takes BOTH object_id and "
                              "dataset (the object's dataset key); neither "
@@ -3065,7 +3160,8 @@ class _Client:
         so both reads agree (a skill built from aggregate's "to_do" never
         matched query_objects' "To do" — BOB-160 bench 11.2). Only when
         no stage after that `$group` reshapes `_id`; computed `_id`
-        expressions stay keys."""
+        expressions stay keys.
+        """
         if not isinstance(pipeline, list):
             return recs
         gi = max((i for i, st in enumerate(pipeline)
@@ -3096,7 +3192,8 @@ class _Client:
     def _choice_def(self, space, ref):
         """The property def behind a "$typeXKey.propXKey" ref when it is
         a choice property, else None (builtin groups, unknowns, other
-        formats)."""
+        formats).
+        """
         if not (isinstance(ref, str) and ref.startswith("$") and ref.count(".") == 1):
             return None
         head, _, tail = ref[1:].partition(".")
@@ -3114,7 +3211,8 @@ class _Client:
         unambiguous positions: $match bodies resolve like query filters
         (keys + any.type / any.collections values, unknown keys error — A4), $sort dict
         keys via _resolve_path, "$type.prop" strings under $group.
-        Value-position literals are never touched ($literal ambiguity)."""
+        Value-position literals are never touched ($literal ambiguity).
+        """
         if not isinstance(pipeline, list):
             return pipeline
         out = []
@@ -3139,7 +3237,8 @@ class _Client:
     def _resolve_field_refs(self, space, v):
         """'$typeXKey.propXKey' -> '$typeId.propId' inside $group values
         (dicts/lists recursed); reserved heads ("$any.type") and
-        single-segment refs ("$creator") pass through literal."""
+        single-segment refs ("$creator") pass through literal.
+        """
         if isinstance(v, str) and v.startswith("$") and "." in v:
             return "$" + self._resolve_path(space, v[1:])
         if isinstance(v, dict):
@@ -3173,7 +3272,8 @@ class _Client:
 
     def _hist_rows(self, space, dataset, recs):
         """History rows without the version noise; a row of `objects`
-        reads like a query_objects row."""
+        reads like a query_objects row.
+        """
         out = []
         for r in recs or []:
             if not isinstance(r, dict):
@@ -3198,7 +3298,8 @@ class _Client:
         `record_id` (needs dataset). `grouped=True` folds one author's
         consecutive changes into one entry (`groupSize` > 1). `limit`
         is capped at 200; pass the returned `cursor` for the next
-        page, None = no more. Chat messages have no history."""
+        page, None = no more. Chat messages have no history.
+        """
         ds = self._hist_dataset(space, object_id, dataset)
         r = self._call("get", f"/v1/spaces/{space}/objects/{object_id}/history"
                        + self._qs(limit=limit, cursor=cursor, author=author,
@@ -3216,7 +3317,8 @@ class _Client:
         have a history. To restore an old state, read it here and
         write it back with the normal calls: there is no revert call.
         A view that is too large raises 413 history.view_too_large:
-        pass `dataset`, or use get_record_version."""
+        pass `dataset`, or use get_record_version.
+        """
         ds = self._hist_dataset(space, object_id, dataset)
         r = self._call("get", f"/v1/spaces/{space}/objects/{object_id}/history/"
                        f"{version}" + self._qs(dataset=ds))
@@ -3232,7 +3334,8 @@ class _Client:
 
         The cheap read for one block or one store record: no whole
         view is built. `exists: False` = the record was not there
-        yet; `deleted: True` = it was deleted by then."""
+        yet; `deleted: True` = it was deleted by then.
+        """
         ds = self._hist_dataset(space, object_id, dataset)
         r = self._call("get", f"/v1/spaces/{space}/objects/{object_id}/history/"
                        f"{version}/datasets/{ds}/records/{_urlquote(record_id)}")
@@ -3252,7 +3355,8 @@ class _Client:
         [owner, property] with the keys writes take (["any", "name"],
         ["task", "status"]); in `editor_blocks` it is a block field
         (["text"]). `dataset` and `record_ids` (needs dataset) narrow
-        it."""
+        it.
+        """
         ds = self._hist_dataset(space, object_id, dataset)
         r = self._call("get", f"/v1/spaces/{space}/objects/{object_id}/history/diff"
                        + self._qs(version=version, base=base, dataset=ds,
@@ -3317,14 +3421,16 @@ class _Client:
         sits: the `<!-- any:table … -->` line after a table is its id
         (column widths hang off it), so it stays directly below that
         table. Never write one yourself; delete a table or block
-        together with its comments."""
+        together with its comments.
+        """
         return self._put_body(space, object_id, content)
 
     def _put_body(self, space, object_id, content, title=None):
         """The body write behind put_markdown / create_object: body
         gate, then the duplicate-title strip against `title` (else
         the object's name, free from the owner lookup the gate already
-        made), then the PUT."""
+        made), then the PUT.
+        """
         self._check_body(space, object_id)
         if title is None:
             title = self._object_owners.get((space, object_id), {}).get("name")
@@ -3352,7 +3458,8 @@ class _Client:
         disambiguate) / overlapping_edits. Returns PUT's {inserted,
         updated, deleted, unchanged}; a no-op edit is a clean 200. A
         mis-shaped `any://` link in a newText → `warnings` (see
-        put_markdown), which also states the body spelling."""
+        put_markdown), which also states the body spelling.
+        """
         r = self._call("patch", self._md_path(space, object_id),
                        {"edits": edits})
         texts = [e.get("newText") for e in (edits or []) if isinstance(e, dict)]
@@ -3367,7 +3474,8 @@ class _Client:
         `warnings` for a mis-shaped `any://` link (see put_markdown,
         which also states the body spelling). On an EMPTY body a
         leading `#` / `##` heading that repeats the object's name is
-        dropped, as in put_markdown (`strippedTitle: true`)."""
+        dropped, as in put_markdown (`strippedTitle: true`).
+        """
         self._check_body(space, object_id)
         # the first write of a body may open with the title too; a
         # body is read only when the content does open with it
@@ -3406,7 +3514,8 @@ class _Client:
         top level, at the end. Read blocks with query(space,
         object_id, "editor_blocks", sort=["nav.pos", "id"]). For
         ordinary writing, the markdown calls are simpler; blocks are
-        for an exact structural edit."""
+        for an exact structural edit.
+        """
         self._check_body(space, object_id)
         r = self._call("post", self._blocks_path(space, object_id), block)
         text = block.get("text") if isinstance(block, dict) else None
@@ -3422,7 +3531,8 @@ class _Client:
         Writable: type, text, style[.key], nav[.parentId|.pos]; type
         and nav cannot be unset. Tick one checkbox, retype a block,
         or move it under another parent without touching the rest of
-        the body. 404 blocks.not_found."""
+        the body. 404 blocks.not_found.
+        """
         body = {}
         if set:
             body["set"] = dict(set)
@@ -3439,7 +3549,8 @@ class _Client:
 
         Its child blocks are NOT deleted with it: delete them too
         (query editor_blocks for `nav.parentId` == the block), or they
-        stay without a parent. The object history keeps the block."""
+        stay without a parent. The object history keeps the block.
+        """
         return self._call("delete", self._blocks_path(space, object_id, block_id))
 
     # --- spaces & ui context ---------------------------------------------------
@@ -3457,7 +3568,8 @@ class _Client:
         one value lists that status: "invite_pending" (another account
         added the user: answer_space_invite), "one_to_one_pending" (a
         direct chat request: answer_direct_space), "joining" (the
-        user's own request waits: cancel_join), "deleted"."""
+        user's own request waits: cancel_join), "deleted".
+        """
         if status:
             rows = self._call("get", "/v1/spaces" + self._qs(status=status)).get("spaces", [])
             return rows if raw else [_trim_space_row(r) for r in rows]
@@ -3474,7 +3586,8 @@ class _Client:
 
         No chat id on the row: the space's chat is `general_chat(space)`.
         Sync internals are trimmed like list_spaces (`raw=True` for the
-        wire row)."""
+        wire row).
+        """
         r = self._call("get", f"/v1/spaces/{space}")
         return r if raw else _trim_space_row(r)
 
@@ -3489,7 +3602,8 @@ class _Client:
         reserved to it — no client can make another). Post there via
         `chat_send`; READ it via `query(space, chat_id,
         "chat_messages", sort=["-createdAt"], limit=n)` — never create
-        a chat object or pick one from a query. Cached per run."""
+        a chat object or pick one from a query. Cached per run.
+        """
         chat = self._chat_cache.get(space)
         if chat is None:
             chat = self._catalog_chat(space)
@@ -3524,7 +3638,8 @@ class _Client:
         returns the same id later). The space starts empty: resolve/
         create types against it before typed writes (types and xKeys
         are per-space). Check `list_spaces()` first — don't mint a
-        duplicate of an existing active space."""
+        duplicate of an existing active space.
+        """
         # no spaceType: empty = server default on every vintage (the
         # literal "anytype.space" is rejected since SDK v0.0.10)
         body = {"name": name}
@@ -3547,7 +3662,8 @@ class _Client:
         "any.onetoone"}. The rows carry the stored status pair, not
         the `status` of list_spaces: for pending rows use
         list_spaces(status=…). The key material of a row is
-        trimmed."""
+        trimmed.
+        """
         body = {k: v for k, v in opts.items() if v is not None}
         recs = self._call("post", "/v1/spaces/query", body).get("records", [])
         return [{k: v for k, v in r.items()
@@ -3562,7 +3678,8 @@ class _Client:
         space. `description=""` clears it. The owner or a writer
         can; a reader gets 403. get_space shows the change a moment
         later, not at once. The user's private settings of a space
-        are set_space_settings."""
+        are set_space_settings.
+        """
         body = {k: v for k, v in (("name", name), ("description", description),
                                   ("iconCid", icon_cid)) if v is not None}
         if not body:
@@ -3582,7 +3699,8 @@ class _Client:
         Idempotent: the same two accounts always give the same space;
         it also takes back an earlier decline. 400
         request.invalid_field for an id that does not decode, or for
-        your own."""
+        your own.
+        """
         r = self._call("post", "/v1/spaces/one-to-one", {"otherIdentity": identity})
         self._spaces_cache = None
         return _trim_space_row(r)
@@ -3594,7 +3712,8 @@ class _Client:
         Unlisted: the server's inbox does this by itself. A pending
         row appears (list_spaces(status="one_to_one_pending")),
         nothing is loaded. `display_hint`:
-        {name?, description?, iconCid?} for the UI."""
+        {name?, description?, iconCid?} for the UI.
+        """
         body = {"peerIdentity": identity}
         if display_hint:
             body["displayHint"] = dict(display_hint)
@@ -3609,7 +3728,8 @@ class _Client:
         space on this device → its space row. `accept=False`
         declines on every device of the account → {}; the request
         does not come back, and only open_direct_space reverses
-        it."""
+        it.
+        """
         if accept:
             r = self._call("post", f"/v1/spaces/{space_id}/one-to-one/accept")
             self._spaces_cache = None
@@ -3632,7 +3752,8 @@ class _Client:
         window is connected right now — not an error, nothing is
         queued. Use for "open it / show me" asks; the READ side (where
         the user already is) is the `currentUserSpace` global — the
-        view stamped on the message they sent."""
+        view stamped on the message they sent.
+        """
         data = {"spaceId": space, "source": "bao"}
         etype = "ui.open_space"
         if object_id:
@@ -3651,7 +3772,8 @@ class _Client:
         `dataview`; bao's store types; a catalog app's hidden types). The meta
         rows (any, spaceIndex, type, collection) are not listed: nothing has
         them as a type. Collections (what an object is FILED UNDER: the wiki,
-        contact, miniapp, bin, a user's tags) are `list_collections`."""
+        contact, miniapp, bin, a user's tags) are `list_collections`.
+        """
         return [t for t in self._list_types_raw(space)
                 if t.get("id") not in _SYNTHETIC_TYPES]
 
@@ -3664,7 +3786,8 @@ class _Client:
         its members carry. Included: the catalog's (`wiki`, `contact`,
         `investor`, …) and the user's; omitted: the meta row `collection` and
         the built-ins `miniapp` (the sidebar) / `bin` (the trash) — reachable by
-        name (`trash` / `restore`, `list_apps`), never listed as tags."""
+        name (`trash` / `restore`, `list_apps`), never listed as tags.
+        """
         return [c for c in self._list_collections_raw(space)
                 if c.get("id") not in _SYNTHETIC_TYPES
                 and c.get("id") not in _BUILTIN_COLLECTION_IDS]
@@ -3676,7 +3799,8 @@ class _Client:
         `type_key` is the xKey or the id. The cheap read
         when one type matters and its row may have changed in this
         run (a rename, a new icon); `list_properties` reads its
-        properties."""
+        properties.
+        """
         tid = self._resolve_type_or_raise(space, type_key)
         return self._call("get", f"/v1/spaces/{space}/types/{tid}")
 
@@ -3685,7 +3809,8 @@ class _Client:
         """One collection, read fresh → {id, xKey, name, description?, icon?, meta?, hidden?}.
 
         `collection_key` is the xKey or the id; the built-ins
-        `miniapp` and `bin` resolve too."""
+        `miniapp` and `bin` resolve too.
+        """
         cid = self._resolve_collection_or_raise(space, collection_key)
         return self._call("get", f"/v1/spaces/{space}/collections/{cid}")
 
@@ -3717,7 +3842,8 @@ class _Client:
         A property the user removed in the app (archived) is NOT listed and
         resolves nowhere; `archived=True` lists those instead (no `handle`;
         `restore_property` brings one back, `delete_property` removes it for
-        good)."""
+        good).
+        """
         tid = self._resolve_owner_or_raise(space, type_key)
         self._props_cache.pop((space, tid), None)   # a listing reads fresh
         rows = []
@@ -3742,7 +3868,8 @@ class _Client:
         namespace, ADR-029 §2): a handle held by the OTHER kind, a
         builtin, a catalog app's, or a record-root key is refused; an
         existing user definition of the same kind is returned for
-        reuse. → (row or None)."""
+        reuse. → (row or None).
+        """
         row = next((t for t in self._list_defs(space)
                     if t.get("xKey") == xkey or t.get("id") == xkey), None)
         other = "collection" if want == "type" else "type"
@@ -3853,7 +3980,8 @@ class _Client:
         objects show in the UI. Returns {"typeId", "xKey", "created",
         "addedProps": {xKey: propId}} — reference everything by xKey
         afterwards. A TAG — what an object is filed under — is
-        `create_collection`."""
+        `create_collection`.
+        """
         body = dict(body or {})
         props = body.pop("properties", None) or []
         want_body = body.pop("body", True)
@@ -3895,7 +4023,8 @@ class _Client:
 
     def _ensure_body_part(self, space, type_id):
         """Declare the editor body on a type that lacks it (the
-        default-type rule, ADR-029 §3). True when added."""
+        default-type rule, ADR-029 §3). True when added.
+        """
         if self._declares_body(space, [type_id]):
             return False
         self._call("post", f"/v1/spaces/{space}/types/{type_id}/parts", _BODY_PART)
@@ -3910,7 +4039,8 @@ class _Client:
         create_type takes (a Lucide glyph, never an emoji; the colour
         is the user's). `type_key` is the type's xKey (or id); a builtin or a
         catalog type ERRORS (their icons are the client's). Returns
-        {"typeId", "icon"}."""
+        {"typeId", "icon"}.
+        """
         value = _format_type_icon(icon)
         cat = self._catalog(space)
         tid = self._resolve_def(space, type_key)
@@ -3932,7 +4062,8 @@ class _Client:
         an existing one gets its changed name / description / slug,
         one of another kind is to be moved to that kind, and NOTHING
         is removed. → (missing drafts, [(xKey, id, sets)], [(id,
-        kind, draft)])."""
+        kind, draft)]).
+        """
         have = {p.get("xKey"): p for p in self._fetch_props(space, owner_id)}
         missing, patches, moves = [], [], []
         for p in props or []:
@@ -3989,7 +4120,8 @@ class _Client:
         the type. A view or a filter saved in the UI that names the
         old property must be set again by the user. Returns
         {"propId", "xKey", "kind", "converted", "failed":
-        [{"objectId", "value"}], "old": "removed" | "<xKey>_old"}."""
+        [{"objectId", "value"}], "old": "removed" | "<xKey>_old"}.
+        """
         if kind not in _KINDS or kind == "null":
             raise ValueError(f"kind must be one of {[k for k in _KINDS if k != 'null']}")
         tid = self._resolve_owner_or_raise(space, type_key)
@@ -4008,7 +4140,8 @@ class _Client:
         "Change a kind"): free the xKey, add the new property, copy
         the values converted, remove the old property when every
         value moved. `draft` may carry the new name, description and
-        xFormat."""
+        xFormat.
+        """
         pid = old["id"]
         xFormat = draft.get("xFormat")
         xkey = old.get("xKey") or _slugify_xkey(old.get("name") or "")
@@ -4062,7 +4195,8 @@ class _Client:
     def _unchanged(self, space, did, row, body, props):
         """What a create_* call on an EXISTING definition left as it
         is, although the draft says otherwise → the extra result keys.
-        A create never reshapes; patch_type / patch_collection do."""
+        A create never reshapes; patch_type / patch_collection do.
+        """
         out = {}
         fields = [k for k in ("name", "description", "hidden", "layout", "meta")
                   if k in body and body[k] != row.get(k)
@@ -4089,7 +4223,8 @@ class _Client:
     def _patch_def(self, space, route, did, owner_key, body):
         """The shared body of patch_type / patch_collection: the
         definition's own fields in one PATCH, then the property
-        drafts. Everything is checked before the first write."""
+        drafts. Everything is checked before the first write.
+        """
         fn = "patch_type" if route == "types" else "patch_collection"
         body = dict(body or {})
         unknown = sorted(set(body) - set(self._PATCH_KEYS[route]))
@@ -4162,7 +4297,8 @@ class _Client:
         "kindChanges": [change_property_kind results]}; read each
         `failed` list and tell the user what did not move.
         create_type is the other half: it makes a type or adds what
-        is missing, and never reshapes."""
+        is missing, and never reshapes.
+        """
         tid = self._resolve_type_or_raise(space, type_key)
         return self._patch_def(space, "types", tid, type_key, body)
 
@@ -4182,7 +4318,8 @@ class _Client:
         moves the property to that kind, nothing is removed. A
         built-in collection refuses (400 collection.registered).
         Returns {"collectionId", "xKey", "changed", "addedProps",
-        "patchedProps", "kindChanges"}."""
+        "patchedProps", "kindChanges"}.
+        """
         cid = self._resolve_collection_or_raise(space, collection_key)
         return self._patch_def(space, "collections", cid, collection_key, body)
 
@@ -4208,7 +4345,8 @@ class _Client:
         `wiki` / `contact` / …, record-root keys). Returns
         {"collectionId", "xKey", "created", "addedProps"}. File objects
         with `add_to_collection` / `{"collections": [...]}` on create;
-        list members with `{"any.collections": "<xKey>"}`."""
+        list members with `{"any.collections": "<xKey>"}`.
+        """
         body = dict(body or {})
         props = body.pop("properties", None) or []
         xkey = body.get("xKey") or _slugify_xkey(body.get("name") or "")
@@ -4248,7 +4386,8 @@ class _Client:
     def _row_root_keys(self, space):
         """The keys a record carries at its root beside the type groups:
         the SDK's stamped fields (`_ROW_ROOT_KEYS`) plus whatever the
-        space's `any` catalog reports as scope "derived"."""
+        space's `any` catalog reports as scope "derived".
+        """
         live = {p.get("id") for p in self._type_props(space, "any")
                 if p.get("scope") == "derived" and p.get("id")}
         return _ROW_ROOT_KEYS | live
@@ -4259,7 +4398,8 @@ class _Client:
         bare miniapp root — ADR-027 §5): set it up once per space per
         run when a listed type is minted. Idempotent on the server;
         best-effort here (a space that cannot install still holds the
-        type)."""
+        type).
+        """
         if space in self._collections_ready:
             return
         try:
@@ -4285,7 +4425,8 @@ class _Client:
         upsert_record / delete_records take, `fields` the record keys
         (plain, never xKey-nested), `searchScope` where c.search finds
         them. Records are not objects: read them with
-        `query(space, object_id, key, filter=…)`."""
+        `query(space, object_id, key, filter=…)`.
+        """
         try:
             tid = self._resolve_type_or_raise(space, type_or_object)
         except (ValueError, AnyError):
@@ -4489,7 +4630,8 @@ class _Client:
         different objects share no version order: sort on a declared
         field. Time fields are instants (see query). Only a dataset
         declared `shared` reads this way (list_datasets shows it);
-        the read covers what this device has synced."""
+        the read covers what this device has synced.
+        """
         coll = self._shared_collection(space, type_key, dataset)
         _guard_filter(opts.get("filter"),
                       _STAMP_KEYS | self._dataset_time_keys.get(
@@ -4507,7 +4649,8 @@ class _Client:
         keys ("$start"); `_objectId` groups by object. Count the
         events of every calendar in one call: [{"$group": {"_id":
         "$_objectId", "n": {"$count": {}}}}]. Shared datasets only
-        (see query_dataset)."""
+        (see query_dataset).
+        """
         coll = self._shared_collection(space, type_key, dataset)
         return self._call("post", f"/v1/spaces/{space}/datasets/aggregate",
                           {"dataset": coll, "pipeline": pipeline})
@@ -4534,7 +4677,8 @@ class _Client:
         supertag). Returns {"propId", "xKey"}. When a property the user removed
         in the app (archived) still holds the xKey of the name, the new one
         takes `<xKey>_2` — use the returned xKey; an explicit `xKey` an
-        archived property holds is refused."""
+        archived property holds is refused.
+        """
         tid = self._resolve_owner_or_raise(space, type_key)
         body = dict(body or {})
         self._props_cache.pop((space, tid), None)
@@ -4636,7 +4780,8 @@ class _Client:
         A `set` must hit a LEAF (never an object — containers are unset-only);
         `unset` may name a container (unsetting `xFormat.options.<key>` deletes
         the option). `type_key` is the owner — a type or a collection. Returns
-        {}."""
+        {}.
+        """
         tid = self._resolve_owner_or_raise(space, type_key)
         pid = self._resolve_prop_or_raise(space, tid, prop_key)
         body = {}
@@ -4672,7 +4817,8 @@ class _Client:
         grey yellow orange red pink purple blue ice teal green; default picked)
         and appended `pos`. Rename with `name=`, recolor with `color=`. Colors
         need not be unique across options. Returns {"key", "name", "color",
-        "created"}."""
+        "created"}.
+        """
         tid = self._resolve_owner_or_raise(space, type_key)
         pid = self._resolve_prop_or_raise(space, tid, prop_key)
         pdef = self._prop_def(space, tid, pid) or {}
@@ -4709,7 +4855,8 @@ class _Client:
         """Delete an option of a choice property (by key or name) → {key}.
 
         Values still holding the key stay as dangling keys — by design; rewrite
-        them first if that matters. Returns {"key"}."""
+        them first if that matters. Returns {"key"}.
+        """
         tid = self._resolve_owner_or_raise(space, type_key)
         pid = self._resolve_prop_or_raise(space, tid, prop_key)
         pdef = self._prop_def(space, tid, pid) or {}
@@ -4726,7 +4873,8 @@ class _Client:
 
         After the property `after` (a handle), or first when `after=""`; `None`
         = last. Re-expresses xFormat.pos for the whole type (sequential writes —
-        the server serializes schema edits). Returns {"order": [handles]}."""
+        the server serializes schema edits). Returns {"order": [handles]}.
+        """
         tid = self._resolve_owner_or_raise(space, type_key)
         pid = self._resolve_prop_or_raise(space, tid, prop_key)
         rows = sorted(self._type_props(space, tid), key=_prop_sort_key)
@@ -4758,7 +4906,8 @@ class _Client:
         the id (`list_properties(…, archived=True)` shows the archived ones).
         Only on the user's ask: they removed it. There is no opposite verb —
         removal is `delete_property`. `type_key` is the owner — a type or a
-        collection. Returns {"propId", "xKey"}."""
+        collection. Returns {"propId", "xKey"}.
+        """
         tid = self._resolve_owner_or_raise(space, type_key)
         self._props_cache.pop((space, tid), None)
         p = self._find_archived(space, tid, prop_key)
@@ -4784,7 +4933,8 @@ class _Client:
         property and what is lost, and get the user's yes, before every call.
         Reaches a property the user removed in the app (archived) too, by its
         xKey, name or id (`list_properties(…, archived=True)`). `type_key` is
-        the owner — a type or a collection. Returns {}."""
+        the owner — a type or a collection. Returns {}.
+        """
         tid = self._resolve_owner_or_raise(space, type_key)
         self._props_cache.pop((space, tid), None)
         gone = self._find_archived(space, tid, prop_key)
@@ -4802,7 +4952,8 @@ class _Client:
         (its id in `any.type`, its values under that id) and its body takes no
         more writes. So first give the objects another type (set_type) or trash
         them, unless the user wants them left as they are. No undo. Built-in
-        and catalog types refuse. Returns {}."""
+        and catalog types refuse. Returns {}.
+        """
         tid = self._resolve_type_or_raise(space, type_key)
         self._call("delete", f"/v1/spaces/{space}/types/{tid}")
         self._cat_invalidate(space)
@@ -4815,7 +4966,8 @@ class _Client:
         Deletes the DEFINITION only: its members stay, each still filed under
         the dead id with the values it held there (out of view; unfile one with
         remove_from_collection by that id). No undo. Built-in and catalog
-        collections refuse. Returns {}."""
+        collections refuse. Returns {}.
+        """
         cid = self._resolve_collection_or_raise(space, collection_key)
         self._call("delete", f"/v1/spaces/{space}/collections/{cid}")
         self._cat_invalidate(space)
@@ -4829,7 +4981,8 @@ class _Client:
         Values under the old type stay stored as orphans (and show again if the
         type comes back); the new type's body / fields apply from now on. There
         is no "unset" — every object has a type ("page" for a plain document).
-        Returns {}."""
+        Returns {}.
+        """
         tid = self._resolve_type_or_raise(space, type_key)
         self._call("post",
                    f"/v1/spaces/{space}/properties/{object_id}/type/{tid}")
@@ -4842,7 +4995,8 @@ class _Client:
 
         (a tag; a supertag's columns become writable on it). Idempotent; the
         type is untouched. Unknown collection errors with the list; a TYPE
-        handle here is refused (that is `set_type`). Returns {}."""
+        handle here is refused (that is `set_type`). Returns {}.
+        """
         cid = self._resolve_collection_or_raise(space, collection_key)
         self._call("post",
                    f"/v1/spaces/{space}/properties/{object_id}/collections/{cid}")
@@ -4855,7 +5009,8 @@ class _Client:
 
         Idempotent; the values it held under that collection stay stored (back
         in view if refiled); the type is untouched. `"wiki"` takes a page out of
-        the page tree. Returns {}."""
+        the page tree. Returns {}.
+        """
         cid = self._resolve_collection_or_raise(space, collection_key)
         self._call("delete",
                    f"/v1/spaces/{space}/properties/{object_id}/collections/{cid}")
@@ -4870,7 +5025,8 @@ class _Client:
         listing — `{"any. collections": {"$nin": ["bin"]}}` — and keeps
         everything else; the server stamps `bin.movedAt` / `movedBy`. Reversible
         (`restore`); prefer it over `delete_object`, which is permanent. Returns
-        {}."""
+        {}.
+        """
         return self.add_to_collection(space, object_id, _BIN)
 
     @_public('mutator', label="Restoring {object} in {space}")
@@ -4911,7 +5067,8 @@ class _Client:
         a successor install. `bao/v1` is the harness's own bundle:
         serve registers it in the bao space and nowhere else (memory
         lives there — `get_brain` takes no space); it is refused
-        here."""
+        here.
+        """
         if bundle_id == _BAO_BUNDLE:
             raise ValueError(
                 f"{_BAO_BUNDLE} is the harness bundle — serve registers it in "
@@ -4935,7 +5092,8 @@ class _Client:
         """The space's bundles registry rows → [{id, name, rootId, roots, losers?}].
 
         Read-only; non-empty `losers` = a resolved concurrent install whose
-        losing root may hold content."""
+        losing root may hold content.
+        """
         r = self._call("get", f"/v1/spaces/{space}/bundles")
         return r.get("bundles") or []
 
@@ -4949,7 +5107,8 @@ class _Client:
         with the records on them. No undo; a later install starts
         empty. Idempotent. A derived bundle (the general chat, bao's
         own) cannot be uninstalled. 409 bundle.not_ready while the
-        registry has not synced."""
+        registry has not synced.
+        """
         r = self._call("delete", self._bundle_path(space, bundle_id))
         self._cat_invalidate(space)
         return r
@@ -4960,7 +5119,8 @@ class _Client:
 
         404 bundle.not_found when nobody ensured it yet. The wire is a locked
         read `{bundle, synced}` — `synced` False means the registry may still be
-        arriving from peers."""
+        arriving from peers.
+        """
         r = self._call("get", self._bundle_path(space, bundle_id))
         row = r.get("bundle") if isinstance(r.get("bundle"), dict) else r
         return {**row, "synced": r.get("synced", True)}
@@ -4975,7 +5135,8 @@ class _Client:
         (`type_key`, "page" when omitted; ignored once it exists) and
         its collections, cascade-deleted with the root. Seeds are
         permanent. 409 bundle.not_ready until the winner's tree is
-        local (retryable). Cached per run."""
+        local (retryable). Cached per run.
+        """
         key = (space, bundle_id, seed)
         if key not in self._bundle_children:
             tid = self._resolve_type_or_raise(space, type_key or _PAGE_TYPE)
@@ -5000,7 +5161,8 @@ class _Client:
 
         Returns {} (idempotent). 409 bundle.loser_not_ready until the loser's
         tree has settled (retry); 409 bundle.not_loser for the winner or an
-        unclaimed root. The server never merges — merge first, resolve second."""
+        unclaimed root. The server never merges — merge first, resolve second.
+        """
         return self._call("post", self._bundle_path(space, bundle_id, "/resolve"),
                           {"loserRootId": loser_root_id})
 
@@ -5023,7 +5185,8 @@ class _Client:
     def _favorites_root(self, install=False):
         """(techSpaceId, rootId, entries collection), or None when the
         account has no favourites yet and `install` is False. The
-        install is the UI's canonical request, so the two converge."""
+        install is the UI's canonical request, so the two converge.
+        """
         if self._favorites is None:
             tech = self._tech_space()
             rows = self._call("get", f"/v1/spaces/{tech}/bundles").get("bundles") or []
@@ -5077,7 +5240,8 @@ class _Client:
 
     def _favorite_entry_id(self, space, object_id):
         """The entry id for a target: an any://o/ link verbatim, else
-        the object's canonical link in `space`."""
+        the object's canonical link in `space`.
+        """
         if isinstance(object_id, str) and object_id.startswith("any://"):
             if not _FAVORITE_LINK_RE.match(object_id):
                 raise ValueError(
@@ -5090,7 +5254,8 @@ class _Client:
 
     def _favorite_mirror(self, entry_id):
         """The display fields an entry carries so the sidebar renders it
-        without loading its space: the target's name, icon and owners."""
+        without loading its space: the target's name, icon and owners.
+        """
         m = _FAVORITE_LINK_RE.match(entry_id)
         if m.group(3):
             return {}   # a dataset record: no object row to mirror
@@ -5114,7 +5279,8 @@ class _Client:
 
     def _favorite_folder(self, fav, entries, name):
         """A live favourites folder by name (case-insensitive), created
-        at the top level when missing → its record id."""
+        at the top level when missing → its record id.
+        """
         want = name.strip().casefold()
         for e in entries:
             if (not _FAVORITE_LINK_RE.match(e.get("id") or "") and e.get("removed") is not True
@@ -5153,7 +5319,8 @@ class _Client:
         + "recordId"), "spaceId", "objectId" and the mirrored "types".
         A folder's id is `f:…`; a child's parentId names its folder, ""
         is the top level. Soft-removed entries are left out. [] when the
-        account has no favourites yet."""
+        account has no favourites yet.
+        """
         fav = self._favorites_root()
         if fav is None:
             return []
@@ -5172,7 +5339,8 @@ class _Client:
         one is used, else created at the top level. `name` overrides the
         mirrored label (a record has none). The first star installs the
         account's favourites. "Favourite / star / pin X" means this,
-        never a collection or a property."""
+        never a collection or a property.
+        """
         entry_id = self._favorite_entry_id(space, object_id)
         fav = self._favorites_root(install=True)
         entries = self._favorite_entries(fav)
@@ -5189,7 +5357,8 @@ class _Client:
 
         Soft: the entry is marked removed (the link stays re-starrable);
         the object itself is untouched. `object_id` may be an any://o/
-        link. removed False = it was not a favourite."""
+        link. removed False = it was not a favourite.
+        """
         entry_id = self._favorite_entry_id(space, object_id)
         fav = self._favorites_root()
         live = fav and [e for e in self._favorite_entries(fav, filter={"id": entry_id})
@@ -5213,7 +5382,8 @@ class _Client:
         ensured with the agent_log type + datasets on first use. Query
         turns/chunks on THIS object, never on the chat itself. The chat
         must be a bundle root (the general chat is the catalog's
-        `system:general-chat/v1`)."""
+        `system:general-chat/v1`).
+        """
         return {"objectId": self._chat_log(space, chat_id)}
 
     def _chat_log(self, space, chat_id):
@@ -5253,7 +5423,8 @@ class _Client:
         bootTokensEst, model, costUsd, fuelUsed, cells}`. seq
         absent → one past the highest id ever written, deleted rows included
         (client-assigned; safe under the ADR-015 single active writer, a
-        duplicate seq write rejects). Returns {recordIds, seq}."""
+        duplicate seq write rejects). Returns {recordIds, seq}.
+        """
         return self._append_log(space, chat_id, "agent_turns", body,
                                 search_text=True)
 
@@ -5263,7 +5434,8 @@ class _Client:
 
         Fields: `{seq?, level?, fromAgent?, summary, periodStart, periodEnd,
         fromSeq, toSeq, unitsCovered?}`. seq absent → max+1. Returns {recordIds,
-        seq}."""
+        seq}.
+        """
         return self._append_log(space, chat_id, "agent_chunks", body)
 
     def _append_log(self, space, chat_id, dataset, body, search_text=False):
@@ -5304,7 +5476,8 @@ class _Client:
         NAME or missing ships as written and is reported under `warnings` (and
         printed) — the chip/download it renders is dead until the text is fixed.
         The chat you are answering in takes progress bubbles only (`agent.done:
-        false`): your reply is posted there for you."""
+        false`): your reply is posted there for you.
+        """
         if (space, chat_id) == _ANSWERING and not (
                 isinstance(body, dict) and (body.get("agent") or {}).get("done") is False):
             raise ValueError(
@@ -5328,7 +5501,8 @@ class _Client:
         messages only (403 chat.not_author; 404 chat.not_found): the
         ones you posted and the ones the user typed. Edit a message
         the user typed only when they ask. The text is required, at
-        most 32 KiB; link warnings as in chat_send."""
+        most 32 KiB; link warnings as in chat_send.
+        """
         r = self._call("patch", self._msg_path(space, chat_id, message_id),
                        {"text": text})
         return self._warned(r, self._link_warnings(text))
@@ -5339,7 +5513,8 @@ class _Client:
 
         Own messages only (403 chat.not_author). The message goes for
         every member. Delete a message the user typed only when they
-        ask for exactly that."""
+        ask for exactly that.
+        """
         return self._call("delete", self._msg_path(space, chat_id, message_id))
 
     @_public('mutator', label="Reacting to a message in {space}")
@@ -5350,7 +5525,8 @@ class _Client:
         shows as the USER's own (the agent has no identity of its
         own), on any member's message. `emoji` is one emoji, at most
         64 bytes (400 chat.emoji_invalid). Read the result on the
-        message's `reactions`."""
+        message's `reactions`.
+        """
         return self._call("post", self._msg_path(space, chat_id, message_id,
                                                  "/reactions/" + _urlquote(emoji)))
 
@@ -5363,7 +5539,8 @@ class _Client:
         reactions on that one message instead. Forward only: nothing
         marks a message unread again. The user's unread badges drop
         on every device, so do it when the user asks or when you have
-        told them what the messages say."""
+        told them what the messages say.
+        """
         if message_id is None:
             if reactions:
                 raise ValueError("reactions=True needs the message_id whose "
@@ -5423,7 +5600,8 @@ class _Client:
         property matched, as xKeys, under the type or a collection) —
         resolved in ONE batch query. Pass
         enrich=False to skip the extra query when you only need
-        objectIds."""
+        objectIds.
+        """
         if kw:   # A18: the guessed types= kwarg gets a redirect, not a bare TypeError
             raise TypeError(
                 f"search() got unexpected keyword(s) {sorted(kw)} — the "
@@ -5486,7 +5664,8 @@ class _Client:
         `search.scope` adds its own (`email` for synced mail, `agent`/`history`
         for bao's memory and turns). `search(space, q)` with no `scopes` covers
         ALL of them; pass a subset to narrow. Costs one datasets listing + one
-        call per declaring type."""
+        call per declaring type.
+        """
         scopes = set(self._FIXED_SCOPES)
         rows = self._call("get", f"/v1/spaces/{space}/datasets").get("datasets", [])
         owners = sorted({o for r in rows if r.get("module") == "records"
@@ -5502,7 +5681,8 @@ class _Client:
         """Add `title` + `type` to each search hit in place, best-effort:
         one $in query resolves object names/types, the catalog maps the
         one type to its display name. Never raises — enrichment is
-        additive, a failure leaves the raw hits untouched."""
+        additive, a failure leaves the raw hits untouched.
+        """
         ids = list({h["objectId"] for h in hits if h.get("objectId")})
         if not ids:
             return
@@ -5545,7 +5725,8 @@ class _Client:
 
     def _edges(self, space, rows):
         """`_edge` over a list, less the references that sit in a
-        property archived in the app — the user no longer sees them."""
+        property archived in the app — the user no longer sees them.
+        """
         out = []
         for e in rows or []:
             src = e.get("source") or {}
@@ -5563,7 +5744,8 @@ class _Client:
         recordId?, kind, type?, prop?, spaceId?, target}`: the link of
         the referencing object and its id, where the reference sits (a
         block, a message, a record, or a property value: `prop` as
-        "typeXKey.propXKey"), and the target URI. Ids read as xKeys where the catalog knows them."""
+        "typeXKey.propXKey"), and the target URI. Ids read as xKeys where the catalog knows them.
+        """
         src = e.get("source") or {}
         out = {"objectId": src.get("objectId"), "kind": e.get("kind"),
                "target": (e.get("target") or {}).get("uri")}
@@ -5600,7 +5782,8 @@ class _Client:
         for a relation value), spaceId? (when foreign)}`. Edges come from editor
         blocks, chat messages, and relation / markdown properties; the index
         catches up a few hundred ms after a write. 409 index.disabled when the
-        search index is off."""
+        search index is off.
+        """
         r = self._call("get", f"/v1/spaces/{space}/objects/{object_id}/backlinks")
         out = {"object": self._edges(space, r.get("object")),
                "parts": self._edges(space, r.get("parts"))}
@@ -5613,7 +5796,8 @@ class _Client:
         """What this object links TO → [edge] (the backlinks edge shape).
 
         The forward edges out of its blocks, messages, records and relation
-        values → [edge] (the backlinks edge shape; `objectId` is this object)."""
+        values → [edge] (the backlinks edge shape; `objectId` is this object).
+        """
         r = self._call("get", f"/v1/spaces/{space}/objects/{object_id}/links")
         return self._edges(space, r.get("links"))
 
@@ -5623,7 +5807,8 @@ class _Client:
 
         Returns [{spaceId, object: [edge], parts: [edge]}]. `target_uri` is the
         GLOBAL form: `any://o/<spaceId>/<objectId>` (also `any://m/…` for a
-        member, `any://f/…` for a file); `(space, object_id)` works too."""
+        member, `any://f/…` for a file); `(space, object_id)` works too.
+        """
         if object_id is not None:
             sp = target_uri
             if isinstance(sp, dict):
@@ -5663,7 +5848,8 @@ class _Client:
         """Every registry id a space may hold for `bundle`: its own and
         the ones it supersedes — one step, a superseded bundle supersedes
         nothing (any docs/28-well-known-bundles.md § Superseding); a space
-        keeps the shape it was set up with for life."""
+        keeps the shape it was set up with for life.
+        """
         return [bundle.get("id")] + [s for s in bundle.get("supersedes") or []
                                      if isinstance(s, str)]
 
@@ -5671,13 +5857,15 @@ class _Client:
     def _sidebar_bundle(usecase_row):
         """The bundle whose root is the app's sidebar entry — it declares
         `miniapp`; None for a building block (people, contact, …) the
-        UI never draws as a tile."""
+        UI never draws as a tile.
+        """
         return next((b for b in usecase_row.get("bundles") or []
                      if isinstance(b, dict) and b.get("id") and "miniapp" in b), None)
 
     def _sidebar_rows(self, space):
         """The sidebar: `miniapp` carriers minus the bin, in `miniapp.pos`
-        order (ADR-029 §6) — hidden rows included; raw rows."""
+        order (ADR-029 §6) — hidden rows included; raw rows.
+        """
         return self.query_objects(
             space, normalize=False,
             filter={"$and": [{"any.collections": _MINIAPP},
@@ -5693,7 +5881,8 @@ class _Client:
         rule (any-ui `space-apps.ts`): installed = every bundle (or one it
         supersedes) is in the registry; on = installed AND its sidebar
         root is not `miniapp.hidden`. A building block is on when
-        installed. On a fork the registry's winner is the root."""
+        installed. On a fork the registry's winner is the root.
+        """
         bundles = [b for b in usecase_row.get("bundles") or []
                    if isinstance(b, dict) and b.get("id")]
         installed = bool(bundles) and all(
@@ -5720,7 +5909,8 @@ class _Client:
         now the UI manages Mini apps in the home space only — the one
         the user sees at the root of the sidebar, never as "a space" —
         so a write to any other space is refused, not silently done
-        where the user could not undo it."""
+        where the user could not undo it.
+        """
         home = self.bao_space()
         if space is None:
             return home
@@ -5733,7 +5923,8 @@ class _Client:
 
     def _set_miniapp(self, space, root_id, patch):
         """A `miniapp` value on a sidebar root — the collection's own
-        set route (any docs/03-api.md § Built-in collections)."""
+        set route (any docs/03-api.md § Built-in collections).
+        """
         self._call("post", f"/v1/spaces/{space}/properties/{root_id}/set/{_MINIAPP}",
                    {"patch": patch})
 
@@ -5745,7 +5936,8 @@ class _Client:
         root and its direct requirements' are un-hidden (setup installs a
         missing dependency but never resets `hidden`, so a Contacts the
         user hid would stay hidden under a fresh CRM). Best-effort: a
-        failed write is a cosmetic gap, never a failed install."""
+        failed write is a cosmetic gap, never a failed install.
+        """
         try:
             sidebar = self._sidebar_rows(space)
         except AnyError:
@@ -5781,7 +5973,8 @@ class _Client:
         """The handles the catalog's apps bring — types (person, deal, …)
         AND collections (wiki, contact, …) — reserved: a user definition
         of either kind may not take one. One read per run; a server
-        without a catalog reserves nothing."""
+        without a catalog reserves nothing.
+        """
         try:
             usecases = self._catalog_usecases()
         except AnyError:
@@ -5820,7 +6013,8 @@ class _Client:
         `usecase` and `description` come from the server's catalog for
         its own apps (the root's own `any.description` wins when set).
         Never assume a wiki or contacts exists — read this. To offer
-        more, `list_available_apps`; to install, `setup_app`."""
+        more, `list_available_apps`; to install, `setup_app`.
+        """
         rows = self.query_objects(
             space, normalize=False,
             filter={"$and": [{"any.collections": _MINIAPP},
@@ -5858,7 +6052,8 @@ class _Client:
         `on` = it is showing — installed and its sidebar root not hidden;
         `hidden` True = the user hid it in the UI (the install stays;
         `setup_app` brings it back). `setup_app(usecase)` adds one,
-        dependencies too; the user removes one (`remove_app` says how)."""
+        dependencies too; the user removes one (`remove_app` says how).
+        """
         space = self._apps_space(space)
         registry = self._registry(space)
         sidebar = self._sidebar_rows(space)
@@ -5895,7 +6090,8 @@ class _Client:
         everything adopts. What the UI's Add does, too: a new sidebar root
         is placed at the end of the sidebar (`pos`), and the app (plus its
         direct requirements) is un-hidden when the user had hidden it
-        (`shown`) — `show=False` only installs the definitions."""
+        (`shown`) — `show=False` only installs the definitions.
+        """
         space = self._apps_space(space, write=True)
         u = self._usecase_row(usecase)
         r = self._call("post", f"/v1/catalog/{usecase}/setup", {"spaceId": space})
@@ -5930,7 +6126,8 @@ class _Client:
         objects stay, and Add brings it back whole. There is no
         uninstall. Never hide, unfile or delete an app's root yourself:
         "remove / hide / turn off <app>" means telling the user `how`.
-        `on` False = it is not showing already."""
+        `on` False = it is not showing already.
+        """
         space = self._apps_space(space, write=True)
         u = self._usecase_row(usecase)
         st = self._app_state(u, self._registry(space), self._sidebar_rows(space))
@@ -5953,7 +6150,8 @@ class _Client:
         onto a row an older writer minted hidden — the `program` /
         `agent_skill` precedent (ADR-029 §7). Idempotent; the dataset
         ensure reconciles mutable search.* leaves. Cached per run →
-        {key: collection}; a mint or heal lands in `_minted_stores`."""
+        {key: collection}; a mint or heal lands in `_minted_stores`.
+        """
         key = (space, xkey)
         if key in self._ensured_stores:
             return self._ensured_stores[key]
@@ -5988,7 +6186,8 @@ class _Client:
         this is how their body is read. Looks in the bao space first (a
         skill of your own shadows a shipped one), then the agent repo,
         then the connectors repo; a blank body never shadows. An unknown
-        name raises LookupError listing the known skills."""
+        name raises LookupError listing the known skills.
+        """
         spaces = self._skill_spaces()
         for space in spaces:
             body = self._skill_body(space, name)
@@ -6025,7 +6224,8 @@ class _Client:
         prompt and overwritten on each deploy. `_soul` is your identity:
         to change who you are, the user edits a `_soul` skill of their own
         in the working space (it shadows the shipped one; a blank body
-        does not)."""
+        does not).
+        """
         name = (name or "").strip() if isinstance(name, str) else ""
         if not name:
             raise ValueError("create_skill: name is required")
@@ -6056,7 +6256,8 @@ class _Client:
 
     def _skill_spaces(self):
         """get_skill's lookup order: the bao space, then the overlays the
-        runtime wires as `overlays.aliases` — agent, then connectors."""
+        runtime wires as `overlays.aliases` — agent, then connectors.
+        """
         order = [self._bao_space]
         try:
             aliases = effect("runtime.get", {"key": "overlays.aliases"})["value"] or {}  # noqa: F821
@@ -6071,7 +6272,8 @@ class _Client:
 
     def _skills_of(self, space):
         """[(name, objectId)] of the agent_skill objects in one space —
-        [] when the space has no skill type."""
+        [] when the space has no skill type.
+        """
         if not any((t.get("xKey") or t.get("key")) == "agent_skill"
                    for t in self.list_types(space)):
             return []
@@ -6090,7 +6292,8 @@ class _Client:
         """The bao space id — memory's only home (ADR-017 §0).
 
         Wired by the runtime (serve; `run --from-space` or a `bao.space` config
-        key); raises when this run has none."""
+        key); raises when this run has none.
+        """
         if not self._bao_space:
             raise ValueError(
                 "no bao space wired for this run (runtime.get bao.space): "
@@ -6108,7 +6311,8 @@ class _Client:
         store). `{objectId}` — deterministic, no create race. Memory has ONE
         home: the bao space (`bao_space()`); there is no per-space brain, facts
         about a space go in `context`/`tags`. The type is LISTED and the
-        object named (ADR-027 §2): a client shows the memory records."""
+        object named (ADR-027 §2): a client shows the memory records.
+        """
         space = self.bao_space()
         key = (space, "agent_brain")
         self._ensure_store(space, "agent_brain", "Agent Brain",
@@ -6127,7 +6331,8 @@ class _Client:
         """The storage collection a type's dataset lives in (`<typeId>_<key>`).
 
         For callers that address the wire themselves — every any@v1 call already
-        takes the key. None when the type declares no such dataset."""
+        takes the key. None when the type declares no such dataset.
+        """
         tid = self._resolve_type_or_raise(space, type_key)
         return next((d.get("collection") for d in self._datasets_of(space, tid)
                      if d.get("key") == dataset_key), None)
@@ -6149,7 +6354,8 @@ class _Client:
         5, salience 10, accessCount 0, validFrom now. `validFrom` is an
         instant — `instant(seconds)` (ADR-019 §2). `chatId` defaults to
         the chat the loop is answering in (`_answering_in`); a cron
-        writer passes its own, a store-wide sweep leaves it empty."""
+        writer passes its own, a store-wide sweep leaves it empty.
+        """
         f = dict(fields or {})
         if "chatId" not in f and _ANSWERING is not None:
             f["chatId"] = _ANSWERING[1]
@@ -6187,7 +6393,8 @@ class _Client:
         exactly `{salience, accessCount, confidence, importance,
         context, body, tags, edges}` — anything else (including
         source/provenance) raises; the declaration enforces the same
-        for other identities."""
+        for other identities.
+        """
         f = dict(fields or {})
         unknown = sorted(set(f) - set(_MEM_MUTABLE))
         if unknown:
@@ -6209,7 +6416,8 @@ class _Client:
     def delete_memory(self, item_id):
         """Delete a memory item by id (author-only).
 
-        The dataset's deleteBy gate."""
+        The dataset's deleteBy gate.
+        """
         brain = self.get_brain()["objectId"]
         return self.delete_records(self.bao_space(), brain,
                                    "agent_memory_items", [item_id])
@@ -6245,7 +6453,8 @@ class _Client:
         `fn(link)`, `fn(spaceConfig, fileId)`, `fn(spaceConfig, link)`.
         A FileInfo / attachment dict stands in for the link. Anything
         else is a TypeError naming the forms; a link whose space is not
-        the given one is refused rather than silently rerouted."""
+        the given one is refused rather than silently rerouted.
+        """
         forms = (f"{fn}(link) | {fn}(spaceConfig, fileId) | {fn}(spaceConfig, link)"
                  " — link is any://f/<spaceId>/<fileId>")
         if isinstance(second, dict):
@@ -6283,7 +6492,8 @@ class _Client:
 
         `object_id` narrows to one object's attachments. Files are addressed
         `any://f/<spaceId>/<fileId>` (chat attachments arrive as such lines);
-        read one with file_content / llm.read, add one with attach_file."""
+        read one with file_content / llm.read, add one with attach_file.
+        """
         q = f"?objectId={object_id}" if object_id else ""
         return self._call("get", f"/v1/spaces/{space}/files{q}").get("files", [])
 
@@ -6294,7 +6504,8 @@ class _Client:
         The windowed read for an object with MANY files: `opts` are
         filter / sort / limit / offset over the row fields (`size`,
         `id`). The rows carry no name and no mime: list_files has
-        those. An object with no file yet reads as []."""
+        those. An object with no file yet reads as [].
+        """
         body = {k: v for k, v in opts.items() if v is not None}
         try:
             r = self._call("post", f"/v1/spaces/{space}/objects/{object_id}/files/query",
@@ -6311,7 +6522,8 @@ class _Client:
 
         `durable` = safe on the network; `inflight` = the upload
         still runs; `limited` = the upload waits because the
-        account's storage is full (see account_limits)."""
+        account's storage is full (see account_limits).
+        """
         return self._call("get", f"/v1/spaces/{space}/files/stats")
 
     @_public('getter', scoped=False)
@@ -6324,7 +6536,8 @@ class _Client:
         device. Forms as file_content: `file_info(link)` or
         `file_info(spaceConfig, fileId)`. Check it before you tell
         the user that an upload is safe, or when a download answers
-        409 file.not_available."""
+        409 file.not_available.
+        """
         space, file_id, _ = self._file_target("file_info", link, file)
         info = dict(self._call("get", f"/v1/spaces/{space}/files/{file_id}"))
         st = self._call("get", f"/v1/spaces/{space}/files/{file_id}/status")
@@ -6342,7 +6555,8 @@ class _Client:
         """Fetch a file's bytes to this device in the background; returns {} (wire: 204).
 
         For a file that must open offline or fast later. file_info's
-        `cached` turns True when the fetch is done."""
+        `cached` turns True when the fetch is done.
+        """
         return self._file_op("pin_file", "pin", link, file)
 
     @_public('mutator', scoped=False)
@@ -6351,7 +6565,8 @@ class _Client:
 
         Frees local disk; the file stays in the space and downloads
         again on the next read. Refused while this device holds the
-        only copy: 409 file.not_durable."""
+        only copy: 409 file.not_durable.
+        """
         return self._file_op("offload_file", "offload", link, file)
 
     @_public('mutator', scoped=False)
@@ -6360,7 +6575,8 @@ class _Client:
 
         For a file that file_info shows as inflight or limited with
         a `lastErr`, after the cause is gone (network back, storage
-        freed)."""
+        freed).
+        """
         return self._file_op("retry_file", "retry", link, file)
 
     @_public('getter', scoped=False)
@@ -6374,7 +6590,8 @@ class _Client:
         `file_content(spaceConfig, link)` — the link's space must be that
         space. `blob` is a handle, zero bytes in the cell: pass it to
         `llm.read`, a File part, `attach_file`, an http `body=`;
-        `bytes(blob)` / `blob.text()` pull the payload in only when you must."""
+        `bytes(blob)` / `blob.text()` pull the payload in only when you must.
+        """
         space, file_id, query = self._file_target("file_content", link, file)
         url = self._base + f"/v1/spaces/{space}/files/{file_id}/content"
         if query:
@@ -6411,7 +6628,8 @@ class _Client:
         or into `chat_send` attachments. Never compose a file link yourself: its
         space segment is the space ID, and a NAME there (`any://f/ta/…`) is a
         dead link. There is no file without an object: to "create a file", pick
-        or create the object it belongs to first."""
+        or create the object it belongs to first.
+        """
         b = data if isinstance(data, Blob) else blob.of(data)  # noqa: F821 - guest globals
         if not isinstance(data, Blob) and mime:  # noqa: F821
             b = blob.from_bytes(bytes(b), mime)  # noqa: F821
@@ -6447,7 +6665,8 @@ class _Client:
         use this; to drop the whole page trash() the object. A link still
         pointing at the file is dead after this: edit the markdown that
         embeds it. Already gone → 404 file.not_found. Confirm the id with
-        list_files before deleting."""
+        list_files before deleting.
+        """
         space, file_id, _ = self._file_target("delete_file", link, file)
         return self._call("delete", f"/v1/spaces/{space}/files/{file_id}")
 
@@ -6540,7 +6759,8 @@ def _list_datasets(spaceConfig, type_key):
     where the records live — the server's name, read here and
     never composed; `key` is what query/upsert take. `invalid`
     marks a declaration that never registers or accepts data —
-    remove it (remove_dataset) and re-declare."""
+    remove it (remove_dataset) and re-declare.
+    """
     return _c()._list_dataset_defs(_space(spaceConfig), type_key)
 
 
@@ -6575,7 +6795,8 @@ def _create_dataset(spaceConfig, type_key, draft):
     `<typeId>_<key>`): write with upsert_records, read with
     query(space, object_id, "<key>") — the key resolves against
     the object's types; plain field keys in filter/sort.
-    Registered built-in types refuse (400 type.registered)."""
+    Registered built-in types refuse (400 type.registered).
+    """
     return _c().create_dataset(_space(spaceConfig), type_key, draft)
 
 
@@ -6584,7 +6805,8 @@ def _remove_dataset(spaceConfig, type_key, dataset_def_id):
 
     dataset_def_id from list_datasets. Existing record data is NOT
     cleaned up; subsequent writes drop once peers apply; the
-    search index evicts lazily."""
+    search index evicts lazily.
+    """
     return _c().remove_dataset(_space(spaceConfig), type_key, dataset_def_id)
 
 
@@ -6599,7 +6821,8 @@ def _add_dataset_field(spaceConfig, type_key, dataset_def_id, field):
     (a `required` field only gates writes from now on). The
     alternative — remove + re-declare — drops the declaration's
     pinned behaviour; adding a field keeps it. dataset_def_id from
-    list_datasets. 404 dataset.not_found when the def is gone."""
+    list_datasets. 404 dataset.not_found when the def is gone.
+    """
     return _c().add_dataset_field(_space(spaceConfig), type_key, dataset_def_id, field)
 
 
@@ -6610,7 +6833,8 @@ def _remove_dataset_field(spaceConfig, type_key, dataset_def_id, field_def_id):
     field_def_id = the `id` inside list_datasets' `fields`. Stored
     values under that key are NOT cleaned up — the key becomes an
     undeclared (any-typed) field for readers; a later add under
-    the same key re-declares it."""
+    the same key re-declares it.
+    """
     return _c().remove_dataset_field(_space(spaceConfig), type_key, dataset_def_id,
                                      field_def_id)
 
@@ -6624,7 +6848,8 @@ def _patch_dataset_field(spaceConfig, type_key, dataset_def_id, field_def_id,
     leaf). The behaviour — key, kind, shape, scope, required,
     mutableBy, stamp — is pinned: 400 dataset.immutable; change it
     by removing the field and adding another. Ids from
-    list_datasets (`id` of the def, `id` inside `fields`)."""
+    list_datasets (`id` of the def, `id` inside `fields`).
+    """
     return _c().patch_dataset_field(_space(spaceConfig), type_key, dataset_def_id,
                                     field_def_id, set, unset)
 
@@ -6640,7 +6865,8 @@ def _add_dataset_index(spaceConfig, type_key, dataset_def_id, index):
     dataset, none unique, every part pinned (replace = remove and
     add). Works on a dataset that holds records. 400
     dataset.decl_invalid on a bad draft, 409 dataset.module_owned
-    on a module dataset."""
+    on a module dataset.
+    """
     return _c().add_dataset_index(_space(spaceConfig), type_key, dataset_def_id, index)
 
 
@@ -6648,7 +6874,8 @@ def _remove_dataset_index(spaceConfig, type_key, dataset_def_id, index_def_id):
     """Remove one declared index (wire: 204) → {}.
 
     index_def_id = the `id` inside list_datasets' `indexes`. The
-    records stay; reads that used the index scan again."""
+    records stay; reads that used the index scan again.
+    """
     return _c().remove_dataset_index(_space(spaceConfig), type_key, dataset_def_id,
                                      index_def_id)
 
@@ -6673,7 +6900,8 @@ def _process_finish(process_id, body):
 
 def _named(bound):
     """A bound call as parameter-keyed kwargs — the span input shape the
-    hand-written wrappers recorded (ADR-003 §4b): `**opts` merged flat."""
+    hand-written wrappers recorded (ADR-003 §4b): `**opts` merged flat.
+    """
     out = {}
     for k, v in bound.arguments.items():
         if bound.signature.parameters[k].kind is inspect.Parameter.VAR_KEYWORD:
@@ -6694,7 +6922,8 @@ def _object_id_of(value):
     """An object link where an object id belongs is that object: the
     model holds a handle, and a handle reaches a cell as the link
     (ADR-035 §5). A record or block link, and any other text, pass as
-    they are."""
+    they are.
+    """
     m = _OBJECT_LINK.fullmatch(value)
     return m.group(1) if m else value
 
@@ -6704,7 +6933,8 @@ def _id_filter_value(cond):
     object id: the model writes the handle of a row there, and the
     handle reaches the cell as the link (ADR-035 §5). The server
     matches `id` on the id alone, so a link there matched nothing,
-    with no error."""
+    with no error.
+    """
     def one(x):
         return _object_id_of(x) if isinstance(x, str) else x
     if isinstance(cond, list):

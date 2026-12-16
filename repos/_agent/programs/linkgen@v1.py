@@ -52,7 +52,8 @@ def _save_state(c, space, brain, last_ts):
 
 def _neighbor_text(hit):
     """The matched text of a search hit, on one line and capped. The
-    server carries it in `data`; a hit without it shows its id."""
+    server carries it in `data`; a hit without it shows its id.
+    """
     text = " ".join(str(hit.get("data") or "").split())
     return text[:NEIGHBOR_CHARS] or hit.get("recordId")
 
@@ -61,7 +62,8 @@ def _target(hit):
     """What an edge to this hit points at. A memory item or a history
     record: its record id, unique in its store. Any other hit: the
     OBJECT that holds the matched record, as its link — a property or
-    block record id (`name`, a window id) names nothing by itself."""
+    block record id (`name`, a window id) names nothing by itself.
+    """
     if hit.get("scope") in ("agent", "history"):
         return hit.get("recordId")
     return hit.get("uri")
@@ -71,7 +73,8 @@ def neighbors_of(hits, item_id):
     """The hits as link candidates, best first: `{key, target, scope,
     text}`. One candidate per target (two records of one object are one
     neighbor), never the item itself; `key` (`n1`, `n2`, …) is the
-    short id the judge answers with."""
+    short id the judge answers with.
+    """
     out, seen = [], {item_id}
     for h in hits:
         target = _target(h)
@@ -101,7 +104,8 @@ def propose_links(item, neighbors, tier):
 def valid_links(proposals, targets, existing_edges, max_links):
     """Vocabulary + target allow-lists enforced in code; dedup against
     edges already on the item. `targets` maps a neighbor key to the
-    edge target it stands for."""
+    edge target it stands for.
+    """
     seen = {(e.get("to"), e.get("type")) for e in existing_edges}
     out = []
     for p in proposals:

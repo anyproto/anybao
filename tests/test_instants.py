@@ -1,5 +1,6 @@
 """ADR-019 §1/§8: the kernel's instant helpers — the only seam between
-`now()` seconds and the server's `{"$date": …}` instants."""
+`now()` seconds and the server's `{"$date": …}` instants.
+"""
 
 import pytest
 from kernelenv import load_kernel

@@ -8,7 +8,8 @@ at 25), and a header-mapped records view. Auth rides googleAuth@v1
 (one consent covers the Google family) — not-connected errors say to
 run googleAuth.connect(). Methods return {ok, ...} or {ok: False,
 error}. Every method takes account="a@b.c" (googleAuth.accounts());
-none = the default account."""
+none = the default account.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -47,7 +48,8 @@ def _quote(s):
 def _qs(params):
     """?k=v&k=v query string; list values repeat the key (?ranges=a&
     ranges=b style); None/"" skipped. The broker's `params` kwarg
-    can't repeat keys, hence guest-side assembly."""
+    can't repeat keys, hence guest-side assembly.
+    """
     parts = []
     for k, v in params.items():
         if v is None or v == "" or v == []:
@@ -62,7 +64,8 @@ def _qs(params):
 def _get(url):
     """One authed GET (Sheets or Drive base) through googleAuth's family
     request (retry on a throttle, the 403 split) → {ok, body} |
-    {ok: False, error, status?, rate_limited?}."""
+    {ok: False, error, status?, rate_limited?}.
+    """
     return _auth._request(
         url, name="Sheets",
         scope_help="the grant is likely missing the spreadsheets.readonly or "
@@ -79,7 +82,8 @@ def list_spreadsheets(page_size=None, page_token=None, query=None, account=None)
     verbatim. query is an optional name substring ANDed into the Drive
     q filter. page_size 1..1000 (default 100). Also the cheapest
     connectivity check.
-    account: the address of a connected Google account; None = the default one."""
+    account: the address of a connected Google account; None = the default one.
+    """
     q = "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false"
     if query and isinstance(query, str):
         # Escape single quotes in the name fragment per Drive query grammar.
@@ -105,7 +109,8 @@ def get_spreadsheet(spreadsheet_id, account=None):
     derived flattenings of properties.title and
     gridProperties.rowCount/columnCount (fields-masked request). No
     cell values — cheap, safe to call before reading ranges.
-    account: the address of a connected Google account; None = the default one."""
+    account: the address of a connected Google account; None = the default one.
+    """
     if not spreadsheet_id or not isinstance(spreadsheet_id, str):
         return {"ok": False, "error": "spreadsheet_id is required"}
     r = _get(_SHEETS_BASE + "/" + _quote(spreadsheet_id) + _qs({
@@ -135,7 +140,8 @@ def get_values(spreadsheet_id, range, unformatted=False, account=None):
     empty cells/rows are dropped by Google, so rows are ragged.
     unformatted=True → UNFORMATTED_VALUE (raw numbers/dates, for
     computing); default is FORMATTED_VALUE (locale display strings).
-    account: the address of a connected Google account; None = the default one."""
+    account: the address of a connected Google account; None = the default one.
+    """
     if not spreadsheet_id or not isinstance(spreadsheet_id, str):
         return {"ok": False, "error": "spreadsheet_id is required"}
     if not range or not isinstance(range, str):
@@ -160,7 +166,8 @@ def batch_get_values(spreadsheet_id, ranges, unformatted=False, account=None):
     quota. ranges is a non-empty list of A1 strings, capped at 25.
     valueRanges keeps the upstream name; each entry trims to
     {range, values}. unformatted as in get_values.
-    account: the address of a connected Google account; None = the default one."""
+    account: the address of a connected Google account; None = the default one.
+    """
     if not spreadsheet_id or not isinstance(spreadsheet_id, str):
         return {"ok": False, "error": "spreadsheet_id is required"}
     if not isinstance(ranges, list) or not ranges:
@@ -190,7 +197,8 @@ def read_sheet_as_objects(spreadsheet_id, range, header_row=None, unformatted=Fa
     to col1, col2, …), rows after it become records. Short rows pad
     against the header length (Google drops trailing empties) so keys
     never misalign. unformatted as in get_values.
-    account: the address of a connected Google account; None = the default one."""
+    account: the address of a connected Google account; None = the default one.
+    """
     got = get_values(spreadsheet_id, range, unformatted=unformatted)
     if not got["ok"]:
         return got

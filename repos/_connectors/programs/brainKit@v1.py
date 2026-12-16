@@ -57,7 +57,8 @@ def ready_hub():
     """(hub object id, datasets) of a brain Bao has set up; else not_set_up.
 
     For the brain's tools, which run outside a job and so read the hub off
-    `brain.status` rather than their trigger's args."""
+    `brain.status` rather than their trigger's args.
+    """
     try:
         status = effect("config.get", {"key": "brain.status"})["value"]  # noqa: F821
     except EffectError:  # noqa: F821 - guest global
@@ -149,7 +150,8 @@ def exclusions(space, hub, datasets):
     was last let back in (`brainSetup.include`, the list's `includedAt`),
     a person id resolved to their addresses like an exclusion is; mail
     from before it was kept out at the time and stays unread
-    (`included_after`)."""
+    (`included_after`).
+    """
     rec = hub_record(space, hub, datasets["config"], "exclusions")
     problem = exclusions_problem(rec)
     if problem is not None:
@@ -190,7 +192,8 @@ def blocklist(space, hub, datasets):
 
     `labels` are Gmail label ids, as on a synced message's `labelIds`. Setup
     seeds the list, so a missing one, or one in another shape, raises
-    blocklist_unreadable (fail closed)."""
+    blocklist_unreadable (fail closed).
+    """
     rec = hub_record(space, hub, datasets["config"], "blocklist")
     value = (rec or {}).get("value")
     if not isinstance(value, dict):
@@ -233,7 +236,8 @@ def kept_out(addr, excl, block):
 def included_after(addr, excl, at_ms):
     """True when the address, or its domain, was let back into the brain only
     after `at_ms`: a message from before was kept out when it arrived, and
-    including someone re-reads nothing already skipped."""
+    including someone re-reads nothing already skipped.
+    """
     read_from = excl.get("readFrom") or {}
     return max(read_from.get(addr, 0), read_from.get(domain_of(addr), 0)) > at_ms
 
@@ -248,7 +252,8 @@ def promise_kept_out(row, excl, block):
 
 def participant_kept_out(row, excl, block):
     """True when a synced message is under a blocklisted label or carries an
-    excluded or blocklisted participant (a noise sender is not one)."""
+    excluded or blocklisted participant (a noise sender is not one).
+    """
     if labelled_out(row, block):
         return True
     people = list(row.get("participants") or [])
@@ -259,7 +264,8 @@ def participant_kept_out(row, excl, block):
 
 def promises_kept_out(space, rows, excl, block):
     """Plain ids of the promises made to someone kept out, or whose message now
-    carries someone kept out: an exclusion added after the promise was read."""
+    carries someone kept out: an exclusion added after the promise was read.
+    """
     out, by_box = set(), {}
     for r in rows:
         rid = plain_id(r["id"])
@@ -301,7 +307,8 @@ def mailboxes(space):
 
 def model_allowed():
     """The user's consent to reading mail with a model (`brain.model`,
-    ADR-033 §3.1): True only when the row says allowed."""
+    ADR-033 §3.1): True only when the row says allowed.
+    """
     try:
         value = effect("config.get", {"key": "brain.model"})["value"]  # noqa: F821
     except EffectError:  # noqa: F821 - guest global
@@ -316,7 +323,8 @@ def normalize_ws(text):
 
 def clean_body(body, limit):
     """A mail body as a model reads it: quoted (`>`) lines dropped, each line's
-    whitespace collapsed, capped at `limit` chars."""
+    whitespace collapsed, capped at `limit` chars.
+    """
     lines = [" ".join(ln.split()) for ln in str(body or "").splitlines()
              if not ln.lstrip().startswith(">")]
     return "\n".join(ln for ln in lines if ln)[:limit]
@@ -325,7 +333,8 @@ def clean_body(body, limit):
 def parse_json(text):
     """Tolerant JSON (enrich@v1's reader): strip a ``` fence, skip prose to the
     first [ or {, tolerate trailing prose, repair invalid \\ escapes, and close
-    a length-truncated array. None when nothing parses."""
+    a length-truncated array. None when nothing parses.
+    """
     if not text:
         return None
     s = str(text).strip()
@@ -393,7 +402,8 @@ def _fact_view(fact):
 
 def person_facts(space, hub, datasets, person_id, limit=200):
     """(current facts grouped by FACT_GROUPS, proposed facts) for one person,
-    newest first; ({}, []) when the hub keeps no facts yet."""
+    newest first; ({}, []) when the hub keeps no facts yet.
+    """
     if not datasets.get("facts"):
         return {}, []
     rows = _any.query(space, hub, datasets["facts"], filter={"personId": person_id},
@@ -418,7 +428,8 @@ def person_facts(space, hub, datasets, person_id, limit=200):
 
 def ver_id(record):
     """A record's creation version (`_ver.id`): set once, lex-monotonic, exact
-    under a string `$gt` — the cursor unit for mail and chat. None if absent."""
+    under a string `$gt` — the cursor unit for mail and chat. None if absent.
+    """
     ver = record.get("_ver")
     if isinstance(ver, str):
         return ver or None
@@ -439,7 +450,8 @@ def mail_since(space, mailbox_id, cursor, limit, floor_ms=None, **filters):
     than the floor after the cursor too, and a job that read it would
     walk a year of mail. `filters` narrow the query (e.g. a sender). Rows
     come in arrival order, not by date: sort them when the date matters.
-    The cursor comes back unchanged when nothing was read."""
+    The cursor comes back unchanged when nothing was read.
+    """
     flt = dict(filters)
     if cursor:
         flt["_ver.id"] = {"$gt": cursor}
@@ -467,7 +479,8 @@ def notice(space, text, attachments=None, counts=None):
     """Post one notice to Bao's general chat under the agent's name; best-effort.
 
     A failure is printed and counted in `counts["noticeFailed"]`, never
-    raised: the records the notice announces are already written."""
+    raised: the records the notice announces are already written.
+    """
     body = {"text": text, "agent": {"name": AGENT_NAME, "done": True}}
     if attachments:
         body["attachments"] = attachments
@@ -500,7 +513,8 @@ def identity_of(uri):
 
 def person_rows(space):
     """The catalog persons an identity can be: filed under person or
-    brain_person, the first PERSON_PRELOAD of each."""
+    brain_person, the first PERSON_PRELOAD of each.
+    """
     rows = {}
     for collection in ("brain_person", "person"):
         for row in _any.query_objects(space, filter={"any.collections": collection},
@@ -520,7 +534,8 @@ def identity_candidates(persons, identity, name):
 
     The one whose brain_person.identity names it; else every person with no
     identity whose name or an alias equals `name` (case folded). A link needs
-    exactly one candidate; an exclusion holds when any is excluded."""
+    exactly one candidate; an exclusion holds when any is excluded.
+    """
     uri = identity_uri(identity)
     linked = [r["id"] for r in persons if (r.get("brain_person") or {}).get("identity") == uri]
     if linked:
@@ -540,7 +555,8 @@ def identity_person(persons, identity, name):
 
 class Identities:
     """Display names of account identities for one run: a space's member
-    rows first, then the account's identity directory."""
+    rows first, then the account's identity directory.
+    """
 
     def __init__(self):
         self.names = {}
@@ -570,7 +586,8 @@ class IdentityResolver:
       (`exclusions.identities`, brainSetup.exclude(identity=…)), else when
       any person it may be (`identity_candidates`) is excluded.
     - `person(identity)`: the one person it resolves to, or None.
-    - `candidates(identity)`: every person it may be → [person id]."""
+    - `candidates(identity)`: every person it may be → [person id].
+    """
 
     def __init__(self, space, excl, me=None, names=None):
         self.space, self.excl, self.me = space, excl, me

@@ -33,7 +33,8 @@ def _auto_attachments(text):
     (first-occurrence order, deduped, wire cap 32). Mentions (m/) and
     space links (s/) stay text-only — a chip per mention is noise.
     Kind = first path segment; a segment longer than 4 chars is a
-    legacy bare id, which always means an object (doc 19 back-compat)."""
+    legacy bare id, which always means an object (doc 19 back-compat).
+    """
     out, seen = {}, set()
     for uri in _ANY_LINK.findall(text or ""):
         kind = uri.removeprefix("any://").split("/", 1)[0]
@@ -87,7 +88,8 @@ def _minting_pipeline(run_match):
 def _span_space(value, by_name):
     """A span's spaceConfig argument → a space id, or None: a row or a
     bound global carries it, an id is itself, a name resolves through
-    the space list."""
+    the space list.
+    """
     if isinstance(value, dict):
         value = value.get("spaceId") or value.get("id")
     if not isinstance(value, str):
@@ -103,7 +105,8 @@ def _refs_touched(runs, records, replies_by_run, by_name):
     "spaceId", "fileId", "on", "name"}]` and the spaces they addressed.
     `records` are the rows of `_minting_pipeline` for those runs; a span
     counts when it ended ok. `replies_by_run`: the links each turn's
-    replies carry — the one source that is not a span."""
+    replies carry — the one source that is not a span.
+    """
     spans = {}
     for r in records:
         s = spans.setdefault((r.get("runId"), r.get("span")), {"seq": r.get("seq") or 0})
@@ -153,7 +156,8 @@ def _derive_refs(c, turns, ui_ctx):
     plus the links of their replies; names and
     types from one read per space, so a renamed object shows its new
     name and a deleted one drops out. Both are effects: a replay sees
-    the same table."""
+    the same table.
+    """
     runs = [t["traceRef"] for t in turns if t.get("traceRef")]
     replies = {}
     view_spaces = [(ui_ctx or {}).get("spaceId")]
@@ -216,7 +220,8 @@ def _refs_line(table):
     name as the text and the URI as the target, the type as a fragment
     on an object; where the thing is follows the link as plain text, so
     the link text is the name and nothing else. The loop writes uris;
-    llm@v1 renders them as handles."""
+    llm@v1 renders them as handles.
+    """
     names = {r["spaceId"]: r["name"] for r in table if r["kind"] == "space"}
     objects = {r["objectId"]: r["name"] for r in table if r["kind"] == "object"}
     entries = []
@@ -314,7 +319,8 @@ def _refs_ctx(table):
 
 def _run_touched(run, by_name):
     """What THIS run wrote, for the reply chips (ADR-035 §5a): the same
-    records the next run's refs come from, read at the end of the run."""
+    records the next run's refs come from, read at the end of the run.
+    """
     if not run:
         return []
     records = effect("trace.query", {  # noqa: F821 - guest global
@@ -327,7 +333,8 @@ def _run_touched(run, by_name):
 def _changed_chips(atts, touched):
     """The reply's attachment map plus chips for what the run changed
     and the reply did not link (ADR-035 §5a) — at most REFS_CHIP_CAP
-    more, inside the wire cap of 32."""
+    more, inside the wire cap of 32.
+    """
     linked = {a["link"].split("#", 1)[0] for a in atts.values()}
     out = dict(atts)
     added = 0
@@ -346,7 +353,8 @@ _UNKNOWN_BARE = re.compile(r"`?ref:unknown/[A-Za-z0-9]+`?")
 
 def _unsent_note(bad):
     """ADR-035 §5: the one message a final reply with an unknown ref
-    gets back, in place of being posted."""
+    gets back, in place of being posted.
+    """
     return ("[runtime: your reply was NOT sent. It links " + ", ".join(bad)
             + ". No handle of this conversation has that key, or the "
             "thing was shown to you only as an id, with no link. Write the "
@@ -359,7 +367,8 @@ def _unsent_note(bad):
 
 def _plain_unknown(text):
     """A reply that still holds an unknown ref goes out without it: the
-    link text stays, the dead target does not reach the chat."""
+    link text stays, the dead target does not reach the chat.
+    """
     if "ref:unknown/" not in (text or ""):
         return text
     return _UNKNOWN_BARE.sub("(unknown link)", _UNKNOWN_LINK.sub(r"\1", text))
@@ -368,7 +377,8 @@ def _plain_unknown(text):
 def _name_unresolved(reply, results):
     """ADR-035 §5: a handle the wall could not expand reached a cell as
     `ref:unknown/<key>`; the result of that cell says so, with the
-    handles as the model wrote them."""
+    handles as the model wrote them.
+    """
     bad = reply.get("unresolvedRefs") or []
     if not bad:
         return
@@ -484,7 +494,8 @@ def _apps_lines(c, space, ui_ctx, which=("agent space", "user's space")):
     nothing (the model can still ask). `which` picks the lines: the
     agent space's rides the system tail, the user's space's rides the
     message with its view (ADR-005 §5) — a view on the agent space
-    adds nothing."""
+    adds nothing.
+    """
     out = []
     seen = []
     for label, sid in (("agent space", space),
@@ -520,7 +531,8 @@ def _user_line(c):
     is one `me()` call away and would spend tail tokens on every run.
     Per-instance stable: the account does not change between runs, so
     the tail block stays cached; an unreadable or unnamed account
-    contributes nothing."""
+    contributes nothing.
+    """
     try:
         me = c.me()
     except Exception:  # noqa: BLE001 — a missing route is not a run failure
@@ -534,7 +546,8 @@ def _view_apps(c, space, ui_ctx):
     """The user's-space apps line for a message's view suffix (ADR-005
     §5) — after the stamp, never in the system tail: the tail sits
     ahead of the boot window, and a view change must not rewrite the
-    window's cache."""
+    window's cache.
+    """
     line = _apps_lines(c, space, ui_ctx, which=("user's space",))
     return "\n" + line.rstrip("\n") if line else ""
 
@@ -546,7 +559,8 @@ def _view(ctx):
     `{spaceId, objectId?, view?}` or None. Feeds both the view line
     (_context_suffix) and the bound `currentUserSpace` cell global
     (ADR-010 §8). Nothing is fetched: the message is the record of
-    where the user was."""
+    where the user was.
+    """
     if isinstance(ctx, dict) and ctx.get("spaceId"):
         return {k: ctx[k] for k in ("spaceId", "objectId", "view") if ctx.get(k)}
     return None
@@ -574,7 +588,8 @@ def _credential_nudge(text):
     message for THIS run and never the persisted turn, so later windows
     see "the user set a key", not a standing order to act on it. A first
     conversation gets the situation line instead (no request came
-    before)."""
+    before).
+    """
     # TODO: match on structured attachments, not on the folded line.
     # The runtime folds every chat attachment into the text as
     # `[attachment <type>: <link>]` (triggers.rs attributed_text) and the
@@ -591,7 +606,8 @@ def _first_conversation(c):
     space ships one. The reference is an on-demand skill (ADR-009 §3)
     read HERE, by the loop, for this one run: it never rides the stable
     prefix, and a user's own `welcome` shadows the shipped one. Rides the
-    llm message only; the persisted turn keeps the raw userText."""
+    llm message only; the persisted turn keeps the raw userText.
+    """
     try:
         reference = (c.get_skill("welcome") or "").strip()
     except LookupError:
@@ -606,7 +622,8 @@ def _context_suffix(ctx):
     ('here'/'this page' resolve against the view line). A message the
     client sent without a view degrades to timestamp-only. The suffix
     rides the llm message only; the persisted turn keeps the raw
-    userText."""
+    userText.
+    """
     epoch = now()  # noqa: F821 - guest global
     # the host's local zone with its offset spelled out (ADR-019 §8)
     stamp = fmt_ts(epoch, "%a %Y-%m-%d %H:%M")  # noqa: F821 - guest global
@@ -640,7 +657,8 @@ def _render_value(cell_id, meta, i, full=False):
 def _op_name(e):
     """Display name for a digest row — a span's facade name (`any.
     create_object`) or a bare effect's name (`http.post`). effects_of
-    returns both, as immediate children of the cell (ADR-001 §4d)."""
+    returns both, as immediate children of the cell (ADR-001 §4d).
+    """
     return e.get("name") or e.get("effect")
 
 
@@ -659,7 +677,8 @@ def _mock_state(e):
     """A digest row's mock state (ADR-028 §5): an effect row is `mocked`
     or `live` (its `mocked` flag); a facade span row is `mocked` when
     every inner effect was served, `live` when none, else `mixed`, from
-    the served count `mocked` over `effects`."""
+    the served count `mocked` over `effects`.
+    """
     if e.get("effect"):
         return "mocked" if e.get("mocked") is True else "live"
     if e.get("mockedSpan"):   # served whole at span.begin (ADR-028 §3a)
@@ -681,7 +700,8 @@ def _mock_suffix(e):
 
 def _count_effects(entries, counts):
     """A cell's immediate effects/spans → name counts (the turn's effect
-    summary; trace reads of its own history are not work done)."""
+    summary; trace reads of its own history are not work done).
+    """
     for e in entries:
         eff = e.get("effect") or ""
         if eff in _NOT_WORK or eff.startswith(_NOT_WORK_PREFIXES):
@@ -737,7 +757,8 @@ def _mock_header(entries, mock, filter_hits=None):
     including `0 of N`: a wrong glob or stale keys must be visible. A
     second line WARNS when an only/except glob matched no call in the
     cell (`filter_hits` = the span end's `mockFilter` counts): a
-    narrowing glob that matches nothing silently widens to everything."""
+    narrowing glob that matches nothing silently widens to everything.
+    """
     rows = [e for e in entries if e.get("effect") not in _TRACE_VIEWS]
     served = [e for e in rows if _mock_state(e) == "mocked"]
 
@@ -791,7 +812,8 @@ MOCK_GUARD = ("Values above came from recorded effects, not live data. Nothing m
 
 class MockArgError(ValueError):
     """The tool call's mock arguments are malformed — an is_error
-    result, never a silent live cell (ADR-028 §5)."""
+    result, never a silent live cell (ADR-028 §5).
+    """
 
 
 def _mock_spec(args):
@@ -799,7 +821,8 @@ def _mock_spec(args):
     neither — the tool's ordinary live cell. A `mock` that is not an
     object (a JSON string, a list) or a `mockref` that is not a string
     raises MockArgError: dropping it would run the cell live under a
-    request for recorded effects."""
+    request for recorded effects.
+    """
     mock = args.get("mock")
     ref = args.get("mockref")
     if mock is not None and not isinstance(mock, dict):
@@ -829,7 +852,8 @@ _SIG_ERROR = re.compile(r"\b([a-z_][a-z0-9_]*)\(\) (?:got an unexpected|got mult
 def _failed_methods(cr, entries):
     """(tool, method) pairs the cell's error points at: failed facade
     spans first, else a signature TypeError's function name matched
-    against the loaded tools."""
+    against the loaded tools.
+    """
     out = []
     for e in entries:
         name = e.get("name") or ""
@@ -851,7 +875,8 @@ def _failed_methods(cr, entries):
 
 def _teach(cr, entries):
     """A failed tool call's doc, the first time that method fails this
-    run: the model reads the contract at the moment it got it wrong."""
+    run: the model reads the contract at the moment it got it wrong.
+    """
     err = cr.get("error") or {}
     if err.get("type") not in _TEACH_ON or not _TOOL_SPECS:
         return []
@@ -922,7 +947,8 @@ def _tally(stats, usage):
 def _dangling(messages, reason):
     """Synthetic error results for tool calls in the last assistant
     message that never ran — the provider rejects a tool_use with no
-    tool_result at the head of the next message (ADR-005 §2)."""
+    tool_result at the head of the next message (ADR-005 §2).
+    """
     last = messages[-1] if messages else {}
     if last.get("role") != "assistant":
         return []
@@ -936,7 +962,8 @@ def _prompt_floor(messages, system, tools):
     no usage (`usage.missing`, ADR-005 §1.2): text at 3 chars per token
     (prose runs near 4, code and JSON near 3 — a floor fires the
     ceiling early, never late), a File part at a flat 1500 (an image's
-    tokens follow its pixels, not its base64)."""
+    tokens follow its pixels, not its base64).
+    """
     text = system if isinstance(system, str) else "".join(system)
     chars = len(text) + len(json.dumps(tools))
     files = 0
@@ -1008,7 +1035,8 @@ def _run_model_cells(parts, results, offered, effect_counts=None, turn=None):
     the model gets to retry. Returns the number of malformed calls.
     `effect_counts` (name → times) accumulates what the cells ran, for
     the turn record's effect summary. `turn` is the loop's turn number;
-    it rides the cell span to the run activity stream (ADR-034 §1)."""
+    it rides the cell span to the run activity stream (ADR-034 §1).
+    """
     malformed = 0
     for part in parts:
         if part["type"] != "tool_call":
@@ -1099,7 +1127,8 @@ def _run_model_cells(parts, results, offered, effect_counts=None, turn=None):
 
 def _skills_in(c, space):
     """`{name: markdown}` for the _-prefixed agent_skill objects in one
-    space. Returns {} if the skill type isn't there yet (fresh space)."""
+    space. Returns {} if the skill type isn't there yet (fresh space).
+    """
     type_id = next((t["id"] for t in c.list_types(space)
                     if (t.get("xKey") or t.get("key")) == "agent_skill"), None)
     if not type_id:
@@ -1119,7 +1148,8 @@ def _unwrap(md):
     """Soft-wrapped markdown → one line per paragraph / list item (BOB-160:
     every hard wrap and continuation indent costs tokens and says
     nothing). Fenced code, headings, tables, quotes, list items and blank
-    lines keep their own lines; sources stay wrapped for review."""
+    lines keep their own lines; sources stay wrapped for review.
+    """
     out, fence = [], False
     for line in (md or "").split("\n"):
         stripped = line.strip()
@@ -1141,7 +1171,8 @@ def _load_system_skills(c, space, code_space=None):
     overlay, user skills from the working space, merged by name — the
     working space wins (same shadowing doctrine as programs). A BLANK
     working-space body does not shadow (ADR-005 §5): an emptied `_soul`
-    falls back to the shipped identity instead of composing none."""
+    falls back to the shipped identity instead of composing none.
+    """
     code_space = code_space or space
     out = _skills_in(c, code_space)
     if code_space != space:
@@ -1155,7 +1186,8 @@ def _identity(skills):
     out of the band and rendered verbatim as the FIRST bytes of the
     system block (no heading, nothing before it). Free text: the
     harness reads no structure out of it. Capped at IDENTITY_TOKEN_CAP
-    tokens, head kept. '' when the space ships no soul."""
+    tokens, head kept. '' when the space ships no soul.
+    """
     body = (skills.pop(IDENTITY_SKILL, "") or "").strip()
     if approx_tokens(body) > IDENTITY_TOKEN_CAP:
         body = (body[:IDENTITY_TOKEN_CAP * 4].rstrip()
@@ -1165,13 +1197,15 @@ def _identity(skills):
 
 def _fingerprint(text):
     """16 hex chars of sha256 — prompt provenance (ADR-005 §5): which
-    identity / which system block produced a reply is a turn-row read."""
+    identity / which system block produced a reply is a turn-row read.
+    """
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 def _compose_skills(skills):
     """Fixed order (SYSTEM_SKILL_ORDER first, unknown _-skills sorted
-    after), each trimmed, joined by blank lines."""
+    after), each trimmed, joined by blank lines.
+    """
     known = [n for n in SYSTEM_SKILL_ORDER if n in skills]
     rest = sorted(n for n in skills if n not in SYSTEM_SKILL_ORDER)
     return "\n\n".join(skills[n].strip() for n in known + rest)
@@ -1200,7 +1234,8 @@ def _tool_listing(mod):
     A module declaring `__any_listing__ = "names"` (any@v1: used nearly
     every turn, and its help() is too big for one digest) keeps its whole
     docstring plus its method names. Both are cut from describe(), still
-    the one renderer. → (summary, section or None)."""
+    the one renderer. → (summary, section or None).
+    """
     text = describe(mod)  # noqa: F821 - guest global
     head, _, methods = text.partition("\n\nMethods:\n")
     summary = head.split("\n", 1)[0]
@@ -1221,7 +1256,8 @@ def _tool_docs(c, space, code_space=None, style="full"):
     by name — the working space wins. Sorted oldest-first (stable tools
     stay put, new tools append) so the cached prompt prefix doesn't
     churn. A tool whose source fails to load still lists — name +
-    error line — instead of sinking the whole compose."""
+    error line — instead of sinking the whole compose.
+    """
     code_space = code_space or space
     sources = ([(code_space, "agent:"), (space, "")]
                if code_space != space else [(space, "")])
@@ -1265,7 +1301,8 @@ def _tool_docs(c, space, code_space=None, style="full"):
 def _skill_rows(c, space):
     """`[(name, id, description)]` for the NON-`_` agent_skill objects of
     one space; the description is `any.description`, else the body's
-    first sentence (a deployed skill carries no description property)."""
+    first sentence (a deployed skill carries no description property).
+    """
     type_id = next((t["id"] for t in c.list_types(space)
                     if (t.get("xKey") or t.get("key")) == "agent_skill"), None)
     if not type_id:
@@ -1284,7 +1321,8 @@ def _skill_rows(c, space):
 def _first_sentence(md):
     """The first prose sentence of a skill body (headings skipped),
     whitespace-collapsed and capped — the index line of a skill that
-    names no description."""
+    names no description.
+    """
     for para in (md or "").split("\n\n"):
         text = " ".join(para.split())
         if text and not text.startswith("#"):
@@ -1301,7 +1339,8 @@ def _skill_index(c, space, code_space=None, overlays=None):
     the body stays out of the standing prompt and is read with any@v1's
     get_skill(name) when a turn needs it (ADR-009 §3, ADR-005 §5). A
     working-space skill shadows a shipped one of the same name — the
-    same precedence get_skill() looks up in."""
+    same precedence get_skill() looks up in.
+    """
     code_space = code_space or space
     order = []   # lowest precedence first: the last read wins
     for sp in ((overlays or {}).get("connectors"), code_space, space):
@@ -1326,7 +1365,8 @@ _MCP_DESC_MAX = 160
 
 def _one_sentence(text, limit=_MCP_DESC_MAX):
     """The first sentence of `text`, whitespace collapsed, at most `limit`
-    characters — cut at a word and marked with `…` (ADR-032 §5)."""
+    characters — cut at a word and marked with `…` (ADR-032 §5).
+    """
     s = " ".join(str(text or "").split())
     cuts = [i for i in (s.find(m) for m in (". ", "! ", "? ")) if i != -1]
     if cuts:
@@ -1343,7 +1383,8 @@ def _mcp_index(c, space):
     read with `tools(id)` on demand. Part of the TAIL block: a new
     server rewrites the tail's cache, never the stable prefix. The
     description is clipped here to one sentence of at most 160
-    characters, whatever the row holds."""
+    characters, whatever the row holds.
+    """
     try:
         obj = c.bundle_child(space, "bao/v1", "bao/config/v1")["objectId"]
         rows = c.query(space, obj, "agent_config")
@@ -1370,7 +1411,8 @@ def _mcp_index(c, space):
 
 def _memory_categories(c, space):
     """The category-name inventory in the brain — the write path's
-    vocabulary anchor."""
+    vocabulary anchor.
+    """
     brain = c.get_brain()   # the bao space's (ADR-017 §0) — `space` here IS it
     brain_id = brain.get("objectId") if isinstance(brain, dict) else None
     if not brain_id:
@@ -1385,7 +1427,8 @@ def _repo_inventory(c, overlays, code_space=None):
     (ADR-009 §2), the agent code overlay included as the `agent` row.
     Repo CONTENTS stay out of context — the agent browses on demand
     with `list_programs`. The program-shadowing rule rides the intro
-    (it belongs to the repo concept, not to Runtime context)."""
+    (it belongs to the repo concept, not to Runtime context).
+    """
     rows = dict(overlays or {})
     if code_space:
         rows.setdefault("agent", code_space)
@@ -1427,7 +1470,8 @@ def compose_system_parts(c, space, code_space=None, overlays=None, style="full",
     the host injects nothing. `style` is the profile's `prompt_style`;
     `identity=False` (quiet runs, ADR-008 §5) composes without the soul.
     Returns `(stable, tail, soul)` — the soul body separately so the run
-    can fingerprint it."""
+    can fingerprint it.
+    """
     skills = _load_system_skills(c, space, code_space)
     soul = _identity(skills)          # always popped: never in the band
     if not identity:

@@ -5,7 +5,8 @@
 in place — group facets, set targetObjectId, drop redundant; never
 rewrite text/source, that kills provenance. The user reviews the
 proposal OBJECT, then `apply(space, proposalId)`. Never apply before
-approval. Slow (2 LLM passes); failures return {ok: False, error}."""
+approval. Slow (2 LLM passes); failures return {ok: False, error}.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -145,7 +146,8 @@ def _parse(text):
     """Tolerant JSON: strip a ``` fence, skip leading prose to the first
     [ or {, tolerate trailing prose (raw_decode), and repair invalid \\
     escapes (markdown-escaped underscores in verbatim transcript quotes
-    produce "\\_", which is not legal JSON)."""
+    produce "\\_", which is not legal JSON).
+    """
     if not text:
         return None
     s = str(text).strip()
@@ -170,7 +172,8 @@ def _parse(text):
 
 def _cited_blocks(c, space, transcript_id):
     """The transcript's editor_blocks in document order: block-cited
-    text ("[blockId] text" per line) + the set of valid block ids."""
+    text ("[blockId] text" per line) + the set of valid block ids.
+    """
     rows = c.query(space, transcript_id, "editor_blocks",
                    sort=["nav.pos"], limit=BLOCK_LIMIT)
     lines, valid = [], set()
@@ -188,7 +191,8 @@ def _cited_blocks(c, space, transcript_id):
 def _extract_units(transcript, valid_ids):
     """LLM synthesis → knowledge units; one retry on an unparseable
     reply. Hallucinated block citations are dropped against valid_ids
-    (None = raw-text mode, nothing to check)."""
+    (None = raw-text mode, nothing to check).
+    """
     units, raw = None, ""
     for _ in range(2):
         raw = _llm(transcript, EXTRACT_SYS, EXTRACT_MAX_TOKENS)
@@ -210,7 +214,8 @@ def _extract_units(transcript, valid_ids):
 def _ground(c, space, units, transcript_id, limit):
     """Per-unit candidates from scope-basic search on the unit's clean
     English statement; the transcript itself is never a candidate.
-    Hits arrive title-enriched, so no separate name resolution."""
+    Hits arrive title-enriched, so no separate name resolution.
+    """
     grounded = {}
     for u in units:
         probe = u.get("statement") or " ".join(u.get("entities") or [])
@@ -235,7 +240,8 @@ def _ground(c, space, units, transcript_id, limit):
 
 def _type_catalog(c, space):
     """User types (+ the built-in `page`) as "xKey — name: description"
-    lines, so `new` actions name a real type; hidden types stay out."""
+    lines, so `new` actions name a real type; hidden types stay out.
+    """
     lines = []
     for t in c.list_types(space):
         if t.get("builtIn") and t.get("xKey") != "page":
@@ -254,7 +260,8 @@ def _ensure_store(c, space):
     datasets, and the per-space hub object — and return the hub's
     object id. Idempotent (create_type/_create_dataset are ensures);
     an existing hub wins and duplicates are never auto-deleted (their
-    records live on them)."""
+    records live on them).
+    """
     hub_type = c.create_type(space, {
         "name": "Enrichments", "xKey": HUB_TYPE_XKEY, "hidden": True,
         "description": "Per-space enrichment store: sourced facts in "
@@ -293,7 +300,8 @@ def analyze(space, opts=None):
     extract → ground → reconcile. opts: {transcriptId (block-cited
     sources) | transcript (raw text, no citations), limit?}. Returns
     the raw report {ok, space, transcriptId, units, grounded, actions,
-    tally} — or {ok: False, error}."""
+    tally} — or {ok: False, error}.
+    """
     opts = opts or {}
     anymod = use("any@v1")  # noqa: F821 - guest global
     llmmod = use("llm@v1")  # noqa: F821 - guest global
@@ -356,7 +364,8 @@ def propose(space, transcript_id, opts=None):
     candidates per unit (default 6)}`. Returns `{ok: True,
     proposalId, proposalLink, space, transcriptId, items, errors,
     tally}` — nothing written to target objects; you consolidate the
-    items next."""
+    items next.
+    """
     opts = opts or {}
     anymod = use("any@v1")  # noqa: F821 - guest global
     if not space:
@@ -447,7 +456,8 @@ def apply(space, proposal_id):
     rest applied. When EVERY item fails the proposal is KEPT (the
     reviewed items are the only copy) and the result is {ok: False,
     proposalDeleted: False, failures, error}. An empty/deleted/unknown
-    proposal → {ok: False, error}."""
+    proposal → {ok: False, error}.
+    """
     anymod = use("any@v1")  # noqa: F821 - guest global
     if not space:
         return {"ok": False, "error": "space required"}

@@ -396,7 +396,8 @@ def _write_status(request, state, **extra):
 
 def _checked(reply, what):
     """Raise on a per-record rejection: modify and upsert answer HTTP 200 even
-    when they refuse a record, with the refusal only in `rejections`."""
+    when they refuse a record, with the refusal only in `rejections`.
+    """
     rejected = (reply or {}).get("rejections") or []
     if rejected:
         reason = rejected[0].get("reason") or rejected[0].get("code") or "rejected"
@@ -432,7 +433,8 @@ def _trigger_anchor(bao):
 def _setup_once(bao, anchor):
     """The setup once's record — found by program and kind, not by id: a
     deleted record's id is burned, and the user can delete it from the
-    Scheduled list like any schedule."""
+    Scheduled list like any schedule.
+    """
     found = [rec for rec in _any.query(bao, anchor, TRIGGERS, limit=500)
              if rec.get("kind") == "once" and rec.get("program") == PROGRAM]
     return min(found, key=lambda r: r.get("id") or "") if found else None
@@ -442,7 +444,8 @@ def _arm(bao, request):
     """Re-arm the setup once for `request`; clearing lastRunAt is what re-arms it.
 
     The existing record is rewritten in place; a missing one is written
-    under SETUP_TRIGGER_ID, or a fresh id when that one is burned."""
+    under SETUP_TRIGGER_ID, or a fresh id when that one is burned.
+    """
     anchor = _trigger_anchor(bao)
     record = {"name": "brain setup", "kind": "once", "spec": {"at": now()},  # noqa: F821
               "program": PROGRAM, "args": {"requestedAt": request["requestedAt"]},
@@ -472,7 +475,8 @@ def _wanted_jobs(bao, hub):
     """[(job key, base id, record)] — the jobs a set-up brain runs (ADR-033 §1.4).
 
     The chat scan is off until a chat is watched (§7.1): its `enabled`
-    follows the brain.chatScan.spaces row."""
+    follows the brain.chatScan.spaces row.
+    """
     return [
         ((HEARTBEAT, None), "brain-heartbeat", {
             "name": "brain heartbeat", "kind": "cron", "spec": {"every_s": 600},
@@ -517,7 +521,8 @@ def _ensure_mail_sync(bao, anchor):
     The brain reads only Bao's copy of the mail. A gmailSync cron the user
     already runs into Bao's space is adopted; crons into other spaces are
     named and left alone. Mail sync is not a brain job: switching the brain
-    off leaves it running, since the mailbox is useful without the brain."""
+    off leaves it running, since the mailbox is useful without the brain.
+    """
     mine, other = None, []
     for rec in _any.query(bao, anchor, TRIGGERS, limit=500):
         if rec.get("program") != GMAIL_SYNC or rec.get("kind") != "cron":
@@ -551,7 +556,8 @@ def _brain_jobs(bao, anchor):
 
 def _write_job(bao, anchor, base_id, record, taken):
     """Write a missing job (or the setup once) under base_id, or a fresh id
-    when that one is used or burned."""
+    when that one is used or burned.
+    """
     rid = base_id if base_id not in taken else f"{base_id}-{int(now())}"  # noqa: F821
     try:
         _upsert(bao, anchor, TRIGGERS, rid, record, f"writing job {rid}")
@@ -573,7 +579,8 @@ def _set_enabled(bao, anchor, rid, enabled):
 
 def _ensure_jobs(bao, hub):
     """Write the missing jobs → (anchor, written); never touch an existing
-    job's `enabled`."""
+    job's `enabled`.
+    """
     anchor = _trigger_anchor(bao)
     have = _brain_jobs(bao, anchor)
     taken = {r.get("id") for recs in have.values() for r in recs}
@@ -604,7 +611,8 @@ def _disable_jobs(bao):
     """Disable every enabled brain job; remember which, for the next on run.
 
     The list is written first, so a run cut short leaves no disabled job
-    the next on run would not bring back."""
+    the next on run would not bring back.
+    """
     anchor = _trigger_anchor(bao)
     enabled = [rec["id"] for recs in _brain_jobs(bao, anchor).values() for rec in recs
                if rec.get("enabled", True)]
@@ -619,7 +627,8 @@ def _reenable_jobs(bao, anchor):
     """Re-enable exactly the jobs the last off run disabled.
 
     A remembered job this device cannot see yet (its record has not synced)
-    stays remembered for the next on run."""
+    stays remembered for the next on run.
+    """
     remembered = _off_disabled()
     if not remembered:
         return []
@@ -635,7 +644,8 @@ def _reenable_jobs(bao, anchor):
 
 def _stopped_jobs(bao, anchor, mail_sync):
     """The brain's jobs, and the mail sync it set up, that the runtime stopped
-    after repeated failures."""
+    after repeated failures.
+    """
     sync_id = (mail_sync or {}).get("triggerId")
     out = []
     for rec in _any.query(bao, anchor, TRIGGERS, limit=500):
@@ -801,7 +811,8 @@ def status():
     `mailboxes` names the synced mailboxes' addresses there; `stopped` the
     jobs the runtime stopped after repeated failures, as [{id, name}];
     `modelAllowed` the consent; `chatScan` {spaceIds, pages} what chats
-    it reads."""
+    it reads.
+    """
     bao = _any.bao_space()
     request, current = _request(), _status()
     apps = sorted({a.get("usecase") for a in _any.list_apps(bao) if a.get("usecase")})
@@ -830,7 +841,8 @@ def on():
     Only after the user said yes in this conversation. Raises
     google_not_connected while no Google account is connected: offer
     googleAuth.connect() first. Setup runs on the next tick; read
-    `status()` next turn."""
+    `status()` next turn.
+    """
     auth = use("googleAuth@v1")  # noqa: F821 - guest global; the same repo
     if not (auth.status() or {}).get("connected"):
         raise google_not_connected(
@@ -844,7 +856,8 @@ def off():
     """Switch the brain off → {state: "waiting", request}.
 
     Only after the user said yes. Its jobs stop; nothing it learned is
-    deleted. Read `status()` next turn."""
+    deleted. Read `status()` next turn.
+    """
     return _switch(None)
 
 
@@ -864,7 +877,8 @@ def allow_model():
     name — with a model, to keep facts about the people you write with and
     the things you promised? Until then the facts, promises and drafting
     jobs read nothing, and the chat scan reads only other people's asks.
-    Independent of on()/off()."""
+    Independent of on()/off().
+    """
     return _consent(True)
 
 
@@ -872,7 +886,8 @@ def allow_model():
 def deny_model():
     """Withdraw that consent → the row.
 
-    The jobs that read mail with a model stop; what they learned stays."""
+    The jobs that read mail with a model stop; what they learned stays.
+    """
     return _consent(False)
 
 
@@ -880,7 +895,8 @@ def _exclusion_list(bao, hub):
     """The exclusion list's value to edit, or the seed when there is none.
 
     A malformed list stops every job that reads mail; rewriting it whole
-    would make it readable again with the damage inside, so it is refused."""
+    would make it readable again with the damage inside, so it is refused.
+    """
     rec = _hub_record(bao, hub["objectId"], hub["datasets"]["config"], "exclusions")
     if rec is None:
         return dict(EXCLUSIONS_SEED)        # its lists are replaced, never changed
@@ -893,7 +909,8 @@ def _exclusion_list(bao, hub):
 def _person_and_emails(bao, person, email, strict):
     """(person id, [lowercased addresses]) for an exclusion edit: a person's
     own addresses ride with their id. `strict` refuses an id that names no
-    person; include() tolerates one, since the object may be gone."""
+    person; include() tolerates one, since the object may be gone.
+    """
     person = (person or "").strip()
     emails = [email] if email else []
     if person:
@@ -908,7 +925,8 @@ def _person_and_emails(bao, person, email, strict):
 
 def _included_at(value):
     """The list's `includedAt` to edit: {personIds, emails, domains: {item: ms}}
-    — when each item was last let back in (kit.exclusions → readFrom)."""
+    — when each item was last let back in (kit.exclusions → readFrom).
+    """
     stamps = value.get("includedAt") or {}
     return {field: dict(stamps.get(field) or {}) for field in ("personIds", "emails", "domains")}
 
@@ -932,7 +950,8 @@ def exclude(person=None, email=None, domain=None, identity=None):
     shows, where a person id keeps a chat identity out only once the brain
     has linked the two (ADR-033 §7.5). Raises not_set_up while the brain
     has no hub, unknown_person for an id that names no person,
-    exclusions_unreadable for a list in another shape."""
+    exclusions_unreadable for a list in another shape.
+    """
     bao = _any.bao_space()
     hub = _current_hub(_status())
     if hub is None:
@@ -964,7 +983,8 @@ def include(person=None, email=None, domain=None, identity=None):
     re-read: the list stamps the moment each item was let back in
     (`includedAt`), and the jobs skip mail from before it, however they
     cursor. Raises not_set_up while the brain has no hub,
-    exclusions_unreadable for a list in another shape."""
+    exclusions_unreadable for a list in another shape.
+    """
     bao = _any.bao_space()
     hub = _current_hub(_status())
     if hub is None:
@@ -1028,7 +1048,8 @@ def _chat_scan_records(bao, anchor):
 
 def _sync_chat_scan(bao, anchor):
     """The setup run's half: the chat scan's `enabled` follows the row — on
-    while it names a space, off while it names none → the job ids flipped."""
+    while it names a space, off while it names none → the job ids flipped.
+    """
     want = bool(_chat_spaces())
     flipped = []
     for rec in _chat_scan_records(bao, anchor):
@@ -1040,7 +1061,8 @@ def _sync_chat_scan(bao, anchor):
 
 def _chat_scan_drift(bao, anchor):
     """The reconcile run's half: disable a chat scan whose row names nothing;
-    never enable one (a pause holds) → the job ids disabled."""
+    never enable one (a pause holds) → the job ids disabled.
+    """
     if _chat_spaces():
         return []
     off = []
@@ -1053,7 +1075,8 @@ def _chat_scan_drift(bao, anchor):
 
 def _space_rows(wanted, strict):
     """The account's space rows for ids or exact names; an unknown one raises
-    unknown_space when `strict`, else is dropped."""
+    unknown_space when `strict`, else is dropped.
+    """
     if isinstance(wanted, str):
         wanted = [wanted]
     rows = _any.list_spaces()
@@ -1089,7 +1112,8 @@ def _ready_bao():
     """Bao's space while the brain is on and set up; else not_set_up. A brain
     that is switching off, or waiting for its setup run, takes no new chats:
     the row would outlive the off request and the next on() would read
-    those chats without a fresh yes."""
+    those chats without a fresh yes.
+    """
     bao = _any.bao_space()
     request, status = _request(), _status()
     if _current_hub(status) is None or _state(request, status) != "ready":
@@ -1107,7 +1131,8 @@ def watch_chats(space_ids):
     user for asks (no model). `space_ids`: ids or exact names, one-to-one
     spaces too; added to those already watched. The scan starts within a
     minute. Raises not_set_up, unknown_space, bao_space (Bao's chat is this
-    conversation), read_only_space."""
+    conversation), read_only_space.
+    """
     bao = _ready_bao()
     rows = _space_rows(space_ids, strict=True)
     for r in rows:
@@ -1126,7 +1151,8 @@ def stop_watching_chats(space_ids):
     """Stop reading these spaces' chats → {spaceIds, watching}.
 
     `space_ids`: ids or exact names; one not watched is ignored. With none
-    left the scan stops; what it found (asks, promises) stays."""
+    left the scan stops; what it found (asks, promises) stays.
+    """
     bao = _ready_bao()
     if isinstance(space_ids, str):
         space_ids = [space_ids]
@@ -1140,7 +1166,8 @@ def scan_pages(enabled):
     """Also read unchecked checklist items of recently edited pages → the row.
 
     In the watched spaces only, off by default; turn on only after the
-    user's yes. Each unchecked item becomes an ask of kind checklist."""
+    user's yes. Each unchecked item becomes an ask of kind checklist.
+    """
     _ready_bao()
     row = {"enabled": bool(enabled), "requestedAt": _iso(now()), "by": "chat"}  # noqa: F821
     _config_set(CHAT_PAGES_KEY, row)

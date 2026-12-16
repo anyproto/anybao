@@ -7,7 +7,8 @@ captured BEFORE listing), the cooperative fuel governor, coalesced
 incremental apply (adds/labels/deletes) over email_messages dataset
 records (ADR-016: batch upsert, label diff, no stub creation), the
 404-cursor fallback, the duplicate-sync_state dance (freshest wins,
-stale deleted), and the object-era→dataset one-shot migration."""
+stale deleted), and the object-era→dataset one-shot migration.
+"""
 
 import base64
 import hashlib
@@ -21,7 +22,8 @@ from connectorenv import connector_kernel
 
 class WireError(Exception):
     """Raise-able with wire attrs; kernelenv relays status/code so the
-    guest's AnyError branches (progress@v1's 404 self-heal) see them."""
+    guest's AnyError branches (progress@v1's 404 self-heal) see them.
+    """
 
     def __init__(self, status, code, message=""):
         self.status = status
@@ -36,7 +38,8 @@ class FakeAny:
     (ADR-016): `mail` maps record id -> fields; upsert_records mimics
     the server's create/diff/skip (labelIds is the one mutable field).
     Progress rides the process registry (ADR-014 §2 swap): `processes`
-    maps process id -> row, `process_frames` keeps every frame."""
+    maps process id -> row, `process_frames` keeps every frame.
+    """
 
     def __init__(self, mail=None, states=None, mailboxes=None, dataset_fields=None):
         self.mail = dict(mail or {})           # record id -> fields
@@ -251,7 +254,8 @@ class FakeAny:
 
 def seeded_state(**kw):
     """A current-era sync_state row (store marker + resolved mailbox) —
-    omit `store` to model an object-era (pre-ADR-016) checkpoint."""
+    omit `store` to model an object-era (pre-ADR-016) checkpoint.
+    """
     st = {"cursor": "", "page_token": "", "synced_count": 0,
           "store": "email_messages", "mailbox_id": "mb1"}
     st.update(kw)
@@ -291,7 +295,8 @@ def batch_response(raws, requested_body, part_status=None):
     """Gmail's multipart batch reply: one part per requested id, with
     Content-ID <response-itemN>. part_status: {id: [status, ...]} — one
     status per batch that asks for the id, the last one repeats; 200
-    serves raws[id]. An id with no raw and no status gets no part."""
+    serves raws[id]. An id with no raw and no status gets no part.
+    """
     ids = re.findall(r"messages/(\w+)\?format=", requested_body)
     parts = []
     for i, mid in enumerate(ids):
@@ -315,7 +320,8 @@ WORK = "work@example.com"
 
 def frag(address):
     """The 8 hex characters that name an account in a trigger id and a
-    progress job key (ADR-012 §2)."""
+    progress job key (ADR-012 §2).
+    """
     return hashlib.sha256(address.encode()).hexdigest()[:8]
 
 
@@ -324,7 +330,8 @@ JOB_ME = f"gmail-backfill-{frag(ME)}.sp"
 
 def google_status(default=ME, others=(), old_runtime=False, connected=True):
     """What `oauth.status` answers (ADR-011 §11.4): the default account
-    and the list. old_runtime: a host from before several accounts."""
+    and the list. old_runtime: a host from before several accounts.
+    """
     def answer(payload):
         asked = payload.get("account") or default
         known = [default, *others] if default else list(others)
@@ -341,7 +348,8 @@ def gmail_fx(raws, pages=None, history=None, history_status=200, fuel=None,
              google=None, profile="Me@Example.com", part_status=None):
     """http/fuel/sleep effects for one scenario. pages: list of
     {"messages":[ids], "nextPageToken"?}; history: reply dict. google:
-    the `oauth.status` answer (default: one connected account, ME)."""
+    the `oauth.status` answer (default: one connected account, ME).
+    """
     calls = []
     google = google or google_status()
 
@@ -929,7 +937,8 @@ def test_status_reports_state_and_counts():
 @pytest.fixture
 def cleaner_boom(monkeypatch):
     """The real conversion path, failing only on bodies that carry BOOM —
-    the stand-in for a message shape the cleaner cannot handle."""
+    the stand-in for a message shape the cleaner cannot handle.
+    """
     import markdownify
     real = markdownify.markdownify
 
@@ -1243,7 +1252,8 @@ def test_stale_generation_hop_exits_without_tick_or_arm():
 
 def two_accounts(**kw):
     """Effects for a host with two connected accounts, ME the default.
-    Gmail's profile answers for the account the credential names."""
+    Gmail's profile answers for the account the credential names.
+    """
     return gmail_fx(
         kw.pop("raws", {}), google=google_status(default=ME, others=[WORK]),
         profile=lambda payload: payload["credential"].get("account", ME), **kw)

@@ -1,5 +1,6 @@
 """ADR-027 §4 — property handles, descriptor-aware writes, hydrated
-reads and the definition surface of programs/any@v1."""
+reads and the definition surface of programs/any@v1.
+"""
 
 import json
 
@@ -48,7 +49,8 @@ OBJS = {DUNE: {"id": DUNE, "any": {"name": "Dune", "type": "bafyBOOK"}},
 def rig(records=(), by_name=None, extra=None):
     """A fake server that answers the catalog, an objects query (main
     result = `records`; `{"any.name": X}` lookups from `by_name`; `$in`
-    lookups from OBJS) and every write with a stub id."""
+    lookups from OBJS) and every write with a stub id.
+    """
     by_name = by_name or {"Dune": [OBJS[DUNE]], "Heat": [OBJS[HEAT]]}
     calls = []
 

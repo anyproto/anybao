@@ -104,7 +104,8 @@ def affected(version, ranges):
     """Does a GitHub `vulnerable_version_range` cover `version`? The field
     is typed by hand: "< 7.0", ">= 2.0, <= 4.1.1", "= 4.1.2", a bare
     "2.8.4". A range nobody can read counts as affected, so that a person
-    looks at it."""
+    looks at it.
+    """
     parts = [p.strip() for p in (ranges or "").split(",") if p.strip()]
     parts = [re.sub(r"^=?(?=\s*\d)", "==", p) if re.match(r"=?\s*\d", p) else p for p in parts]
     try:
@@ -123,7 +124,8 @@ def osv_advisories(name, version):
 def repo_advisories(repo, version):
     """The same, from the repository. An entry is skipped only for a name
     in OTHER_PACKAGES: the name is typed by hand too, and some of pypdf's
-    say "pypi"."""
+    say "pypi".
+    """
     out, url = {}, f"{GITHUB}repos/{repo}/security-advisories?per_page=100"
     while url:
         body, url = fetch(url)

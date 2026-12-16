@@ -2,7 +2,8 @@
 Off-box, one run) under the real guest kernel. Pinned: the zip is built
 from the trace views only, a spilled body is re-hydrated through
 `trace.effect_get`, the file lands on the named chat and one message
-links it."""
+links it.
+"""
 
 import base64
 import io

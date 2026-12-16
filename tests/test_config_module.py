@@ -1,7 +1,8 @@
 """programs/config@v1 — the agent config store surface, run under the
 REAL guest kernel (kernelenv) with `config.get`/`config.set` faked.
 The MCP row guard (ADR-032 §2/§3): a misspelt key ref never reaches
-the store."""
+the store.
+"""
 
 import pytest
 from kernelenv import load_kernel

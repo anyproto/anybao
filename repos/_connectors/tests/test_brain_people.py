@@ -7,7 +7,8 @@ names and last contact accumulate across runs; the cursor — the `_ver.id`
 of the last message handled, so mail the backfill lands later is still
 read — resumes; a capped run leaves the rest for the next one; an
 unreadable exclusion list fails closed; promises get their personId
-back-filled."""
+back-filled.
+"""
 
 import pytest
 from brain_fakes import HUB, FakeSpace, job_args

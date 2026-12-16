@@ -139,7 +139,8 @@ def search(query, scopes=None, per_scope=5):
 
     → {groups: [{scope, hits: [{title, text, objectId, recordId, link, at,
     score}]}], skipped: [scope]}; `scopes` defaults to basic, email and
-    promises; a scope the index cannot answer is listed in `skipped`."""
+    promises; a scope the index cannot answer is listed in `skipped`.
+    """
     bao = _any.bao_space()
     hub, datasets = kit.ready_hub()
     ctx = {"hub": hub, "datasets": datasets, "excl": kit.exclusions(bao, hub, datasets),
@@ -247,7 +248,8 @@ def person(person_id, limit=20):
     facts); `mail` is the latest mail with them across Bao's mailboxes;
     `markdown` is the card for chat, every fact with its quote, open
     promises and the latest threads. A person the user keeps out of the
-    brain raises person_excluded."""
+    brain raises person_excluded.
+    """
     bao = _any.bao_space()
     hub, datasets = kit.ready_hub()
     excl = kit.exclusions(bao, hub, datasets)

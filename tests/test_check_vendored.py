@@ -1,5 +1,6 @@
 """tools/check_vendored.py, offline: the hand-typed version ranges of
-GitHub advisories, the merge of both advisory sources, and the report."""
+GitHub advisories, the merge of both advisory sources, and the report.
+"""
 
 import importlib.util
 import json

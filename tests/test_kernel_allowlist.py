@@ -4,7 +4,8 @@ module exposes its pure surface and refuses its ambient part, every
 refused name fails with the pointer that names where the capability
 lives. Host-side CPython under the kernel's curated builtins — the
 same gate the wasm guest applies (the wasm-level determinism of the
-archive modules is `runner::allowlist_tests`)."""
+archive modules is `runner::allowlist_tests`).
+"""
 
 import pytest
 from kernelenv import load_kernel

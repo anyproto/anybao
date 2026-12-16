@@ -115,7 +115,8 @@ class EffectError(Exception):
 
 def _json_default(v):
     """Guest handles that cross the boundary as their reference
-    (ADR-026 §4: a Blob is its ref wherever JSON is expected)."""
+    (ADR-026 §4: a Blob is its ref wherever JSON is expected).
+    """
     if isinstance(v, Blob):
         return v.ref()
     raise TypeError(f"Object of type {type(v).__name__} is not JSON serializable")
@@ -139,7 +140,8 @@ def now():
 
 def tz_offset():
     """The host's UTC offset in seconds (recorded with time.now) —
-    the user's local zone for rendering, ADR-019 §8."""
+    the user's local zone for rendering, ADR-019 §8.
+    """
     return int(_effect("time.now").get("offset_s") or 0)
 
 
@@ -149,7 +151,8 @@ def ts_s(v):
     """Unix seconds of a server instant `{"$date": "<RFC 3339>" | <millis>}`.
     A bare number passes through (kind-pinned numeric fields, rows an
     older peer materialized as seconds); anything else -> None. Never
-    compare or subtract raw stamps — go through this."""
+    compare or subtract raw stamps — go through this.
+    """
     if isinstance(v, bool):
         return None
     if isinstance(v, (int, float)):
@@ -170,7 +173,8 @@ def ts_s(v):
 def _instants_as_seconds(v):
     """The run summary stores its times as unix seconds, so an instant
     in a runs() filter (what every other server time takes) would match
-    nothing — the store never equates a `{"$date"}` with a number."""
+    nothing — the store never equates a `{"$date"}` with a number.
+    """
     if isinstance(v, dict):
         if "$date" in v and len(v) == 1:
             return ts_s(v)
@@ -183,7 +187,8 @@ def _instants_as_seconds(v):
 def instant(seconds):
     """The write / filter literal for an instant: `{"$date": <millis>}`.
     Takes unix seconds (`now()`, `ts_s(...)`); an instant passes
-    through; an ISO-8601 string is parsed (a bare date = midnight UTC)."""
+    through; an ISO-8601 string is parsed (a bare date = midnight UTC).
+    """
     if isinstance(seconds, dict) and "$date" in seconds:
         return seconds
     if isinstance(seconds, str):
@@ -200,7 +205,8 @@ def instant(seconds):
 def fmt_ts(v, fmt="%a %Y-%m-%d %H:%M", offset_s=None):
     """Render an instant (or seconds) in the user's local zone as
     `<fmt> +HH:MM`; `offset_s` defaults to the host's (tz_offset()).
-    An unreadable value renders as "undated"."""
+    An unreadable value renders as "undated".
+    """
     s = ts_s(v)
     if s is None:
         return "undated"
@@ -215,7 +221,8 @@ def fmt_ts(v, fmt="%a %Y-%m-%d %H:%M", offset_s=None):
 def rand():
     """Uniform [0, 1) from the run's seeded stream (ADR-002 §4): the
     stdlib `random`, seeded once per run from the recorded seed — no
-    record per draw."""
+    record per draw.
+    """
     return random.random()
 
 
@@ -224,7 +231,8 @@ def env(name, default=None):
     `env` map — rig wiring, feature flags) or `default`. Never a
     credential: secrets never enter guest code (ADR-021 §8.7). A
     service that needs a key gets it injected by the host — pass
-    `credential={"ref": ...}` on the http call (`help(http.get)`)."""
+    `credential={"ref": ...}` on the http call (`help(http.get)`).
+    """
     out = _effect("env.get", {"name": name})
     return out["value"] if out["present"] else default
 
@@ -240,7 +248,8 @@ BLOB_BYTES_CEILING = 64 * 1024 * 1024
 
 class BinaryBody(Exception):
     """`.text` / `.json()` on a Response whose body is bytes — use
-    `.blob` (a Blob: `.mime`, `.size`, `bytes(b)`, `b.read(n)`)."""
+    `.blob` (a Blob: `.mime`, `.size`, `bytes(b)`, `b.read(n)`).
+    """
 
 
 class Blob:
@@ -249,7 +258,8 @@ class Blob:
     `read(n)` / `seek` / `tell`; `bytes(b)` for the whole payload (≤ 64
     MiB, else read in ranges); `text()` decodes it. Pass it wherever
     bytes go — an http `body=`, a File part's `data`, `attach_file` —
-    the host moves the bytes; the trace keeps the ref."""
+    the host moves the bytes; the trace keeps the ref.
+    """
 
     def __init__(self, sha256, size, mime):
         self.sha256 = sha256
@@ -269,7 +279,8 @@ class Blob:
     def ref(self, encoding=None):
         """The reference the host expands on the wire (ADR-026 §3):
         bare base64 inside JSON, or with `encoding="data-uri"` the
-        `data:<mime>;base64,…` string the OpenAI image wire wants."""
+        `data:<mime>;base64,…` string the OpenAI image wire wants.
+        """
         r = {"__blob": self.sha256, "bytes": self.size, "mime": self.mime}
         if encoding:
             r["encoding"] = encoding
@@ -277,7 +288,8 @@ class Blob:
 
     def read(self, n=-1):
         """Up to `n` bytes from the current position (all remaining
-        when n < 0); advances the position."""
+        when n < 0); advances the position.
+        """
         if n is None or n < 0:
             n = self.size - self._pos
         n = max(0, min(n, self.size - self._pos))
@@ -336,7 +348,8 @@ class _BlobWriter:
     writer is open raises (finishing it there would truncate a zipfile
     still open over it), and so does a write after close (those bytes
     would never reach the Blob). Text mode encodes utf-8; a binary
-    writer takes a str the same way, as `blob.from_bytes` does."""
+    writer takes a str the same way, as `blob.from_bytes` does.
+    """
 
     def __init__(self, mime="application/octet-stream", text=False):
         self.mime = mime
@@ -401,7 +414,8 @@ class _BlobWriter:
 class _BlobNs:
     """`blob.from_bytes(data, mime)` — guest bytes → a Blob (the host
     writes them once; the trace records the ref). `blob.open(mime)` —
-    a writer that becomes a Blob on close (what `tempfile` returns)."""
+    a writer that becomes a Blob on close (what `tempfile` returns).
+    """
 
     Blob = Blob
 
@@ -440,7 +454,8 @@ class Response:
     as the host classified it (ADR-026 §3): `.text` / `.json()` for a
     text body, `.blob` (a Blob) for bytes — an image, a PDF, a zip.
     `.text` on a bytes body raises BinaryBody; `.blob` is None on a
-    text body. `http.get(url, response="text")` forces text."""
+    text body. `http.get(url, response="text")` forces text.
+    """
 
     def __init__(self, raw):
         self.status = raw.get("status")
@@ -477,7 +492,6 @@ def _batch(name, payloads):
 
 
 _HTTP_WIRE_DOC = """
-
     A non-2xx status does NOT raise: check `.status` yourself; only a
     transport failure raises EffectError. The recorded effect is
     `http.{verb}` with output `{{status, headers, url, body}}` — `body`
@@ -521,7 +535,8 @@ def _origin(url):
 
 def _redirect_hops(payload):
     """Pop `redirects` off a payload → the follow count for it. The
-    effect itself never follows, so the field does not cross."""
+    effect itself never follows, so the field does not cross.
+    """
     n = payload.pop("redirects", None)
     if n is None:
         return 0 if payload.get("credential") else _REDIRECT_HOPS
@@ -534,7 +549,8 @@ def _next_hop(verb, payload, raw):
     """The `(verb, payload)` that follows the 3xx in `raw`, or None when
     it is the answer: not a redirect, no usable `location`, or a hop the
     policy refuses — a credential or a request body never leaves the
-    origin."""
+    origin.
+    """
     if raw.get("status") not in _REDIRECT_STATUS:
         return None
     headers = raw.get("headers") or {}
@@ -582,7 +598,8 @@ class _Http:
     def get_many(self, items, **common):
         """items: list of urls or {url, ...} dicts. One crossing, host
         concurrency, results in input order (ADR-002 resolved Q3); each
-        result is a Response or an EffectError (see `help(http.get)`)."""
+        result is a Response or an EffectError (see `help(http.get)`).
+        """
         payloads = [
             {"url": it, **common} if isinstance(it, str) else {**common, **it}
             for it in items
@@ -618,7 +635,8 @@ class _Http:
         token in `headers=`, never read one with `env()`. Programs you
         write use `local.key.*` with `about.hosts` (mandatory: the only
         destination the key will ever be sent to); reviewed connectors own
-        `connector.key.*` / `llm.key.*`."""
+        `connector.key.*` / `llm.key.*`.
+        """
         return self._call("get", url, **kw)
 
     get.__doc__ += _HTTP_WIRE_DOC.format(verb="get")
@@ -637,7 +655,8 @@ class _Http:
         token in `headers=`, never read one with `env()`. Programs you
         write use `local.key.*` with `about.hosts` (mandatory: the only
         destination the key will ever be sent to); reviewed connectors own
-        `connector.key.*` / `llm.key.*`."""
+        `connector.key.*` / `llm.key.*`.
+        """
         return self._call("head", url, **kw)
 
     head.__doc__ += _HTTP_WIRE_DOC.format(verb="head")
@@ -656,7 +675,8 @@ class _Http:
         token in `headers=`, never read one with `env()`. Programs you
         write use `local.key.*` with `about.hosts` (mandatory: the only
         destination the key will ever be sent to); reviewed connectors own
-        `connector.key.*` / `llm.key.*`."""
+        `connector.key.*` / `llm.key.*`.
+        """
         return self._call("post", url, **kw)
 
     post.__doc__ += _HTTP_WIRE_DOC.format(verb="post")
@@ -675,7 +695,8 @@ class _Http:
         token in `headers=`, never read one with `env()`. Programs you
         write use `local.key.*` with `about.hosts` (mandatory: the only
         destination the key will ever be sent to); reviewed connectors own
-        `connector.key.*` / `llm.key.*`."""
+        `connector.key.*` / `llm.key.*`.
+        """
         return self._call("put", url, **kw)
 
     put.__doc__ += _HTTP_WIRE_DOC.format(verb="put")
@@ -694,7 +715,8 @@ class _Http:
         token in `headers=`, never read one with `env()`. Programs you
         write use `local.key.*` with `about.hosts` (mandatory: the only
         destination the key will ever be sent to); reviewed connectors own
-        `connector.key.*` / `llm.key.*`."""
+        `connector.key.*` / `llm.key.*`.
+        """
         return self._call("patch", url, **kw)
 
     patch.__doc__ += _HTTP_WIRE_DOC.format(verb="patch")
@@ -713,7 +735,8 @@ class _Http:
         token in `headers=`, never read one with `env()`. Programs you
         write use `local.key.*` with `about.hosts` (mandatory: the only
         destination the key will ever be sent to); reviewed connectors own
-        `connector.key.*` / `llm.key.*`."""
+        `connector.key.*` / `llm.key.*`.
+        """
         return self._call("delete", url, **kw)
 
     delete.__doc__ += _HTTP_WIRE_DOC.format(verb="delete")
@@ -821,7 +844,8 @@ def _mimetypes_proxy():
 def _tempfile_proxy():
     """ADR-026 §4 / ADR-002 §4: a temporary FILE is a blob writer — what
     the guest writes becomes a Blob on close; temporary directories
-    are refused (the kernel has no file system)."""
+    are refused (the kernel has no file system).
+    """
     def _file(mode="w+b", mime="application/octet-stream", **_kw):
         return _BlobWriter(mime, text="b" not in mode)
 
@@ -909,7 +933,8 @@ _NOT_IN_IMAGE = {"bz2", "lzma", "ssl", "ctypes"}
 
 def _matches(name, entries):
     """`entries` admits `name` when an entry equals it or is a parent
-    package of it (dotted prefix)."""
+    package of it (dotted prefix).
+    """
     return any(name == e or name.startswith(e + ".") for e in entries)
 
 
@@ -977,7 +1002,8 @@ def describe(obj):
     docstring, then one `name(sig) [kind] — summary` line per public
     method (`_`-names, `main` and `__any_listed__ = False` hidden,
     ADR-010 §1). ONE renderer:
-    help() prints this and the toolcaller's `## Tools` embeds it."""
+    help() prints this and the toolcaller's `## Tools` embeds it.
+    """
     if inspect.isroutine(obj):
         doc = inspect.getdoc(obj) or ""
         return _fn_heading(obj.__name__, obj) + ("\n" + doc if doc else "")
@@ -1007,7 +1033,8 @@ def describe(obj):
 
 def _help(obj):
     """Curated help: print(describe(obj)) through the cell's traced
-    print — the structured output channel, never pydoc's pager."""
+    print — the structured output channel, never pydoc's pager.
+    """
     text = describe(obj)
     p = _ns.get("print")
     if callable(p):
@@ -1020,7 +1047,8 @@ def _module_print(*a, **kw):
     """A program module's `print` — the ACTIVE cell's traced printer
     (ADR-003 §3): a warning a module prints lands in the digest of the
     cell that called it, like `help()`. Outside any cell it is a no-op
-    (a module's own top-level run has no digest to reach)."""
+    (a module's own top-level run has no digest to reach).
+    """
     p = _ns.get("print")
     if callable(p) and p is not _module_print:
         p(*a, **kw)
@@ -1092,7 +1120,8 @@ class _Effects:
     run instead — a chat reply's `traceRef` (on its `agent_turns`
     record) or a trigger's `lastRunRef`. Past runs are plain data:
     walk them from the outline down (`inferSchema` a row, filter,
-    slice); never `get` every record."""
+    slice); never `get` every record.
+    """
 
     def of(self, cell_id=None, *, span=None, run=None, all=False):
         """A scope's IMMEDIATE children (ADR-001 §4d): pass a `cell_id`
@@ -1106,7 +1135,8 @@ class _Effects:
         or FAILED — the boot's ~50 read effects (kernel.boot,
         module.resolve) are hidden at the root unless `all=True`. Rows:
         effects `{seq, effect, class, mocked, error, span}`; spans
-        `{seq, span, name, kind, class, ok, mutations, effects, error}`."""
+        `{seq, span, name, kind, class, ok, mutations, effects, error}`.
+        """
         q = {}
         if cell_id is not None:
             q["cell"] = cell_id
@@ -1122,7 +1152,8 @@ class _Effects:
         """One full record by seq — an effect or a span (ADR-003 §4),
         input + output + error included (an `llm.chat` span's output
         is the model's reply; its inner `http.post` effect's input is
-        the whole request). Large — walk it, don't print it whole."""
+        the whole request). Large — walk it, don't print it whole.
+        """
         q = {"seq": seq}
         if run is not None:
             q["run"] = run
@@ -1141,7 +1172,8 @@ class _Effects:
         as `any.query`; an `instant(...)` in a filter is taken as its
         seconds. `limit=0`
         = all (cap 1000). `id` feeds `run=`. This is the ground truth
-        for whether/how often ANY program ran."""
+        for whether/how often ANY program ran.
+        """
         q = {"limit": limit}
         if program is not None:
             q["program"] = program
@@ -1174,14 +1206,16 @@ class _Effects:
           [{"$match": {"error.type": {"$exists": true}}},
            {"$group": {"_id": "$error.type", "n": {"$sum": 1}}}]
         Records are time-free: scope by time via runs()/`runs` first,
-        then `$match {"runId": {"$in": [...]}}`."""
+        then `$match {"runId": {"$in": [...]}}`.
+        """
         return _effect("trace.query", {"pipeline": pipeline, "coll": coll})["records"]
 
     def stats(self, run):
         """One run's cost/shape summary: `{run: {id, program, model,
         status, durationMs, fuel, error}, turns: [{stop, in,
         cacheRead, cacheWrite, out, cells, effects, llmMs, costUsd}],
-        total: {...}}`. The first call for "what happened in run X?"."""
+        total: {...}}`. The first call for "what happened in run X?".
+        """
         return _effect("trace.stats", {"run": run})
 
 
@@ -1191,7 +1225,8 @@ effects = _Effects()
 
 def _json_safe(v):
     """Span input/output must be trace-serializable — non-JSON guest
-    values degrade to repr (ADR-001 §4c)."""
+    values degrade to repr (ADR-001 §4c).
+    """
     if v is None or isinstance(v, (bool, int, float, str)):
         return v
     if isinstance(v, Blob):
@@ -1209,7 +1244,8 @@ def _span_input(argnames, drop_self, args, kwargs):
     """Facade input keyed by PARAMETER NAME (ADR-003 §4b): a leading
     `self` is dropped, extra positionals fall back to `argN`, kwargs
     merge in. Trace-serializable via _json_safe — never the bound
-    instance, never an opaque positional `args` list."""
+    instance, never an opaque positional `args` list.
+    """
     names = argnames[1:] if drop_self else argnames
     posargs = args[1:] if drop_self else args
     inp = {}
@@ -1233,7 +1269,8 @@ def _check_label(label, span_name, argnames, open_kwargs):
     alternatives (`{body.name|title}` — the first that holds a value),
     or a host-derived ref. A placeholder that names nothing the method
     takes is an authoring error — raised when the module loads, so a
-    deploy's first run reports it instead of a line that never fills."""
+    deploy's first run reports it instead of a line that never fills.
+    """
     if not isinstance(label, str) or not label.strip():
         raise ValueError(f"@span {span_name}: label must be a non-empty string")
     for ph in _LABEL_PLACEHOLDER.findall(label):
@@ -1268,7 +1305,8 @@ def span(name=None, kind=None, label=None):
     on span.begin and shown in the chat's activity line; like `kind` it
     is narrative and carries no authority. A raised exception ends the
     span ok:false with a clean {type, message} (no traceback) and
-    re-raises."""
+    re-raises.
+    """
     def deco(fn):
         span_name = name
         if span_name is None:
@@ -1335,7 +1373,8 @@ def _program_of(spec, resolved):
     program object — programs live in any space (the agent overlay, the
     connectors overlay, the user's own), so the link is the identity,
     and a client reads the program's name and picture off it. A source
-    served inline or from a local dir has no object: spec only."""
+    served inline or from a local dir has no object: spec only.
+    """
     prog = {"spec": spec.split(":")[-1]}
     space, oid = resolved.get("spaceId"), resolved.get("objectId")
     if space and oid and space != "local":
@@ -1351,10 +1390,12 @@ def _bound_use(owner):
     its defining space no matter WHEN they run — top-level or from a
     function called long after load (a push/pop frame stack only covers
     top-level and broke exactly there). Cell code gets the unowned
-    binding (owner None → the working space)."""
+    binding (owner None → the working space).
+    """
     def use(spec):
         """Load a space program by `name@vN` spec (ADR-004 §1). Probe
-        every call (host cache validates by marker)."""
+        every call (host cache validates by marker).
+        """
         r = _effect("module.resolve", {"spec": spec, "frm": owner})
         ck = (r["objectId"], r["marker"])
         if ck in _module_cache:
@@ -1380,7 +1421,8 @@ def _schema(v, depth=0):
     shapes, list length × element shape, scalars by type. The host
     digest shows it in value stubs; cells call it as `inferSchema(v)`
     to ground filters/writes in an observed shape instead of a
-    guessed one."""
+    guessed one.
+    """
     if v is None or isinstance(v, (bool, int, float, str)):
         return type(v).__name__
     if isinstance(v, (list, tuple)):
@@ -1442,7 +1484,8 @@ def _fresh_ns() -> dict:
 def _run_cell(code: str, cell_id: str) -> dict:
     """Cell semantics (ADR-003 §2) — module-level so guest programs can
     drive cells too (the toolcaller's `subcell`); the wit export wraps
-    this in JSON for the host protocol."""
+    this in JSON for the host protocol.
+    """
     global _ns
     if not _ns:
         _ns = _fresh_ns()
@@ -1526,7 +1569,8 @@ def _guard_kernel_names(tree):
     `def`/`class`, import alias, `except … as`, `with … as`, `for`,
     walrus or match capture — and a `global` declaration inside a def.
     Function, lambda, class and comprehension bodies have their own
-    scope: a parameter or local called `values` is fine."""
+    scope: a parameter or local called `values` is fine.
+    """
     def refuse(name, node, how):
         if name in _KERNEL_NAMES:
             raise ReservedNameError(

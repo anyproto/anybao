@@ -9,7 +9,8 @@ done|tool|length, usage: {in, out}}`. `read(file, prompt)` puts one
 `any` file (image / pdf / text — an `any://f/…` attachment) in front
 of the model and returns its answer. `judge(state, questions)`: typed
 yes/no / choice / score questions → probabilities, no text — the cheap
-way to classify or gate. `profile(tier)`: the resolved profile."""
+way to classify or gate. `profile(tier)`: the resolved profile.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -26,7 +27,8 @@ import re
 
 class UnsupportedMedia(Exception):
     """A File part this provider's wire cannot carry (ADR-020 §3) —
-    raised while building the request, before any http call."""
+    raised while building the request, before any http call.
+    """
 
     def __init__(self, media_type, provider, supported=None):
         self.media_type = media_type
@@ -37,7 +39,8 @@ class UnsupportedMedia(Exception):
 
 class FileTooLarge(Exception):
     """A text file past what the openai wire inlines (ADR-020 §3) —
-    raised before its bytes are read, before any http call."""
+    raised before its bytes are read, before any http call.
+    """
 
     def __init__(self, name, size):
         self.size = size
@@ -54,7 +57,8 @@ def _wire_data(data, mime, data_uri=False):
     """A File part's `data` on the wire (ADR-026 §3/§5): a base64 str
     goes as-is; a Blob / ref goes as the ref the host expands — bare
     base64 inside JSON, or the `data:<mime>;base64,…` form for the
-    OpenAI `image_url` / `file_data` fields."""
+    OpenAI `image_url` / `file_data` fields.
+    """
     if isinstance(data, Blob):  # noqa: F821 - guest global
         data = data.ref()
     if isinstance(data, dict) and "__blob" in data:
@@ -79,7 +83,8 @@ def _size_of(data):
 def _document(name, text):
     """A text file as one framed text part (ADR-020 §3): the title
     attribute escaped, a closing tag inside the body broken — the file
-    cannot end its own frame and pass as the prompt."""
+    cannot end its own frame and pass as the prompt.
+    """
     title = ""
     if name:
         attr = name.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
@@ -90,7 +95,8 @@ def _document(name, text):
 
 def _text_of(data):
     """A text File part's payload as str: base64 decoded, or a Blob /
-    ref read through the host."""
+    ref read through the host.
+    """
     if isinstance(data, Blob) or (isinstance(data, dict) and "__blob" in data):  # noqa: F821
         return blob.of(data).text()  # noqa: F821 - guest global
     return base64.b64decode(data).decode("utf-8", "replace")
@@ -111,7 +117,8 @@ class LlmError(Exception):
     """Provider answered with an error status; carries the status and a
     body excerpt (never the request — that may quote the conversation).
     `hint` names the fix when the body is a known configuration
-    mistake rather than a transient failure (ADR-005 §1.6)."""
+    mistake rather than a transient failure (ADR-005 §1.6).
+    """
 
     def __init__(self, status, body):
         self.status = status
@@ -129,7 +136,8 @@ class IncompleteReply(LlmError):
     `finish_reason`), an empty body, a non-JSON answer to a plain
     request. Carries 502 so the caller's transient-status path retries
     it (ADR-005 §1.6) — the old wire raised on `json.loads` of a
-    truncated body; a stream cut mid-sentence must never be "done"."""
+    truncated body; a stream cut mid-sentence must never be "done".
+    """
 
     def __init__(self, detail):
         super().__init__(502, detail)
@@ -149,7 +157,8 @@ def _error_hint(status, body):
     a billing one: a personal / service-account key created without a
     single workspace needs a workspace id per request; bao asks for a
     workspace-scoped key instead (the host also raises the credential
-    card for it, ADR-021 §2)."""
+    card for it, ADR-021 §2).
+    """
     if status == 400 and "anthropic-workspace-id" in body:
         return ("this is not a credit/billing error — the Anthropic key is not "
                 "scoped to a workspace. " + _ANTHROPIC_KEY_NOTE +
@@ -262,7 +271,8 @@ PROFILES = {
 
 class ConfigError(Exception):
     """A tier names an unknown profile/backend, or a profile declares a
-    trait outside the closed vocabulary."""
+    trait outside the closed vocabulary.
+    """
 
 
 def _check_traits(traits, where):
@@ -297,7 +307,8 @@ def _resolve_traits(prov, tier_name=None):
     """GENERIC_TRAITS, then the profile's deviations, then the tier's
     own default (`TIER_TRAITS`), then the tier row's `traits` — what
     this endpoint can do (`web_search`, `vision`) is the tier's to say,
-    wherever the model family is."""
+    wherever the model family is.
+    """
     name = _profile_name(prov)
     traits = dict(GENERIC_TRAITS)
     traits.update(PROFILES[name]["traits"])
@@ -320,7 +331,8 @@ def _sse_events(text):
     comments are dropped. The host records a streamed response as this
     text in one `http.post` body (ADR-002 §1, BOB-149). Lines end at
     `\\n` (a trailing `\\r` dropped) — never `splitlines()`, which also
-    breaks on U+2028/U+2029/U+0085, legal raw inside a JSON string."""
+    breaks on U+2028/U+2029/U+0085, legal raw inside a JSON string.
+    """
     events, name, data = [], None, []
     for line in text.split("\n"):
         line = line.rstrip("\r")
@@ -378,7 +390,8 @@ class AnthropicAdapter:
     """Native: thinking blocks round-trip via opaque provider_state.
     Caching: breakpoints at end of system and end of the conversation
     — the loop's prefix is append-only, so each call writes the cache
-    the next call reads."""
+    the next call reads.
+    """
 
     def build_request(self, messages, system, tools, model, traits):
         """Neutral messages → the Anthropic wire request dict."""
@@ -466,7 +479,8 @@ class AnthropicAdapter:
     @staticmethod
     def _cap_breakpoints(api_msgs, limit):
         """At most `limit` markers in the messages: the conversation
-        end always, then the newest flagged parts — older flags drop."""
+        end always, then the newest flagged parts — older flags drop.
+        """
         marked = [b for msg in api_msgs for b in msg["content"] if "cache_control" in b]
         for b in marked[:max(0, len(marked) - limit)]:
             del b["cache_control"]
@@ -523,7 +537,8 @@ class AnthropicAdapter:
         (typed by the delta), a hole in the indices is dropped, a tool
         input cut mid-JSON (`max_tokens`) folds to `{}` with an
         `input_error` the neutral Reply carries as the part's `error`.
-        No `message_stop` = the stream was cut: `IncompleteReply`."""
+        No `message_stop` = the stream was cut: `IncompleteReply`.
+        """
         msg, blocks, partial, done = {}, [], {}, False
 
         def block(i):
@@ -595,7 +610,8 @@ class OpenAICompatAdapter:
     a Thinking part; the `reasoning` trait says whether it is resent
     (`roundtrip`: DeepSeek thinking mode / OpenRouter
     `reasoning_details` need it for tool-call continuity) or kept for
-    the trace only (`advisory`)."""
+    the trace only (`advisory`).
+    """
 
     def build_request(self, messages, system, tools, model, traits):
         """Neutral messages → the OpenAI-compatible wire request dict."""
@@ -782,7 +798,8 @@ class OpenAICompatAdapter:
         A tool-call `index` is coerced to int; a call without one
         opens a new call when it names the function, else continues
         the last; a null `id` never pins. Neither `[DONE]` nor a
-        `finish_reason` = the stream was cut: `IncompleteReply`."""
+        `finish_reason` = the stream was cut: `IncompleteReply`.
+        """
         final, msg, calls, finish, done = {}, {}, {}, None, False
 
         def call_at(tc):
@@ -859,7 +876,8 @@ def _prepare(messages, system, tools, traits):
     tool as a ```cell instruction with no tool API on the wire; a
     text-only model refuses IMAGE parts before any call (ADR-020 §3) —
     a PDF is the backend's to carry (`pdf_input`: OpenRouter's parser
-    hands a text-only model the text), so the adapter decides that."""
+    hands a text-only model the text), so the adapter decides that.
+    """
     if not traits["vision"]:
         for m in messages:
             for p in m["parts"]:
@@ -895,7 +913,8 @@ _XML_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
 def _lift(reply, traits):
     """Lift what the server left in plain text: `<think>` blocks →
     Thinking parts (kept for the trace); ```cell (fenced) or
-    `<tool_call>` JSON (xml) → ToolCall parts, stop → tool."""
+    `<tool_call>` JSON (xml) → ToolCall parts, stop → tool.
+    """
     parts = []
     lifted = []
     for p in reply["parts"]:
@@ -1033,7 +1052,8 @@ def _off_steps(req):
 
 def _post_off(payload, fold, key):
     """`_post` for a request that spells `thinking: "off"`, stepping
-    down `_off_steps` while the provider refuses the reasoning setting."""
+    down `_off_steps` while the provider refuses the reasoning setting.
+    """
     first = payload["json"]
     steps = _off_steps(first)
     i = min(_OFF_RUNG.get(key, 0), len(steps) - 1)
@@ -1062,7 +1082,8 @@ def _finish_openai(req, traits):
 def _mark_openrouter_cache(req):
     """Anthropic/Gemini through OpenRouter: explicit `cache_control` on
     the system text and on the last user/assistant text part — the
-    same two breakpoints the native adapter sets."""
+    same two breakpoints the native adapter sets.
+    """
     msgs = req["messages"]
     for m in msgs:
         if m["role"] == "system" and isinstance(m.get("content"), str):
@@ -1122,7 +1143,8 @@ def _finish_llamacpp(req, traits):
 
 def _normalize_openai_compat(raw):
     """`reasoning` (OpenRouter/Together) → `reasoning_content`;
-    DeepSeek's `prompt_cache_hit_tokens` → `cached_tokens`."""
+    DeepSeek's `prompt_cache_hit_tokens` → `cached_tokens`.
+    """
     for ch in raw.get("choices", []) or []:
         msg = ch.get("message") or {}
         if msg.get("reasoning") and not msg.get("reasoning_content"):
@@ -1267,7 +1289,8 @@ def _backend_name(prov):
 
 def _credential(prov, backend):
     """The ADR-021 §1 credential: ref + header + `about` — or None when
-    the tier names no key (`api_key_ref: null`, a local server)."""
+    the tier names no key (`api_key_ref: null`, a local server).
+    """
     ref = prov.get("api_key_ref")
     if not ref:
         return None
@@ -1290,7 +1313,8 @@ def _effective(traits, backend, tier=None):
     granted by the backend, whatever the model family says. A trait the
     tier row set itself (`tier`) is the endpoint's own word and wins —
     and a tier asking for markers no hook can write is a ConfigError,
-    never a silent downgrade."""
+    never a silent downgrade.
+    """
     tier = tier or {}
     if traits["cache"] == "markers" and backend not in _MARKER_BACKENDS:
         if "cache" in tier:
@@ -1385,7 +1409,8 @@ def _wall_table():
     """The table of one call: `keys` (kind, key) → entry and `ids`
     (kind, id) → key; an id with no key maps to None. `foreign` holds
     the typed links the call's own text carried: the outward rule
-    never reads a key out of those."""
+    never reads a key out of those.
+    """
     return {"keys": {}, "ids": {}, "foreign": set()}
 
 
@@ -1395,7 +1420,8 @@ def _wall_key(table, kind, ident, entry):
     characters of an identity. The key is a function of the id alone.
     None when another id of the kind holds that key in this call — the
     first id seen keeps it, and the caller leaves the later id in the
-    text as it is."""
+    text as it is.
+    """
     ids = table["ids"]
     if (kind, ident) in ids:
         known = ids[(kind, ident)]
@@ -1467,7 +1493,8 @@ def _wall_map(value, f):
 def _wall_parts(parts, f):
     """`f` over the text of text parts, tool_call args and tool_result
     content. Thinking parts are signed by their provider and file parts
-    are bytes: both pass through as they are."""
+    are bytes: both pass through as they are.
+    """
     out = []
     for p in parts:
         t = p["type"]
@@ -1484,7 +1511,8 @@ def _wall_parts(parts, f):
 def _wall_in(table, messages, system):
     """The inward rewrite, in text order: the system text, then the
     messages. Returns (messages, system) for the adapter; the caller's
-    values are not changed."""
+    values are not changed.
+    """
     def f(text):
         if "any://" in text:
             table["foreign"].update(m.group(0) for m in _WALL_TYPED.finditer(text))
@@ -1510,7 +1538,8 @@ def _wall_out(table, reply):
     object handle whose id the call showed only bare, in no link, is
     that bare id again; as the target of a markdown link or as a
     property handle it has no link to become, so it is listed as
-    unresolved too."""
+    unresolved too.
+    """
     unresolved = []
 
     def well(kind, seg):
@@ -1518,7 +1547,8 @@ def _wall_out(table, reply):
 
     def typed(m):
         """A typed link of the reply. It changes only when the call's
-        text did not carry it and a segment is a key of the table."""
+        text did not carry it and a segment is a key of the table.
+        """
         whole = m.group(0)
         if whole in table["foreign"]:
             return whole
@@ -1589,7 +1619,8 @@ def profile(tier="codegen"):
     """The resolved profile of a tier → {profile, backend, model, traits}.
 
     The traits are the loop's budget inputs (`context_window`, `max_output`,
-    `prompt_style`, `instructions_at`, `tool_mode`, `malformed_retries`)."""
+    `prompt_style`, `instructions_at`, `tool_mode`, `malformed_retries`).
+    """
     prov, name, backend, traits = _resolve(tier)
     return {"profile": name, "backend": backend, "model": prov["model"],
             "traits": traits}
@@ -1622,7 +1653,8 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
     exact usage); a ≥400 provider status raises `LlmError(status,
     body_excerpt)`, a stream cut before its end `IncompleteReply`
     after the retries; a text file past 1 MiB on an openai-compat tier
-    raises `FileTooLarge` before any call — send a slice of it."""
+    raises `FileTooLarge` before any call — send a slice of it.
+    """
     prov, _name, backend, traits = _resolve(tier)
     if max_tokens:
         traits = {**traits, "max_output": max_tokens}
@@ -1672,7 +1704,8 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
 def _fold(adapter, body, stream):
     """A 200 body → the provider's JSON: a JSON body as-is (a server
     that ignores `stream` answers JSON — one reader either way), SSE
-    text through the adapter's fold; anything else is incomplete."""
+    text through the adapter's fold; anything else is incomplete.
+    """
     if body.lstrip().startswith("{"):
         try:
             return json.loads(body)
@@ -1688,7 +1721,8 @@ def _timeout_of(prov, be):
     """A tier row's `timeout` as the `{idle, total}` the host takes:
     a plain number (the ADR-002 whole-request spelling) is the total,
     an object overrides the defaults key by key, absent = defaults
-    (the backend's `timeout` is its default total)."""
+    (the backend's `timeout` is its default total).
+    """
     base = {**_TIMEOUT, "total": be.get("timeout", _TIMEOUT["total"])}
     t = prov.get("timeout")
     if isinstance(t, (int, float)) and not isinstance(t, bool):
@@ -1698,7 +1732,8 @@ def _timeout_of(prov, be):
 
 def _retry_after(resp):
     """`retry-after` in whole seconds (the host lowercases header
-    names), capped; None when absent or not a number (an HTTP date)."""
+    names), capped; None when absent or not a number (an HTTP date).
+    """
     try:
         return min(int((resp.get("headers") or {}).get("retry-after")), _RETRY_AFTER_CAP_S)
     except (TypeError, ValueError):
@@ -1730,7 +1765,8 @@ def _post(payload, fold):
     denied capability, a missing secret, a mock miss). Each attempt is
     its own `http.post` record and the wait crosses the boundary as a
     `sleep` effect, so the trace shows every attempt and replay never
-    waits. The last failure raises unchanged."""
+    waits. The last failure raises unchanged.
+    """
     attempt = 0
     while True:
         try:
@@ -1776,7 +1812,8 @@ def read(file, prompt, tier="vision", system="", max_tokens=None, space=None):
     (`blob.of(...).text()[:N]`) and pass that as text instead.
     `prompt` is the question; `system` optional. Returns the reply's
     text (str). Bytes cross the wire once per read — re-read rather
-    than keeping files in the conversation."""
+    than keeping files in the conversation.
+    """
     if isinstance(file, str):
         any_ = use("any@v1")  # noqa: F821 - guest global
         if not file.startswith("any://f/") and not space:
@@ -1794,6 +1831,91 @@ def read(file, prompt, tier="vision", system="", max_tokens=None, space=None):
     return "\n".join(p["text"] for p in reply["parts"] if p["type"] == "text")
 
 
+# --- JSON out of a reply (ADR-005 §1.8) --------------------------------------
+
+class NoValues(ValueError):
+    """`json_values` accepted nothing and the reply is no empty answer.
+    `rejected`: why each `{` was refused.
+    """
+
+    def __init__(self, text, rejected):
+        self.rejected = rejected
+        why = f"{len(rejected)} rejected, first: {rejected[0]}" if rejected else "no JSON object"
+        super().__init__(f"no usable item in the reply ({why}): {text[:200]!r}")
+
+
+def _refuse_constant(name):
+    raise ValueError(f"{name} is not JSON")
+
+
+# raw newlines and tabs inside a string are accepted (models emit them)
+_REPLY_JSON = json.JSONDecoder(strict=False, parse_constant=_refuse_constant)
+# a legal escape (kept), or a lone backslash (dropped)
+_ESCAPE = re.compile(r'\\(["\\/bfnrt]|u[0-9a-fA-F]{4})?')
+_FENCED = re.compile(r"```\w*\s*(.*?)\s*```", re.S)
+
+
+# In the wasm kernel the json parser does not raise RecursionError on deep
+# nesting: it overruns the stack and traps the run. Refuse before decoding.
+_MAX_NESTING = 100
+_NESTING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]', re.S)
+
+
+def _check_nesting(text, i):
+    depth = 0
+    for m in _NESTING.finditer(text, i):
+        if m.group() in ("{", "["):
+            depth += 1
+            if depth > _MAX_NESTING:
+                raise ValueError(f"nested deeper than {_MAX_NESTING}")
+        elif m.group() in ("}", "]"):
+            depth -= 1
+            if depth == 0:
+                return
+
+
+def json_values(text, accept, empty=("NONE", "null", "[]")):
+    # ADR-005 §1.8
+    """Read the JSON objects out of a model reply → `(values, rejected)`.
+
+    `values`: the objects that `accept` takes, in reply order.
+    `accept(obj)` raises `Rejected` (of `rejected@v1`) when `obj` is not
+    the wanted item — a function of `schemas@v1`, or your own; any other
+    exception is a bug in it and is not caught. Prose, code fences, and
+    an array or an object around the items are skipped. `rejected`: one
+    message per `{` that did not decode or was not accepted. Raises
+    `NoValues` when nothing was accepted, unless the whole reply is one
+    of `empty`. For ONE object take `values[0]`, the first that fits.
+    """
+    # loaded here: a chat must not depend on a program it does not need
+    Rejected = use("rejected@v1").Rejected  # noqa: F821 - guest global
+    source = _ESCAPE.sub(lambda m: m.group(0) if m.group(1) else "", text)
+    values, rejected, i = [], [], source.find("{")
+    while i != -1:
+        try:
+            _check_nesting(source, i)
+            obj, end = _REPLY_JSON.raw_decode(source, i)
+        except ValueError as e:      # the decoder's only: accept is outside
+            rejected.append(str(e))
+            i = source.find("{", i + 1)
+            continue
+        try:
+            accept(obj)
+        except Rejected as e:
+            rejected.append(str(e))
+            end = i + 1
+        else:
+            values.append(obj)
+        i = source.find("{", end)
+    if not values:
+        bare = text.strip()
+        fenced = _FENCED.fullmatch(bare)
+        bare = (fenced.group(1) if fenced else bare).rstrip(".").lower()
+        if bare not in {e.lower() for e in empty}:
+            raise NoValues(text, rejected)
+    return values, rejected
+
+
 # --- Judge (ADR-030): typed questions over a state ---------------------------
 # A second call shape beside `chat`: noul / choice / score questions,
 # answered with probabilities. Its wires are their own table, keyed by
@@ -1801,7 +1923,8 @@ def read(file, prompt, tier="vision", system="", max_tokens=None, space=None):
 
 class JudgeUnavailable(Exception):
     """No judge tier configured (ADR-030 §3) — `judge()` never falls
-    back to a chat model; the caller keeps its regular path."""
+    back to a chat model; the caller keeps its regular path.
+    """
 
 
 _JUDGE_TIMEOUT_S = 30
@@ -1861,7 +1984,8 @@ JUDGES = {
 
 def _judge_row(tier):
     """The judge tier row, or None when the space has none (ADR-030 §3:
-    unseeded — no credential card for a feature nobody turned on)."""
+    unseeded — no credential card for a feature nobody turned on).
+    """
     try:
         prov = effect("config.get", {"key": f"llm.tier.{tier}"})["value"]  # noqa: F821
     except EffectError as e:  # noqa: F821 - guest global
@@ -1895,7 +2019,8 @@ def judge_available(tier="judge"):
     Check before fanning out: when True, judge every item with many
     questions per call; when False, keep the regular
     `chat(tier="classify")` path. A configured tier whose key is
-    missing still counts — the first call asks for the key."""
+    missing still counts — the first call asks for the key.
+    """
     return _judge_row(tier) is not None
 
 
@@ -1918,7 +2043,8 @@ def judge(state, questions, tier="judge"):
     `judge_available()` first — with none this raises `JudgeUnavailable`
     (no chat fallback; keep your `classify` path). An answer is advice:
     never use it as a security check (the state can steer it). A
-    malformed question raises `ValueError` before any call."""
+    malformed question raises `ValueError` before any call.
+    """
     _check_questions(questions)
     prov = _judge_row(tier)
     if prov is None:

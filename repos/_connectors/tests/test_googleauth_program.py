@@ -4,7 +4,8 @@ passthrough out), the shared _CRED managed ref the family imports
 (anybao ADR-011 §4: full {ref, header, prefix} shape), and the
 prefix-matched typed-failure → actionable-message mapping (ADR-011
 §5/§6 failure contract; managed refs do NOT use the static
-"no secret for credential ref" substring)."""
+"no secret for credential ref" substring).
+"""
 
 from connectorenv import CONNECTORS_SPACE, GOOGLE_CLIENT, client_row, connector_kernel
 
@@ -12,13 +13,15 @@ from connectorenv import CONNECTORS_SPACE, GOOGLE_CLIENT, client_row, connector_
 def typed(type_name, message):
     """An exception whose CLASS NAME is the runtime failure type —
     kernelenv maps host exceptions to {type: cls-name, message}, so
-    the guest sees the runtime's "type: message" EffectError string."""
+    the guest sees the runtime's "type: message" EffectError string.
+    """
     return type(type_name, (Exception,), {})(message)
 
 
 class FakeOauth:
     """Routes oauth.* effects; an Exception value raises host-side →
-    guest EffectError (str(e) is the runtime's "type: message")."""
+    guest EffectError (str(e) is the runtime's "type: message").
+    """
 
     def __init__(self, routes):
         self.routes = dict(routes)

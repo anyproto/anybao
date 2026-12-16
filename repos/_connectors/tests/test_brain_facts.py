@@ -7,7 +7,8 @@ verbatim quotes of tagged messages with known kinds and enough confidence;
 ids make a re-run write nothing and a new source append; a single-valued
 kind supersedes an inferred fact but never a stated one; history.consent
 lands proposed; the tier must be configured; a bad reply is retried once;
-two provider failures stop the run with the cursor kept."""
+two provider failures stop the run with the cursor kept.
+"""
 
 import json
 

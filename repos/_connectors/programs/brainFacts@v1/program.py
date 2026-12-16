@@ -154,7 +154,8 @@ def _persons(space, excl, block, floor_s):
 
     At most MAX_PERSONS, but never a cut inside a group that shares a
     contact time: the watermark moves to the last one read and the next
-    run starts after it, so a cut there would pass the rest of the group."""
+    run starts after it, so a cut there would pass the rest of the group.
+    """
     # asked of the server in contact order, then id, a page at a time: a cap
     # on an unordered read drops people, and ties need a stable order
     out, skipped, offset = [], 0, 0

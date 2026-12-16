@@ -1,7 +1,8 @@
 """programs/recall@v1 — the guest recall primitives, tested host-side
 by exec-ing both module sources with a fake `effect` global that
 answers the any server's routes; `use("any@v1")` resolves to the
-exec-ed any module namespace."""
+exec-ed any module namespace.
+"""
 
 import json
 from pathlib import Path
@@ -53,7 +54,8 @@ def fake_any(capture, *, memory=(), turns=(), chunks=(), brain=None):
     """The server's routes over the http syscall, captured as
     (VERB, path, json-body) like the wire. `brain` answers the
     ADR-017 brain-child derive (None → 404 bundle.not_found, like a
-    space where the harness never registered bao/v1)."""
+    space where the harness never registered bao/v1).
+    """
     def fx(name, payload):
         assert name.startswith("http."), name
         path = payload["url"].removeprefix("http://any").partition("?")[0]

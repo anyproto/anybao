@@ -8,7 +8,8 @@ googleAuth@v1; create_draft needs its "drafts" grant (ask the user,
 then googleAuth.connect(grant="drafts")). Every method takes
 account="a@b.c" for one of several connected accounts
 (googleAuth.accounts()); none = the default. Returns {ok, ...} or
-{ok: False, error}. Synced mail: any's `get_skill("gmailSync")`."""
+{ok: False, error}. Synced mail: any's `get_skill("gmailSync")`.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -51,7 +52,8 @@ def _quote(s):
 def _qs(params):
     """?k=v&k=v query string; list values repeat the key (labelIds);
     None/"" skipped. The broker's `params` kwarg can't repeat keys,
-    hence guest-side assembly."""
+    hence guest-side assembly.
+    """
     parts = []
     for k, v in params.items():
         if v is None or v == "" or v == []:
@@ -66,7 +68,8 @@ def _qs(params):
 def _get(path, post=None):
     """One authed GET — or, with `post`, a POST of that JSON — through
     googleAuth's family request (retry on a throttle, the 403 split)
-    → {ok, body} | {ok: False, error, status?, rate_limited?}."""
+    → {ok, body} | {ok: False, error, status?, rate_limited?}.
+    """
     return _auth._request(
         _BASE + path, verb="post" if post is not None else "get", json=post,
         name="Gmail",
@@ -91,7 +94,8 @@ def _headers_of(payload):
     """{from,to,cc,subject,date,list_unsubscribe,precedence} from
     payload.headers (case-insensitive). The last two are the bulk-mail
     signals (ADR-012 §5 noise gate) — dropping them left sender
-    classification to address heuristics alone."""
+    classification to address heuristics alone.
+    """
     out = {"from": "", "to": "", "cc": "", "subject": "", "date": "",
            "list-unsubscribe": "", "precedence": ""}
     for h in (payload or {}).get("headers") or []:
@@ -161,7 +165,8 @@ def list_messages(q=None, label_ids=None, max_results=None, page_token=None, acc
     messages are {id, threadId} stubs — fetch bodies one by one with
     get_message (20 quota units each; that's why pages cap at 100).
     q uses Gmail search syntax (from:, newer_than:7d, is:unread…).
-    account: the address of a connected Google account; None = the default one."""
+    account: the address of a connected Google account; None = the default one.
+    """
     r = _get("/messages" + _qs({"q": q, "labelIds": label_ids,
                                 "maxResults": _clamp(max_results),
                                 "pageToken": page_token}))
@@ -180,7 +185,8 @@ def search(query, label_ids=None, max_results=None, page_token=None, account=Non
 
     Same as list_messages with a required query, e.g.
     "from:boss newer_than:7d is:unread".
-    account: the address of a connected Google account; None = the default one."""
+    account: the address of a connected Google account; None = the default one.
+    """
     if not query or not isinstance(query, str):
         return {"ok": False,
                 "error": 'query is required (Gmail q: syntax, e.g. "newer_than:7d from:boss")'}
@@ -200,7 +206,8 @@ def get_message(id, account=None):
     most human mail). body is the first text/plain part
     (html-stripped fallback), capped at 20k chars; the raw MIME
     payload tree never returns.
-    account: the address of a connected Google account; None = the default one."""
+    account: the address of a connected Google account; None = the default one.
+    """
     if not id or not isinstance(id, str):
         return {"ok": False, "error": "id is required"}
     r = _get(f"/messages/{_quote(id)}" + _qs({"format": "full"}))
@@ -218,7 +225,8 @@ def get_thread(id, account=None):
     """Every message of a thread, in order → {ok, id, messages}.
 
     messages carry the same trimmed shape as get_message.
-    account: the address of a connected Google account; None = the default one."""
+    account: the address of a connected Google account; None = the default one.
+    """
     if not id or not isinstance(id, str):
         return {"ok": False, "error": "id is required"}
     r = _get(f"/threads/{_quote(id)}" + _qs({"format": "full"}))
@@ -236,7 +244,8 @@ def list_labels(account=None):
 
     No pagination — Gmail returns the full set; also the cheapest
     connectivity check.
-    account: the address of a connected Google account; None = the default one."""
+    account: the address of a connected Google account; None = the default one.
+    """
     r = _get("/labels")
     if not r["ok"]:
         return r
@@ -248,7 +257,8 @@ def list_labels(account=None):
 def _addresses(value, field):
     """`to`/`cc`/`bcc` (a string or a list of strings, each "a@b.c" or
     "Name <a@b.c>") → the header value, one address per folded line.
-    Raises ValueError on a value that is not an address list."""
+    Raises ValueError on a value that is not an address list.
+    """
     items = [value] if isinstance(value, str) else list(value or [])
     for item in items:
         # a line break inside a value would start a header of its own
@@ -273,7 +283,8 @@ def _text_header(value, field):
 
 def _rfc822(headers, body):
     """The message Gmail stores: the given (name, value) headers and a
-    utf-8 text/plain body, base64 on the wire so any text survives."""
+    utf-8 text/plain body, base64 on the wire so any text survives.
+    """
     lines = [f"{name}: {value}" for name, value in headers if value]
     lines += ["MIME-Version: 1.0",
               'Content-Type: text/plain; charset="utf-8"',
@@ -284,7 +295,8 @@ def _rfc822(headers, body):
 
 def _reply_headers(reply_to):
     """What a reply to Gmail message `reply_to` needs → {ok, threadId,
-    in_reply_to, references, subject} | the failed read."""
+    in_reply_to, references, subject} | the failed read.
+    """
     r = _get(f"/messages/{_quote(reply_to)}" + _qs({
         "format": "metadata",
         "metadataHeaders": ["Message-ID", "References", "Subject"]}))
@@ -318,7 +330,8 @@ def create_draft(to, subject=None, body="", cc=None, bcc=None, reply_to=None, ac
     thread, and subject defaults to "Re: …". A draft cannot be changed
     or deleted from here; to revise, create a new one. id is the draft
     id; message = {id, threadId, labelIds}, Gmail's own names.
-    account: the address of a connected Google account; None = the default one."""
+    account: the address of a connected Google account; None = the default one.
+    """
     if not isinstance(body, str):
         return {"ok": False, "error": "body must be text"}
     if len(body) > _DRAFT_BODY_CAP:

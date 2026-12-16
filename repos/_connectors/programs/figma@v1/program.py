@@ -7,7 +7,8 @@ tree. Figma has no "list all my files" API: pass a file key or a
 pasted figma.com URL (file/design/board/proto links all parse).
 Project/team listing needs the OAuth-only projects:read scope — a
 plain PAT 403s there, and the error says so. Methods return {ok, ...}
-or {ok: False, error}; 429 backoff built in."""
+or {ok: False, error}; 429 backoff built in.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -50,7 +51,8 @@ _NOT_CONNECTED = (
 
 def _parse_file_key(s):
     """Accept a raw file key OR a pasted figma.com URL
-    (https://www.figma.com/(file|design|board|proto)/:key/:name)."""
+    (https://www.figma.com/(file|design|board|proto)/:key/:name).
+    """
     if not s or not isinstance(s, str):
         return None
     m = re.search(r"figma\.com/(?:file|design|board|proto)/([A-Za-z0-9]+)", s)
@@ -60,7 +62,8 @@ def _parse_file_key(s):
 def _get(path, params=None):
     """One GET with bounded 429/Retry-After backoff → {ok, body} |
     {ok: False, error, status?}. 401 = bad token, 403 = missing scope,
-    404 = bad/inaccessible file key."""
+    404 = bad/inaccessible file key.
+    """
     kw = {"timeout": _TIMEOUT_S, "credential": _CRED}
     if params:
         kw["params"] = {k: v for k, v in params.items() if v not in (None, "")}
@@ -111,7 +114,8 @@ def _get(path, params=None):
 
 def _walk_text(node, page, out):
     """DFS the node tree collecting every TEXT layer's characters.
-    Bounded by the depth-limited tree the API already returned."""
+    Bounded by the depth-limited tree the API already returned.
+    """
     if not isinstance(node, dict):
         return
     if node.get("type") == "CANVAS":
@@ -139,7 +143,8 @@ def me():
 def get_file_meta(file_key):
     """Lightweight file metadata — a cheap has-it-changed check.
 
-    Run it before pulling text. Accepts a key or figma.com URL."""
+    Run it before pulling text. Accepts a key or figma.com URL.
+    """
     key = _parse_file_key(file_key)
     if not key:
         return {"ok": False, "error": "file_key (or a figma.com file URL) is required"}
@@ -176,7 +181,8 @@ def list_comments(file_key):
 def get_file_text(file_key, depth=None):
     """Every TEXT layer's content; NEVER the raw node tree.
 
-    Walks the depth-limited tree (default depth 8)."""
+    Walks the depth-limited tree (default depth 8).
+    """
     key = _parse_file_key(file_key)
     if not key:
         return {"ok": False, "error": "file_key (or a figma.com file URL) is required"}
@@ -197,7 +203,8 @@ def list_project_files(project_id):
     """Files in a Figma project (needs the projects:read scope).
 
     That scope is private-OAuth-app-only — a plain PAT usually 403s
-    here."""
+    here.
+    """
     if not project_id or not isinstance(project_id, str):
         return {"ok": False, "error": "project_id is required"}
     r = _get(f"/projects/{project_id}/files")
@@ -212,7 +219,8 @@ def list_project_files(project_id):
 def list_team_projects(team_id):
     """Projects in a team (team id from a figma.com/team/:id/... URL).
 
-    Same projects:read caveat as list_project_files."""
+    Same projects:read caveat as list_project_files.
+    """
     if not team_id or not isinstance(team_id, str):
         return {"ok": False, "error": "team_id is required"}
     r = _get(f"/teams/{team_id}/projects")

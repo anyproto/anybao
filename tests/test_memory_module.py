@@ -3,7 +3,8 @@ tested host-side by exec-ing the guest source with fake `effect`/
 `span`/`use` globals. A fake any@v1 client captures the write calls, a
 fake recall@v1 object answers search/hydrate, and a fake llm chat
 returns the judge verdict as text — asserting the merge / supersede /
-create paths, validation, and the humble merge (ADR-007 §2)."""
+create paths, validation, and the humble merge (ADR-007 §2).
+"""
 
 import json
 from pathlib import Path
@@ -70,7 +71,8 @@ class FakeRecall:
 
 def verdict_chat(verdict):
     """llm chat returning the judge verdict wrapped in prose (so the
-    `_first_json` extraction is exercised), recording what it was asked."""
+    `_first_json` extraction is exercised), recording what it was asked.
+    """
     calls = []
 
     def chat(messages, system="", tier="codegen", tools=None):

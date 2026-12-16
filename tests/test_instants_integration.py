@@ -1,6 +1,7 @@
 """ADR-019 instants against a real any server (`-m integration`):
 date properties, agent stores, temporal recall and the bare-literal
-trap — all through the real any@v1 guest client."""
+trap — all through the real any@v1 guest client.
+"""
 
 import time
 

@@ -6,7 +6,8 @@ search), help-center articles. Ingestion only — no writes. Cursor
 pagination throughout: responses carry `pages`, pass
 `pages.next.starting_after` back as `starting_after`. Methods return
 {ok, ...} or {ok: False, error}. US-hosted API base; EU/AU workspaces
-are not yet supported."""
+are not yet supported.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -54,7 +55,8 @@ def _clamp_per_page(n):
 
 def _req(verb, path, params=None, body=None):
     """One call with the required headers and bounded 429/Retry-After
-    backoff → {ok, body} | {ok: False, error, status?}."""
+    backoff → {ok, body} | {ok: False, error, status?}.
+    """
     kw = {"headers": _HEADERS, "timeout": _TIMEOUT_S, "credential": _CRED}
     if params:
         kw["params"] = {k: v for k, v in params.items() if v not in (None, "")}
@@ -124,7 +126,8 @@ def list_conversations(open=None, sort=None, order=None, per_page=None,
     Cursor: pass nextCursor back as starting_after.
 
     Returns `{ok, conversations, pages}` — next page via
-    `pages.next.starting_after`."""
+    `pages.next.starting_after`.
+    """
     params = {"per_page": _clamp_per_page(per_page),
               "starting_after": starting_after, "sort": sort, "order": order}
     if open is not None:

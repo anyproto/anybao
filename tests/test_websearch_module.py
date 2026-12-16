@@ -2,7 +2,8 @@
 real guest kernel, only the effect boundary faked: the provider row
 picks the wire, each wire's request shape and parse, per-query
 failures in place, and redirect resolution only where the sources are
-redirects (Gemini grounding)."""
+redirects (Gemini grounding).
+"""
 
 import json
 
@@ -19,7 +20,8 @@ PROXY = {"provider": "openai-compat", "model": "codex/gpt-5.5",
 def load(prov, posts=(), gets=None):
     """webSearch@v1 with a fake host: `config.get` returns `prov`, the
     http.post batch answers `posts` in order, the http.get batch
-    answers from `gets` (url -> location). Every effect is logged."""
+    answers from `gets` (url -> location). Every effect is logged.
+    """
     calls = []
 
     def effect(name, payload):

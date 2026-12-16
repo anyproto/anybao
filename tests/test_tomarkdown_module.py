@@ -5,7 +5,8 @@ markdownify under the kernel's 1000-frame limit, and a converter failure
 degrades to plain text — never an error. For pdf(), on generated PDFs
 (tests/pdfgen.py): the §3 passes, the page bound + `next`, scanned /
 encrypted / oversize refusals, Blob input. Pure compute: no effects
-beyond blob.read."""
+beyond blob.read.
+"""
 
 import pytest
 from kernelenv import load_kernel

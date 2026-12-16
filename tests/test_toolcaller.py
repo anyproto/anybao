@@ -1,6 +1,7 @@
 """toolcaller@v1 — the loop as a guest program, exec'd with fake
 globals: scripted llm module, fake any client, fake subcell, recorded
-mailbox/span/trace effects."""
+mailbox/span/trace effects.
+"""
 
 from pathlib import Path
 
@@ -656,7 +657,8 @@ def test_injected_message_carries_its_own_view_and_rebinds_the_global():
 
 class FakeToolModule:
     """Stands in for a use()'d tool module; describe() is faked to
-    return the description carried in the tool fixture row."""
+    return the description carried in the tool fixture row.
+    """
 
     def __init__(self, desc):
         self.desc = desc
@@ -865,7 +867,8 @@ def test_tool_docs_broken_tool_lists_with_error():
 
 def test_tool_listing_is_one_line_unless_the_module_asks_for_names():
     """ADR-010 §3: a tool rides `## Tools` as its docstring's summary line;
-    `__any_listing__ = "names"` keeps the docstring and lists method names."""
+    `__any_listing__ = "names"` keeps the docstring and lists method names.
+    """
     g = _helpers()
     g["describe"] = lambda mod: ("The x client — one line.\n\nMore about x.\n\nMethods:\n"
                                  "  get(space, id) [getter] — Read one.\n"
@@ -923,7 +926,8 @@ def test_runtime_context_degenerate_omits_code_line():
 
 def test_unwrap_joins_soft_wraps_and_keeps_structure():
     """BOB-160: a composed skill body is one line per paragraph / list
-    item; code, headings, tables, quotes and item starts keep their lines."""
+    item; code, headings, tables, quotes and item starts keep their lines.
+    """
     g = _helpers()
     md = ("# Skill: _x\n\nOne paragraph\nwrapped here.\n\n"
           "- **Item** one,\n  continued\n  twice.\n- Item two\n  1. nested\n\n"
@@ -953,7 +957,8 @@ def test_skill_index_lists_names_and_lines_not_bodies_or_ids():
 def test_mcp_index_lists_servers_as_one_line_each_in_the_tail():
     """ADR-032 §5 (amendment 2026-10-23): one line per `mcp.server.<id>`
     row — id, host, first sentence of `description` clipped to 160 —
-    in the TAIL block; no refs, no tool names, nothing without rows."""
+    in the TAIL block; no refs, no tool names, nothing without rows.
+    """
     g = _helpers()
     two = TwoSpaces()
     assert g["_mcp_index"](two, "user") == ""
@@ -983,7 +988,8 @@ def test_mcp_index_lists_servers_as_one_line_each_in_the_tail():
 def test_skill_index_merges_tiers_with_get_skill_precedence():
     """ADR-009 §3: NON-`_` skills of the connectors overlay, the agent
     overlay and the working space join the index (never the composed
-    band); by name the working space wins, then agent, then connectors."""
+    band); by name the working space wins, then agent, then connectors.
+    """
     g = _helpers()
     two = TwoSpaces()
     two.skills["conn"] = [("k1", "crm-hygiene", "# Skill: crm-hygiene\n\nKeep the CRM tidy."),

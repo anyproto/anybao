@@ -6,7 +6,8 @@ records pass through with Google's own camelCase names, C1; derived
 keys docId/exportUri/transcriptName/fileId), the shared managed
 credential on every request, entry paging + "Speaker: text" joining,
 the WORKSPACE-ONLY 403 mapping, the googleAuth not-connected mapping,
-the 429 backoff/give-up message, and the plain-text export body."""
+the 429 backoff/give-up message, and the plain-text export body.
+"""
 
 import json
 
@@ -39,7 +40,8 @@ class FakeGoogle:
     """Routes http.get on a url substring — first match wins; asserts
     the shared managed googleAuth credential on every request. An
     Exception value is raised host-side → guest EffectError (kernelenv
-    encodes it as "<type name>: <message>")."""
+    encodes it as "<type name>: <message>").
+    """
 
     def __init__(self, routes):
         self.routes = list(routes)

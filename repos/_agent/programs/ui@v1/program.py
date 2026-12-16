@@ -4,7 +4,8 @@ main(args) dispatches on args["method"]; the UI calls
 {"program": "agent:ui@v1", "args": {"method": ..., ...}}. Methods:
 emailSummary — fill one email_messages record's summary via the cheap
 LLM tier; {ok, summary, cached?} or {ok: False, error} with NOTHING
-written on failure. Not an agent tool — bao has its own surfaces."""
+written on failure. Not an agent tool — bao has its own surfaces.
+"""
 
 # Space-resident on purpose (user call, 2026-08-21): updating the UI's
 # backend logic is a deploy, not an any-ui release. Inline /run

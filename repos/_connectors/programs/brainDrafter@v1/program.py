@@ -88,7 +88,8 @@ def hash_approval(sender, recipients, fmt, body, card_id):
     4c2c1965ae330a37c2f7489624499b742bd59222d06e86d9a16b4cb5054cf570). The
     card is in the hash so two cards with byte-identical drafts never share
     one approval; the body is last so a newline in a field before it cannot
-    shift the layout."""
+    shift the layout.
+    """
     joined = ",".join(sorted(str(r).lower() for r in recipients))
     return hashlib.sha256(f"{sender}\n{joined}\n{fmt}\n{card_id}\n{body}".encode()).hexdigest()
 
@@ -99,7 +100,8 @@ def body_hash(body):
 
 def check_provenance(message, recipients, own_address, thread_id=None):
     """Raise recipient_provenance unless every recipient is the source
-    message's sender or one of its participants, and none is the mailbox."""
+    message's sender or one of its participants, and none is the mailbox.
+    """
     if not recipients:
         raise recipient_provenance("no recipients")
     if thread_id and message.get("threadId") and message["threadId"] != thread_id:
@@ -120,7 +122,8 @@ def reply_subject(subject):
 
 def clean_reply(text):
     """The model's text as a draft body: a fence and a Subject line dropped,
-    trailing space trimmed per line, one final newline."""
+    trailing space trimmed per line, one final newline.
+    """
     s = str(text or "").strip()
     fence = re.match(r"^```[a-z]*\n(.*?)\n?```$", s, re.S)
     if fence:
@@ -158,7 +161,8 @@ def _message(space, box, mid):
 
 def _person_card(person_id):
     """(markdown, addressForm, language) from recall's person view; None when
-    the person is kept out (the draft is not written); ADR-033 §3.4."""
+    the person is kept out (the draft is not written); ADR-033 §3.4.
+    """
     if not person_id:
         return ("", None, None)
     recall = use("brainRecall@v1")  # noqa: F821 - guest global; the same repo
@@ -175,7 +179,8 @@ def _person_card(person_id):
 
 def _thread(space, box, message, excl, block):
     """The source thread's messages up to the source, minus every message
-    kept out now (one carrying a refused signal is dropped by _not_refused)."""
+    kept out now (one carrying a refused signal is dropped by _not_refused).
+    """
     tid = message.get("threadId")
     rows = (_any.query(space, box, "email_messages", filter={"threadId": tid},
                        sort=["-internalDate"], limit=THREAD_ROWS) if tid else [message])
@@ -187,7 +192,8 @@ def _thread(space, box, message, excl, block):
 
 def _not_refused(space, hub, datasets, box, rows):
     """Drop the messages the heartbeat refused when they arrived (someone was
-    excluded then): what arrived while excluded is never read later."""
+    excluded then): what arrived while excluded is never read later.
+    """
     links = [kit.mail_link(space, box, kit.plain_id(r["id"])) for r in rows]
     if not links or not datasets.get("signals"):
         return rows
@@ -218,7 +224,8 @@ def _prompt(recipient, card, thread):
 
 def _ask(prompt, system, tier):
     """(body, model calls made). A provider failure on every call raises
-    provider_failed; replies with no text raise empty_draft."""
+    provider_failed; replies with no text raise empty_draft.
+    """
     calls, failures = 0, []
     for _attempt in range(MAX_CALLS):
         calls += 1

@@ -6,7 +6,8 @@ write-once field rejects a changed value. Objects carry one type, any
 collections and xKey-nested property groups, like normalized rows. A type
 exists only once something installed it, and a query naming a type the
 space lacks raises, as any@v1 does: the mailbox type arrives with the first
-mail sync."""
+mail sync.
+"""
 
 import copy
 

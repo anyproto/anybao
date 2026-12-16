@@ -4,7 +4,8 @@ open promises without a task, newest first (all of them for limit None);
 create makes a catalog task in the Tasks app filed under brain_task and
 links the promise; creating twice is a no-op; create_all does every
 suggestion; a brain that is not set up refuses; an ask from an excluded
-person or an excluded identity is never offered."""
+person or an excluded identity is never offered.
+"""
 
 import pytest
 from brain_fakes import HUB, FakeSpace

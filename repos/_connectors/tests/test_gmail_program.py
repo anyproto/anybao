@@ -6,7 +6,8 @@ fallback), repeated-key query assembly (labelIds), the managed-ref
 credential plumbing (ADR-011 §4 full shape), the typed not-connected
 contract (prefix match → googleAuth.connect() guidance), 429 and
 403-rate-limit backoff through the sleep effect, and the 403 reason
-split (throttle vs missing scope vs other)."""
+split (throttle vs missing scope vs other).
+"""
 
 import base64
 import json
@@ -57,7 +58,8 @@ TRIMMED = {
 class FakeGmail:
     """Routes http.get by url substring — first match wins; a list
     value is a consumable script (429 retries); an Exception raises
-    host-side → guest EffectError. Captures sleep effects."""
+    host-side → guest EffectError. Captures sleep effects.
+    """
 
     def __init__(self, routes):
         self.routes = list(routes)

@@ -9,7 +9,8 @@ drafts and tentative events (a second consent; ask the user first).
 accounts() lists the connected ones; every Google method takes
 account="a@b.c", and with none reads the default (set_default).
 status(), disable(grant), disconnect(). connect blocks up to 120s —
-user-facing turns only; after consent_timeout poll status()."""
+user-facing turns only; after consent_timeout poll status().
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -127,7 +128,8 @@ _SETUP_STEPS = (
 
 def _created(row):
     """Sort key of an object's `createdAt` instant; a row with none
-    ranks oldest, as in the deploy that writes the object."""
+    ranks oldest, as in the deploy that writes the object.
+    """
     stamp = row.get("createdAt")
     text = stamp.get("$date") if isinstance(stamp, dict) else None
     if not isinstance(text, str):
@@ -141,7 +143,8 @@ def _created(row):
 
 def _read_space_client():
     """→ (pair, miss): the `oauth_client` object of this provider in the
-    connectors space (ADR-011 §3a.3), or {} and the reason there is none."""
+    connectors space (ADR-011 §3a.3), or {} and the reason there is none.
+    """
     try:
         aliases = effect("runtime.get", {"key": "overlays.aliases"})["value"] or {}  # noqa: F821
     except Exception:  # noqa: BLE001 - a run with no repo spaces wired
@@ -185,7 +188,8 @@ def _space_client():
 def _client():
     """The OAuth client of this connectors space → {client_id,
     client_secret}, or {} when the space holds none: the host then
-    uses a self-hosted override, or fails not_configured."""
+    uses a self-hosted override, or fails not_configured.
+    """
     return _space_client()[0]
 
 
@@ -204,7 +208,8 @@ def _configure_hint():
 
 def _friendly(msg):
     """Map the host's typed failure prefixes (ADR-011 §5/§6) to
-    actionable guidance; unknown types pass through verbatim."""
+    actionable guidance; unknown types pass through verbatim.
+    """
     if msg.startswith("not_configured"):
         return msg + _configure_hint()
     if msg.startswith("consent_timeout"):
@@ -248,7 +253,8 @@ def _call(name, payload):
 
 def _address(account):
     """`account` as the host compares it: trimmed, lowercase. None for
-    no account. Raises ValueError for anything that is not an address."""
+    no account. Raises ValueError for anything that is not an address.
+    """
     if account is None or account == "":
         return None
     if not isinstance(account, str) or "@" not in account or " " in account.strip():
@@ -259,7 +265,8 @@ def _address(account):
 def _accounts_known():
     """Does this runtime keep several accounts (ADR-011 §11)? An older
     one ignores `account` and would answer from the one account it has —
-    the wrong mailbox, with no error. Asked once per run."""
+    the wrong mailbox, with no error. Asked once per run.
+    """
     if _ACCOUNTS_KNOWN[0] is None:
         st = _call("oauth.status", {"provider": _PROVIDER})
         _ACCOUNTS_KNOWN[0] = "accounts" in st
@@ -283,7 +290,8 @@ def cred(account=None):
     """The credential of one account, for `http.*(credential=…)`.
 
     account: an address; None = the account of the running call, else
-    the default account. The host holds the tokens; this is a name."""
+    the default account. The host holds the tokens; this is a name.
+    """
     address = _address(account) or _CURRENT[0]
     return dict(_CRED, account=address) if address else _CRED
 
@@ -293,7 +301,8 @@ def _for_account(fn):
     `account=None`: while it runs, `cred()` is the credential of that
     account, also in the methods it calls. The result repeats `account`
     when the caller named one. The method body does not read `account`
-    itself — one place decides which account a request names."""
+    itself — one place decides which account a request names.
+    """
     params = inspect.signature(fn)
 
     def run(*args, **kw):
@@ -346,7 +355,8 @@ _SCOPE_REASONS = ("insufficientPermissions",
 def _error_info(resp):
     """(reasons, message) of a Google error body: errors[].reason and
     details[].reason, and Google's own message; ((), "") when the body
-    is not a Google error."""
+    is not a Google error.
+    """
     try:
         err = resp.json().get("error") or {}
     except (ValueError, AttributeError):
@@ -379,7 +389,8 @@ def _request(url, verb="get", json=None, raw=False, name="Google",
     scope (or a 403 with no reason), write_help a non-GET 403 in its
     place, forbidden_help a 403 of another reason, rate_help a
     throttle that outlasted the retries. raw=True returns resp.text;
-    a non-GET with an empty reply returns body None."""
+    a non-GET with an empty reply returns body None.
+    """
     kw = {"timeout": _REQ_TIMEOUT_S, "credential": cred()}
     if json is not None:
         kw["json"] = json
@@ -471,7 +482,8 @@ def connect(grant=None, timeout=None, account=None):
     drafts and tentative Calendar events to an account that is already
     connected — a second consent, only after the user agreed.
     `ended` in the result lists grants that this reconnect removed (the
-    account moved to bao's new Google app): the user allows them again."""
+    account moved to bao's new Google app): the user allows them again.
+    """
     payload = {"provider": _PROVIDER, **_client()}
     if grant:
         payload["grant"] = str(grant)
@@ -498,7 +510,8 @@ def disable(grant, account=None):
     default account); reading keeps working. revoked=False is normal
     for Google: its revoke would end the whole connection, so the
     consent stays listed at https://myaccount.google.com/permissions
-    until disconnect()."""
+    until disconnect().
+    """
     if not grant or not isinstance(grant, str):
         return {"ok": False, "error": 'grant is required, e.g. "drafts"'}
     payload, err = _named({"provider": _PROVIDER, "grant": grant}, account)
@@ -516,7 +529,8 @@ def status(account=None):
     grant that holds a token: "read", and "drafts" once the user
     allowed drafts. accounts = every connected account, as accounts()
     returns them. connected=False with a non-empty accounts means
-    several accounts and no default: pass `account`."""
+    several accounts and no default: pass `account`.
+    """
     payload, err = _named({"provider": _PROVIDER}, account)
     return err or _mark_reconnect(_call("oauth.status", payload))
 
@@ -524,7 +538,8 @@ def status(account=None):
 def _mark_reconnect(st):
     """`reconnect: True` on each account of a status that is on another
     OAuth client than this space has (ADR-011 §13.6). The account works
-    on its own client until the user reconnects it."""
+    on its own client until the user reconnects it.
+    """
     entries = [e for e in (st.get("accounts") or []) if e.get("client")]
     # a runtime that names no client compares nothing: no read of the space
     space = _client().get("client_id") if entries else None
@@ -544,7 +559,8 @@ def accounts():
     read each. An empty list: nothing is connected — offer connect().
     reconnect=True: the account still works, on an earlier Google app
     of bao — offer connect(account=…) to move it; drafts must then be
-    allowed again."""
+    allowed again.
+    """
     st = _mark_reconnect(_call("oauth.status", {"provider": _PROVIDER}))
     if st.get("ok") is False:
         return st
@@ -562,7 +578,8 @@ def set_default(account):
 
     account: the address of a connected account (see accounts()). Only
     when the user asks: every sync and every call with no `account`
-    follows it."""
+    follows it.
+    """
     payload, err = _named({"provider": _PROVIDER}, account)
     if err:
         return err
@@ -578,7 +595,8 @@ def disconnect(account=None):
     account: required when more than one is connected (the error
     lists them). revoked=False means Google's revoke endpoint didn't
     confirm — the local grants are deleted regardless; the user can
-    also revoke at https://myaccount.google.com/permissions."""
+    also revoke at https://myaccount.google.com/permissions.
+    """
     payload, err = _named({"provider": _PROVIDER}, account)
     return err or _call("oauth.disconnect", payload)
 

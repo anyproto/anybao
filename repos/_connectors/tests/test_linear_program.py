@@ -7,7 +7,8 @@ node fields pass through with Linear's native camelCase names, C1),
 credential plumbing (RAW key, no Bearer prefix), the GraphQL error
 contract (HTTP 200 + body errors[] → {ok: False}), mutation input
 mapping (snake_case args → Linear's camelCase input keys), and the
-gql() escape-hatch passthrough."""
+gql() escape-hatch passthrough.
+"""
 
 import json
 
@@ -38,7 +39,8 @@ PAGE = {"hasNextPage": False, "endCursor": None}
 class FakeLinear:
     """Routes on an operation-name substring of the posted GraphQL
     query — first match wins. An Exception value is raised host-side
-    → guest EffectError."""
+    → guest EffectError.
+    """
 
     def __init__(self, routes):
         self.routes = list(routes)

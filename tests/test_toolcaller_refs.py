@@ -3,7 +3,8 @@ derived at run start from the trace records of the window's runs and
 one read for the names, the `getRef` resolver bound in `_ctx`, the refs
 line on the message, the chips for what a run changed, and the note on
 a cell that carried an unknown handle. The loop holds uris only: no
-handle is made here (llm@v1 makes them, per call)."""
+handle is made here (llm@v1 makes them, per call).
+"""
 
 import pytest
 from kernelenv import kernel_globals

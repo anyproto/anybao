@@ -1,6 +1,7 @@
 """programs/deepResearch@v1 under the real guest kernel — the provider
 row guard (ADR-008 §4): Gemini's wire only, another provider a config
-failure returned before any call."""
+failure returned before any call.
+"""
 
 import pytest
 from kernelenv import load_kernel
@@ -8,7 +9,8 @@ from kernelenv import load_kernel
 
 def _load(prov, post=None):
     """deepResearch@v1 with a fake host; `post` answers the first
-    grounded call (its payload is logged), anything later fails."""
+    grounded call (its payload is logged), anything later fails.
+    """
     calls, posts = [], []
 
     def effect(name, payload):

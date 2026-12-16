@@ -1,7 +1,8 @@
 """Vendored packages in the guest kernel (ADR-012 §6, ADR-031 §7, ADR-002
 §4/1b): bs4 + markdownify + pypdf importable and working under the REAL
 kernel import gate; internals (typing_extensions) stay outside the
-allowlist."""
+allowlist.
+"""
 
 import pytest
 from kernelenv import load_kernel
@@ -14,7 +15,8 @@ HTML = (
 
 def guest_exec(src):
     """Exec under the kernel's curated builtins — the same namespace a
-    cell gets, so the import gate applies exactly as in wasm."""
+    cell gets, so the import gate applies exactly as in wasm.
+    """
     app = load_kernel(lambda name, payload: {})
     ns = {"__builtins__": app._SAFE_BUILTINS}
     exec(src, ns)

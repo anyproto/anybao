@@ -1,5 +1,6 @@
 """programs/remind@v1 — the once-trigger reminder payload, exec'd with
-a fake any@v1 capturing the chat send."""
+a fake any@v1 capturing the chat send.
+"""
 
 import json
 from pathlib import Path

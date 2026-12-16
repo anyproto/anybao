@@ -17,6 +17,7 @@ package = false
 [dependency-groups]
 dev = [
     "componentize-py>=0.24.0",
+    "fastjsonschema>=2.21",
     "packaging>=24",   # version ranges in tools/check_vendored.py
     "pytest>=8",
     "ruff>=0.8",
@@ -37,6 +38,7 @@ target-version = "py314"
 # vendored guest libraries (ADR-012 §6) are upstream code — never linted
 extend-exclude = [
     "tests/fixtures",   # fixture INPUTS (bench generator scripts, goldens) — not code
+    "repos/*/programs/schemas@v1.py",   # generated (ADR-005 §1.8)
     "runtime/guest/bs4",
     "runtime/guest/soupsieve",
     "runtime/guest/markdownify",
@@ -45,4 +47,4 @@ extend-exclude = [
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "D209"]

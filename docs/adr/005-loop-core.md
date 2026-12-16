@@ -2,7 +2,8 @@
 
 Status: **Accepted** (2026-07-07); §1 amended 2026-08-31 (backends,
 model profiles, traits — BOB-74); §5 amended 2026-09-24 (skill index —
-BOB-160); §3 amended 2026-11-19 (the run id on every bubble — BOB-243)
+BOB-160); §3 amended 2026-11-19 (the run id on every bubble — BOB-243);
+§1.8 added 2026-12-15 (JSON out of a model reply)
 Date: 2026-07-07
 Builds on: ADR-001..004 (accepted); plan §4 (loop control, provider
 resolution, orientation summaries), §5 sketch
@@ -329,6 +330,133 @@ evidence, isolated from the loop:
 `docs/llm-models.md` carries the step-by-step (which file, which
 tests, how to run parity against a rig) and the table of supported
 entries with the date of their last parity run.
+
+**1.8 JSON out of a model reply (amendment 2026-12-15).**
+Nine programs ask a model for JSON and read it out of the reply text:
+`extraction`, `linkgen`, `reflection`, `evolution`, `memory`, `enrich`
+(two prompts), `deepResearch`, `brainFacts`, `brainPromises`. They carry
+five different readers. The "first `[` to last `]`" reader fails on a
+bracket in the prose around the array. In `extraction` that raises, and
+three failures in a row trip the trigger's breaker; `linkgen` counts an
+error and moves past the item. Strict structured output does not
+replace the reader: not every backend (§1.3) offers it. So there is one
+reader, in `llm@v1`, and it takes the expected shape:
+
+```python
+values, rejected = llm.json_values(text, accept, empty=("NONE", "null", "[]"))
+# accept(obj)  raises Rejected (rejected@v1) when obj is not the wanted item
+# values       the accepted objects, in reply order
+# rejected     one message per "{" that did not decode or was not accepted
+# raises NoValues(ValueError) — nothing accepted and the reply is not an
+#              `empty` answer; carries `rejected` and an excerpt of the text
+```
+
+*The scan.* At each `{`, left to right: decode one object and call
+`accept`. Accepted: keep it and continue after its end. Not decoded or
+not accepted: continue at the NEXT CHARACTER. One rule covers every
+reply shape seen so far:
+
+| reply | result |
+|---|---|
+| objects one per line, an array, a code fence | every item |
+| `Note {x}: [{item}]` | the item; `{x}` is in `rejected` |
+| `{"candidates": [{item}, {item}]}` | both items; the wrapper is in `rejected` |
+| an item cut off after a nested `{"src": 1}` | the fragment is not accepted, so it is not returned |
+| one broken item among good ones | the good ones; the broken one is in `rejected` |
+
+- **The decoder is lenient on text, strict on numbers.** Raw newlines
+  and tabs inside strings are accepted. A backslash that starts no legal
+  JSON escape is dropped (`\_` from quoted markdown). `NaN` and
+  `Infinity` are refused. An object nested deeper than 100 is
+  refused before it is decoded: in the wasm kernel the JSON parser
+  overruns the stack and traps the run, it raises no RecursionError.
+- **Nothing is repaired by invention.** A cut-off object is rejected,
+  never closed. A caller that must not lose the tail reads
+  `stop == "length"` on the reply.
+- **Only objects are values.** A list of plain strings is asked for
+  inside an object (`{"followUps": [...]}`).
+- **An empty answer is declared, not guessed.** The whole reply, without
+  its fence and a final period, equals one of `empty` (case ignored).
+  Other prose with no item raises: silence and failure must not look
+  the same.
+- **The failure policy stays with the caller.** Raise, return None, ask
+  again, or keep the good items. A job that keeps part of a reply
+  reports `len(rejected)` in its result. That number counts failed `{`,
+  not lost items: a wrapper or a brace in prose also counts.
+- **A bug in `accept` is not a rejected item.** `accept` refuses an
+  object with `Rejected` and nothing else. Any other exception reaches
+  the caller. `ValueError` would not do: Python raises it for many
+  mistakes, and one inside a check would read as "incorrect JSON" for a
+  long time. `ValueError` is caught around the decoder only.
+- **`Rejected` is a program of its own**, `rejected@v1`. `except`
+  matches a class only when both sides hold the same copy, and `use()`
+  caches by object and version (ADR-004): were the class in `llm@v1`, a
+  deploy of `llm@v1` in mid-run could give the validators another copy,
+  and a normal rejection would end the run. A deploy skips unchanged
+  programs, and this one has no reason to change. `json_values` loads it
+  when called, so a chat does not depend on it.
+- `json_values` makes no model call and does not retry. Loading
+  `rejected@v1` is its only effect.
+
+*The shapes are JSON Schemas, compiled before deploy.* People edit
+`schemas/<repo>/<name>.json`. `tools/gen_schemas.py` compiles each with
+`fastjsonschema` into ONE generated program per repo,
+`repos/<repo>/programs/schemas@v1.py`, with one function per schema.
+Callers pass it as `accept`:
+
+```python
+schemas = use("schemas@v1")
+values, rejected = llm.json_values(text, schemas.extraction_item)
+```
+
+- **The compiler never enters the kernel.** It is a dev dependency
+  pinned in `uv.lock`. The generated source imports the stdlib and
+  `rejected@v1` (`agent:rejected@v1` in another repo); the generator
+  puts a subclass of `Rejected` in place of the `fastjsonschema`
+  import. No kernel change, no `anyrt` release.
+- **A schema describes one item, not the reply.** It requires the
+  fields that tell an item from a fragment or a wrapper. It allows
+  unknown keys, and it stays as loose as the program's own coercion: a
+  `confidence` of `"8"` that the program turns into 8 must not cost the
+  item. Business rules (caps, allow-lists of ids, provenance) stay in
+  the program.
+- **The generator refuses what would weaken the check:** a top level
+  that is not an object with at least one `required` key (it would
+  accept any fragment); a keyword outside its allow-list
+  (`fastjsonschema` ignores an unknown keyword, so a typo such as
+  `requird` would check nothing); any `$ref` (a remote one is fetched
+  over the network). Defaults are off: `accept` never changes the value.
+- **Stale output fails CI.** `make schemas` writes the files.
+  `make schemas-check` generates them in memory and compares them byte
+  for byte, beside `licenses-check`, and `make lint` runs it too. A
+  comparison, not a hash of the schema: it also catches a hand edit of
+  the output and a new `fastjsonschema` version. The kernel build is the
+  wrong gate, because programs deploy without one. A by-hand `anyrt
+  deploy` runs no check; run `make lint` first.
+
+*Not adopted:* `jsonschema` and `pydantic` (Rust extensions, cannot load
+in the kernel); `fastjsonschema` vendored into the kernel (brings `exec`
+and a `urlopen` path, needs an `anyrt` release); a validator built with
+`eval` at run time (ADR-002 §3 excludes it); a hand-written validator
+(validation logic of our own to maintain); skipping to the next line
+after a broken `{` (loses an item that follows `{x}` on the same line).
+
+*Tests.* `json_values` is compared with a brute-force oracle over every
+short combination of reply fragments and over random long ones, with an
+`accept` that takes all objects and one that takes some. Each schema has
+accepted and rejected examples.
+
+*Order.* (1) `json_values`, the generator and `extraction@v1`, whose
+prompt asks for one object per line or `NONE`. (2) The other programs of
+`_agent`. (3) `_connectors`, where `brainKit.parse_json` goes away. Each
+step deletes the reader it replaces.
+
+*Decided in review (2026-12-15).* (a) `extraction` with some items
+broken keeps the good ones and advances the cursor; the broken ones are
+lost, and counted in `rejected`. Running the batch again instead can
+repeat the same bad item until the breaker trips. (b) A caller that
+wants ONE object (`memory`, `reflection`, `evolution`, `deepResearch`)
+and gets several takes the first that fits its schema.
 
 ### 2. One tool; the turn cycle
 

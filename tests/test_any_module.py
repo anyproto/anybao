@@ -1,6 +1,7 @@
 """programs/any@v1 — the guest space-data client, tested host-side by
 exec-ing the module source with a fake `effect` global answering
-http.* (json wire replies) and config.get."""
+http.* (json wire replies) and config.get.
+"""
 
 import inspect
 import json
@@ -14,7 +15,8 @@ SRC = (Path(__file__).resolve().parents[1] / "repos" / "_agent" / "programs" / "
 
 def wire(replies=None, status=200, config=None):
     """Fake effect: http.* answers by longest-suffix match on the url
-    path; every http call is captured as (VERB, path, json-body)."""
+    path; every http call is captured as (VERB, path, json-body).
+    """
     calls = []
 
     def fx(name, payload):
@@ -1013,7 +1015,8 @@ def test_row_root_instants_do_not_reload_the_catalog():
 def _gone(fx, states):
     """`fx` with the answer of the server for an id that the catalog
     does not list: 410 for a deleted definition, 404 for one it does
-    not know or has not synced yet. `states`: {id: 410 | 404}."""
+    not know or has not synced yet. `states`: {id: 410 | 404}.
+    """
     def routed(name, payload):
         out = fx(name, payload)
         path = payload["url"].removeprefix("http://any").partition("?")[0]
@@ -2351,7 +2354,8 @@ _FULL_OID = "bafyrei" + ("a4iso" + _H)[:52]
 
 def load_spans(fx):
     """load(), with a span that records each call's input: what a
-    run's chips and refs are read from (ADR-035 §2)."""
+    run's chips and refs are read from (ADR-035 §2).
+    """
     g = load(fx)
     spans = []
 
@@ -2893,7 +2897,8 @@ def test_remove_app_writes_nothing_and_says_how():
 
 def _skill_client(skills, aliases):
     """A _Client whose skill reads come from `skills` {space: [(id, name,
-    body)]}; `overlays.aliases` served through runtime.get."""
+    body)]}; `overlays.aliases` served through runtime.get.
+    """
     c = client(wire(config={"overlays.aliases": aliases}), bao="bao")
     c.list_types = lambda space: ([{"id": "t", "xKey": "agent_skill"}]
                                   if space in skills else [])

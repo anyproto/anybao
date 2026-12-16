@@ -1,6 +1,7 @@
 """`help(http.get)` names the return type, the keywords and the
 recorded wire shape (BOB-87 / BOB-121 G3): a model that asks must not
-have to guess `status_code`/`text` for a mock record."""
+have to guess `status_code`/`text` for a mock record.
+"""
 
 from kernelenv import load_kernel
 

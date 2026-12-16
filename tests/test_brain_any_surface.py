@@ -3,7 +3,8 @@ tests run against a fake any@v1 that answers every name, so a call to a
 method the module never exports passes them and fails the first real run
 (`create_dataset` is a _Client method, not a module function). This test
 loads the REAL any@v1 module under the kernel and checks every `_any.<name>`
-the brain programs use."""
+the brain programs use.
+"""
 
 import ast
 import json

@@ -8,7 +8,8 @@ editor_blocks reads, scope-basic grounding, the userspace store ensure
 draft writes, and the client-side deterministic apply (grouped target
 creation, real property set, hub-joined enriched_data provenance,
 proposal deletion, empty-proposal idempotence). Run with a server up
-(`any run --addr 127.0.0.1:7009`)."""
+(`any run --addr 127.0.0.1:7009`).
+"""
 
 import json
 import time
@@ -24,7 +25,8 @@ pytestmark = pytest.mark.integration
 def enrich_mod(any_server):
     """The enrich@v1 module under the real kernel: any@v1 real (live
     http against any_server), llm@v1 scripted. Push replies onto
-    `.scripted` before each propose/analyze call."""
+    `.scripted` before each propose/analyze call.
+    """
     scripted = []
 
     def chat(messages, system="", tier="codegen", tools=None,
@@ -171,7 +173,8 @@ def test_propose_grounds_against_live_search(client, fresh_space,
                                              enrich_mod):
     """The grounding leg only: scope-basic search runs against the live
     index and never surfaces the transcript itself. Index freshness is
-    not asserted (indexing is async) — only the wire shape."""
+    not asserted (indexing is async) — only the wire shape.
+    """
     sp = fresh_space
     tid = client.create_type(sp, {"name": "Note", "xKey": "note"})["typeId"]
     client.add_part(sp, tid, {"key": "body", "datasets": [{"module": "editor"}]})

@@ -1,6 +1,7 @@
 """programs/history@v1 — build_turn + boot-window composition, tested
 host-side by exec-ing the guest source (the module is pure except the
-client-taking thin reads, so no guest globals are needed)."""
+client-taking thin reads, so no guest globals are needed).
+"""
 
 import json
 from pathlib import Path
@@ -144,7 +145,8 @@ def test_water_marks_scale_down_for_a_small_budget():
 
 def _rollup(turns, batch=10):
     """rollup@v1 in miniature: L1 per `batch` complete turns, L2 per
-    `batch` L1s — the pyramid as it stands after the newest turn."""
+    `batch` L1s — the pyramid as it stands after the newest turn.
+    """
     chunks = {}
     units = [(t["seq"], t["seq"], t["seq"]) for t in turns]
     seq, level = 0, 1
@@ -220,7 +222,8 @@ def test_approx_tokens_within_15pct_of_count_tokens_on_history_like_text():
 
 def _tree(n_turns, batch=10):
     """A rollup pyramid over n_turns: L1 per `batch` turns, L2 per
-    `batch` L1s, … — contiguous, non-overlapping, like rollup@v1."""
+    `batch` L1s, … — contiguous, non-overlapping, like rollup@v1.
+    """
     chunks = {}
     seq = 0
     units = [(i, i) for i in range(1, n_turns + 1)]     # (fromSeq, toSeq) in turns
