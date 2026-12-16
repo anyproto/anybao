@@ -5,7 +5,8 @@ Discover the workspace's objects and attribute schemas, query records
 (pipeline) entries, read free-text notes, resolve workspace members.
 Ingestion only — never writes back. Methods return {ok, ...} or
 {ok: False, error} with actionable messages. Fresh Attio tokens have
-NO scopes and 403 until read scopes are granted — errors list which."""
+NO scopes and 403 until read scopes are granted — errors list which.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -54,7 +55,8 @@ def _clamp_limit(limit, default):
 
 def _err(resp):
     """Non-ok response → {ok: False, error, status}. 403 almost always
-    means missing token scopes — spell that out."""
+    means missing token scopes — spell that out.
+    """
     detail = ""
     try:
         body = resp.json()

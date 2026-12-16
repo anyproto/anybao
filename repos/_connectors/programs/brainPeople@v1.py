@@ -65,7 +65,8 @@ def _cursor(space, hub, datasets):
 class _People:
     """The space's brain persons by address: the first PRELOAD up front, the
     rest found as their addresses turn up, so a person past the preload is
-    merged into, never overwritten or duplicated."""
+    merged into, never overwritten or duplicated.
+    """
 
     def __init__(self, space):
         self.space = space
@@ -99,7 +100,8 @@ def _gather(space, boxes, cursor, own, excl, block, people):
     """Walk the mail that landed since the cursor → ({addr: seen}, new cursor,
     messages read, mass mailings). Arrival order (ADR-033 §4.4); a
     person's first / last contact are the min / max dates seen, so the
-    order does not matter here."""
+    order does not matter here.
+    """
     seen, read, unknown, mass = {}, 0, set(), 0
     floor = kit.backfill_floor_ms()
     for box_id, _addr in boxes:
@@ -212,7 +214,8 @@ def _link_promises(space, hub, datasets, people):
 
 def _chat_datasets(datasets):
     """The job's datasets, with the asks store the hub names when the job was
-    written before the hub had one (its args never change)."""
+    written before the hub had one (its args never change).
+    """
     if datasets.get("asks"):
         return datasets
     try:
@@ -224,7 +227,8 @@ def _chat_datasets(datasets):
 
 def _peers(space_ids, names):
     """{space id: the other participant's identity} for the one-to-one spaces
-    among `space_ids`; their members' names go into `names`."""
+    among `space_ids`; their members' names go into `names`.
+    """
     rows = {r.get("id"): r for r in _any.list_spaces()}
     out, me = {}, None
     for sid in sorted(space_ids):
@@ -241,7 +245,8 @@ def _peers(space_ids, names):
 
 def _persist_link(space, persons, pid, identity):
     """Write brain_person.identity on the person (filed under brain_person
-    first when needed), never over another identity → True when written."""
+    first when needed), never over another identity → True when written.
+    """
     row = next((r for r in persons if r["id"] == pid), None) or {}
     current = (row.get("brain_person") or {}).get("identity")
     uri = kit.identity_uri(identity)
@@ -262,7 +267,8 @@ def _set_person(space, hub, dataset, record, pid, what):
 
 def _link_identities(space, hub, datasets, excl):
     """Link chat identities to persons and back-fill personId on asks and chat
-    promises → {identitiesLinked, asksLinked, chatPromisesLinked}."""
+    promises → {identitiesLinked, asksLinked, chatPromisesLinked}.
+    """
     out = {"identitiesLinked": 0, "asksLinked": 0, "chatPromisesLinked": 0}
     datasets = _chat_datasets(datasets)
     if not datasets.get("asks"):

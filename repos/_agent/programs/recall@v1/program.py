@@ -5,7 +5,8 @@ memory items, turns, chunks in a time range. Graph: `neighbors` walks
 forward link properties plus server backlinks. Bind with
 `recall(c, space, brain_object_id=…, chat_object_id=…)` (c = the
 any@v1 module); `hydrate` turns search hits into full records in one
-read."""
+read.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -35,7 +36,8 @@ class Recall:
     """Recall over one space. The temporal datasets live on different
     objects — memory items on the brain object, turns/chunks on the
     chat object — so both ids are constructor params; a None id skips
-    that source in `by_period`."""
+    that source in `by_period`.
+    """
 
     def __init__(self, client, space, brain_object_id=None, chat_object_id=None):
         self._c = client
@@ -56,7 +58,8 @@ class Recall:
         mode, vectorStatus}` envelope that any@v1 `search` returns, so
         `hits[0]` works and `hits["hits"]` does not. Default scopes
         ("agent", "history", "basic", "email"), limit 10. To read what
-        scale `score` is on, use `search_reply`."""
+        scale `score` is on, use `search_reply`.
+        """
         return self._search(query, scopes, limit).get("hits") or []
 
     @span(kind="getter")  # noqa: F821 - guest global
@@ -69,7 +72,8 @@ class Recall:
         = 0–1, 1 = first on every fused leg; hybrid with no
         `scoreScale` = a raw RRF sum (about 0.016–0.033); any other
         mode (the embedder is absent, loading or failing) = BM25 or
-        cosine, no fixed floor. `hits` is the list `search` returns."""
+        cosine, no fixed floor. `hits` is the list `search` returns.
+        """
         reply = self._search(query, scopes, limit)
         return {**reply, "hits": reply.get("hits") or []}
 
@@ -89,7 +93,8 @@ class Recall:
 
         Hit order kept, missing records dropped; one `$in` query per
         (object, dataset). The shared step under auto-recall rendering
-        and the dedup judge."""
+        and the dedup judge.
+        """
         wanted = {}
         for h in hits:
             wanted.setdefault((h["objectId"], h["dataset"]), []).append(h["recordId"])
@@ -113,7 +118,8 @@ class Recall:
         `source` ∈ memory/turn/chunk. The memory source self-resolves
         via get_brain when the binder got no brain_object_id; raises
         when NO source is bound (a silent [] read as "nothing
-        happened that week" — seen live, run_7318bebb61af44b0)."""
+        happened that week" — seen live, run_7318bebb61af44b0).
+        """
         if self._brain is None:
             try:   # the brain is the bao space's (ADR-017 §0)
                 self._brain = (self._c.get_brain() or {}).get("objectId")
@@ -163,7 +169,8 @@ class Recall:
         `{sourceId, kind}` plus `type` + `prop` for a relation edge
         (kind "relation") or `dataset` (+ `recordId`) for a block/
         message/record edge — index `type`/`prop` only after checking
-        `kind`. type/prop are xKeys — content ids never surface here."""
+        `kind`. type/prop are xKeys — content ids never surface here.
+        """
         forward = []
         # normalize=False: graph edges are identified by raw type/prop ids
         # on the wire (ADR-006 §6); resolved to xKeys before returning.
@@ -206,7 +213,8 @@ class Recall:
         object-reference descriptor, ADR-027 §4). A group key that
         isn't a queryable type (e.g. a dataset artifact) just yields no
         edges rather than failing the whole read — list_properties
-        raises ValueError on unknown keys."""
+        raises ValueError on unknown keys.
+        """
         try:
             props = self._c.list_properties(self._space, type_id)
         except (_any.AnyError, ValueError):
@@ -223,7 +231,8 @@ def recall(client, space, brain_object_id=None, chat_object_id=None):
     A bare bind is fully functional: `chat_object_id` defaults from a
     spaceConfig mapping's `chatId` (e.g. `baoSpaceConfig`), and
     `by_period` resolves the brain object itself on first use.
-    Explicit ids override; a source that stays unresolved is skipped."""
+    Explicit ids override; a source that stays unresolved is skipped.
+    """
     if chat_object_id is None and isinstance(space, dict):
         chat_object_id = space.get("chatId")
     return Recall(client, space, brain_object_id=brain_object_id,

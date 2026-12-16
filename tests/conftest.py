@@ -50,7 +50,8 @@ class AnyError(Exception):
 def _http_request(method: str, url: str, *, params=None, headers=None,
                   json_body=None, body=None, timeout=None) -> dict:
     """The guest http.* effect, done directly over urllib — the real-http
-    twin the guest shim runs on. Returns {status, headers, body:str}."""
+    twin the guest shim runs on. Returns {status, headers, body:str}.
+    """
     if params:
         from urllib.parse import urlencode
         sep = "&" if "?" in url else "?"
@@ -79,7 +80,8 @@ def _http_request(method: str, url: str, *, params=None, headers=None,
 class AnyHttp:
     """Minimal typed client for the `any` server. `call` is the whole
     transport (JSON in/out, error envelope → AnyError); the rest are the
-    handful of convenience shapes the wire tests use."""
+    handful of convenience shapes the wire tests use.
+    """
 
     def __init__(self, base_url: str):
         self.base_url = base_url
@@ -130,7 +132,8 @@ class AnyHttp:
 
     def collection(self, space: str, type_xkey: str, key: str) -> str | None:
         """The collection a type's dataset lives in — read off the
-        declaration, never composed."""
+        declaration, never composed.
+        """
         tid = next((t["id"] for t in self.list_types(space) if t.get("xKey") == type_xkey), None)
         if not tid:
             return None
@@ -214,7 +217,8 @@ def _reachable(url: str) -> bool:
 def pytest_collection_modifyitems(config, items):
     """Abort the whole run, before any test, when an integration test is
     selected and no server is named: never fall back to some host. Runs
-    last, after `-m 'not integration'` (the default addopts) deselects."""
+    last, after `-m 'not integration'` (the default addopts) deselects.
+    """
     if not os.environ.get(SERVER_ENV) and any(
         item.get_closest_marker("integration") for item in items
     ):
@@ -248,7 +252,8 @@ def fresh_space(client) -> str:
 def runtime_values(any_server) -> dict:
     """What `runtime.get` answers in the guest shim: the server url,
     plus `bao.space` once a test provisions a bao space (memory's
-    only home, ADR-017 §0) — serve wires the same two keys."""
+    only home, ADR-017 §0) — serve wires the same two keys.
+    """
     return {"any.base_url": any_server}
 
 
@@ -257,7 +262,8 @@ def bao_space(client, fresh_space, runtime_values) -> str:
     """A throwaway space with what serve provisions before guest code
     runs (ADR-017 §0): the catalog chat and the `bao/v1` bundle the
     guest-owned stores (brain, chat log) derive their children from;
-    published to the guest as `bao.space`."""
+    published to the guest as `bao.space`.
+    """
     client.general_chat(fresh_space)
     client.ensure_bundle(fresh_space, {"id": "bao/v1", "name": "bao", "rootType": "page"})
     runtime_values["bao.space"] = fresh_space
@@ -269,7 +275,8 @@ def guest_use(any_server, runtime_values):
     """Guest modules exec'd host-side over a REAL-http effect shim — the
     integration twin of the offline exec-with-fakes technique. `use(spec)`
     loads from programs/ and hits the live server. Self-contained: the
-    http effect goes straight through urllib, no project imports."""
+    http effect goes straight through urllib, no project imports.
+    """
     import time as _time
 
     cache: dict = {}

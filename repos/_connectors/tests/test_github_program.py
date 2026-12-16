@@ -5,7 +5,8 @@ live GitHub API responses recorded 2026-07-28 from public repos
 normalized output shapes, credential plumbing (ref only — never a
 token), Link-header pagination, rate-limit backoff via the sleep
 effect, and the error contract (401 / missing secret / non-JSON →
-{ok: False, error}, never a traceback)."""
+{ok: False, error}, never a traceback).
+"""
 
 import json
 from pathlib import Path
@@ -27,7 +28,8 @@ class FakeGitHub:
     """Serves http.* + sleep effects from ordered (url-substring →
     response) routes — first match wins, so specific routes go first.
     A list value is a consumable sequence (retry/backoff scripts); an
-    Exception value is raised host-side → guest EffectError."""
+    Exception value is raised host-side → guest EffectError.
+    """
 
     def __init__(self, routes):
         self.routes = list(routes)

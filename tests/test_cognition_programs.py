@@ -1,7 +1,8 @@
 """programs/extraction@v1 + linkgen@v1 — the ADR-007 background
 cognition sweeps, tested host-side by exec-ing the guest sources with
 fake any@v1 / llm@v1 / memory@v1 / recall@v1 modules injected through
-the `use` seam."""
+the `use` seam.
+"""
 
 import json
 from pathlib import Path
@@ -190,7 +191,8 @@ def test_extraction_finds_the_items_inside_a_wrapper():
 
 def test_extraction_prompt_lists_the_categories_the_filter_accepts():
     """"category preference | decision" made the model answer the category
-    "category preference", and the filter dropped it."""
+    "category preference", and the filter dropped it.
+    """
     fake = FakeGuest(turns=[turn(1)], llm_texts=["NONE"])
     run_main("extraction@v1.py", fake, EXT_ARGS)
     system = fake.llm_calls[0]["system"]

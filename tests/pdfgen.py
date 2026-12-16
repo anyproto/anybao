@@ -1,7 +1,8 @@
 """Tiny PDF writer for tests: pages of positioned text lines in the
 standard-14 Helvetica faces (WinAnsi, no embedding), plus optional
 AcroForm text fields. Enough structure for pypdf's text visitor — font size, face, and
-baseline — so the toMarkdown passes can be pinned on exact inputs."""
+baseline — so the toMarkdown passes can be pinned on exact inputs.
+"""
 
 
 def _esc(s):
@@ -10,7 +11,8 @@ def _esc(s):
 
 def _text_string(s):
     """A PDF text string: literal when it is ASCII, else UTF-16BE hex with
-    the byte-order mark — the encoding pypdf decodes with utf_16_be."""
+    the byte-order mark — the encoding pypdf decodes with utf_16_be.
+    """
     if s.isascii():
         return f"({_esc(s)})"
     return "<FEFF" + s.encode("utf-16-be").hex().upper() + ">"
@@ -21,7 +23,8 @@ def pdf(pages, fields=None):
     x fixed at 72, y in points from the bottom of a 612×792 page.
     fields: {name: value} → AcroForm text fields on page 1 (non-ASCII
     values as UTF-16BE). A (field type, PDF source) pair instead of a
-    string writes that value as its own object: ("/Sig", "<< … >>")."""
+    string writes that value as its own object: ("/Sig", "<< … >>").
+    """
     objs = []   # 1-based object bodies
 
     def add(body):

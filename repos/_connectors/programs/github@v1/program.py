@@ -9,7 +9,8 @@ write path, pinned to api.github.com. Fields keep the GitHub API's
 own names (html_url, user.login, …) — trimmed subsets, not renames.
 Methods return {ok, ...} or {ok: False, error}; search budget 30/min
 (use search_issues sparingly), other reads 5000/hr, 429 backoff
-built in."""
+built in.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -85,7 +86,8 @@ def _rate_limited(resp):
 def _error_from(resp):
     """Non-ok response → {ok: False, error, status}. 401 = bad/expired
     token; rate-limit 403/429 = throttled; other 403 = a missing PAT
-    permission or org SSO approval."""
+    permission or org SSO approval.
+    """
     if resp.status == 401:
         return {"ok": False, "status": 401,
                 "error": f"GitHub token invalid or expired — create a fresh fine-grained "
@@ -108,7 +110,8 @@ def _error_from(resp):
 def _fetch(path, params=None, method="get", body=None):
     """One request with bounded rate-limit backoff → the Response, or a
     {ok: False, ...} error dict. `path` may be a full url (pagination
-    Link targets carry their own query string)."""
+    Link targets carry their own query string).
+    """
     url = path if path.startswith("http") else _BASE + path
     kw = {"headers": _HEADERS, "timeout": _TIMEOUT_S, "credential": _CRED}
     if params:
@@ -146,7 +149,8 @@ def _is_err(x):
 def _json_of(resp):
     """Parsed body of a 2xx response, or {ok: False, ...} — GitHub
     occasionally hands back non-JSON (proxy/HTML error pages), which
-    must surface as an error dict, never a guest traceback."""
+    must surface as an error dict, never a guest traceback.
+    """
     try:
         return resp.json()
     except ValueError:
@@ -199,7 +203,8 @@ def _repo_full_name(item):
 def _issue(item):
     """Trim a GitHub issue/PR payload to a small subset — kept keys
     carry the API's own names (nested objects trimmed in place);
-    `repo` and `is_pr` are derived (no scalar equivalent upstream)."""
+    `repo` and `is_pr` are derived (no scalar equivalent upstream).
+    """
     labels = [(lbl if isinstance(lbl, str) else (lbl or {}).get("name"))
               for lbl in (item.get("labels") or [])]
     return {
@@ -325,7 +330,8 @@ def list_repo_issues(owner, repo, state=None, since=None, sort=None,
     """One repo's issues + PRs, most recently updated first.
 
     `sort`: updated (default) | created | comments; `direction`:
-    desc (default) | asc. Item shape as list_my_issues."""
+    desc (default) | asc. Item shape as list_my_issues.
+    """
     if not owner or not repo:
         return {"ok": False, "error": "owner and repo are required"}
     per_page = _clamp(per_page, 30, 100)
@@ -435,7 +441,8 @@ def get_pull_request(owner, repo, number):
     """One PR: detail + changed files + review verdicts.
 
     Detail adds mergeable state and diff stats. Conversation comments
-    live on get_issue with the same number."""
+    live on get_issue with the same number.
+    """
     if not owner or not repo:
         return {"ok": False, "error": "owner and repo are required"}
     if number is None:
@@ -497,7 +504,8 @@ def list_repos(affiliation=None, sort=None, direction=None, per_page=None):
 
     Returns `{ok, items: [{full_name, private, fork, archived,
     description, default_branch, language, stargazers_count,
-    open_issues_count, created_at, pushed_at, html_url}]}`."""
+    open_issues_count, created_at, pushed_at, html_url}]}`.
+    """
     per_page = _clamp(per_page, 30, 100)
     res = _paged("/user/repos", {
         "sort": sort or "pushed", "direction": direction or "desc",
@@ -511,7 +519,8 @@ def list_repos(affiliation=None, sort=None, direction=None, per_page=None):
 def get_repo(owner, repo):
     """One repo's metadata.
 
-    Description, default branch, language, topics, counts."""
+    Description, default branch, language, topics, counts.
+    """
     if not owner or not repo:
         return {"ok": False, "error": "owner and repo are required"}
     resp = _fetch(f"/repos/{owner}/{repo}")
@@ -534,7 +543,8 @@ def request(method, path, params=None, body=None):
     `method`: get|post|put|patch|delete; `path` starts with "/" (pinned
     to api.github.com — the credential never goes anywhere else);
     `body` is sent as JSON. Returns {ok, status, data} (parsed JSON;
-    stringified + trimmed if huge)."""
+    stringified + trimmed if huge).
+    """
     m = (method or "").lower()
     if m not in ("get", "post", "put", "patch", "delete"):
         return {"ok": False, "error": "method must be get|post|put|patch|delete"}
@@ -563,7 +573,8 @@ def request(method, path, params=None, body=None):
 def get_readme(owner, repo):
     """A repository's README → {ok, path, text} (text decoded, trimmed to 8000 chars).
 
-    The text is decoded, NOT the raw API's base64 `content`."""
+    The text is decoded, NOT the raw API's base64 `content`.
+    """
     if not owner or not repo:
         return {"ok": False, "error": "owner and repo are required"}
     resp = _fetch(f"/repos/{owner}/{repo}/readme")
@@ -582,7 +593,8 @@ def get_contents(owner, repo, path):
 
     Returns `{ok, kind: "file", path, text}` (text decoded, trimmed to 8000
     chars — NOT the raw API's base64 `content`) or a directory → `{ok, kind:
-    "dir", entries: [{name, path, type}]}`."""
+    "dir", entries: [{name, path, type}]}`.
+    """
     if not owner or not repo:
         return {"ok": False, "error": "owner and repo are required"}
     if path is None:

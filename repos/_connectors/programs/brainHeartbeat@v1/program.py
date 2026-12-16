@@ -148,7 +148,8 @@ def decide_mail(message, own_address, replied, quiet, kept_out=False):
 
     `replied`: a newer message in the thread is from the user. `quiet`:
     compiled quietSenders. `kept_out`: an excluded or blocklisted
-    participant, or a blocklisted label."""
+    participant, or a blocklisted label.
+    """
     if kept_out:
         return ("new_mail", "refused", "kept out of the brain", False)
     sender = sender_of(message)
@@ -185,7 +186,8 @@ def is_newest(thread, message):
 
 def overlapping(events):
     """[(a, b)] of events whose [start, end) overlap; a starts first. Each event
-    is {id, start, end} in seconds."""
+    is {id, start, end} in seconds.
+    """
     ordered = sorted(events, key=lambda e: (e["start"], e["id"]))
     pairs = []
     for i, a in enumerate(ordered):
@@ -198,13 +200,15 @@ def overlapping(events):
 
 def match_text(text):
     """Text as the sent match compares it: quoted lines dropped, markdown
-    backslash escapes removed, whitespace collapsed, case folded."""
+    backslash escapes removed, whitespace collapsed, case folded.
+    """
     return kit.normalize_ws(_ESCAPE.sub(r"\1", kit.clean_body(text, BODY_CHARS))).casefold()
 
 
 def is_sent_reply(row, own_address, approved_body, approved_ms):
     """True when `row` is the user's message after the approval carrying the
-    approved text's first MATCH_CHARS characters (ADR-033 §5.3)."""
+    approved text's first MATCH_CHARS characters (ADR-033 §5.3).
+    """
     needle = match_text(approved_body)[:MATCH_CHARS]
     return (bool(needle) and sender_of(row) == own_address
             and (row.get("internalDate") or 0) > approved_ms
@@ -322,7 +326,8 @@ class Run:
 
     def load_people(self, addrs):
         """Resolve addresses to persons at once: one `brain_person.emails $in`
-        query per IN_CHUNK addresses; an address with no person maps to None."""
+        query per IN_CHUNK addresses; an address with no person maps to None.
+        """
         want = sorted({a for a in addrs if a} - set(self._people))
         for chunk in _chunks(want, IN_CHUNK):
             rows = _any.query_objects(self.space,
@@ -342,7 +347,8 @@ class Run:
 
     def load_threads(self, box, rows):
         """Read the threads of `rows` at once: one `threadId $in` query per
-        IN_CHUNK threads, newest first, the newest THREAD_ROWS kept per thread."""
+        IN_CHUNK threads, newest first, the newest THREAD_ROWS kept per thread.
+        """
         tids = sorted({r.get("threadId") for r in rows if r.get("threadId")}
                       - {t for b, t in self._threads if b == box})
         for chunk in _chunks(tids, IN_CHUNK):
@@ -546,7 +552,8 @@ class Run:
     def events(self, excl, block, hours):
         """The non-cancelled events of the next max(hours, 7 days) with no
         kept-out attendee, read once a run and shared by both calendar passes
-        (ADR-033 §4.5); each is {id, start, end, title, attendeeIds, source}."""
+        (ADR-033 §4.5); each is {id, start, end, title, attendeeIds, source}.
+        """
         if not self.ds.get("calendar_events"):
             return []
         if self._events is None:
@@ -662,7 +669,8 @@ class Run:
     def _find_sent(self, draft, own, approved_ms, excl, block):
         """The user's sent reply for a draft, or None: its thread first, then
         any message to its recipients; a message carrying someone kept out is
-        skipped before its body is read."""
+        skipped before its body is read.
+        """
         box = draft.get("sender")
         after = {"$gt": approved_ms}
         filters = []
@@ -815,7 +823,8 @@ class Run:
 
     def _dismiss(self, card, cid, why):
         """Close a reply card the drafter could never serve, with the reason as
-        its answer, so it is not re-checked every tick; its signal says why."""
+        its answer, so it is not re-checked every tick; its signal says why.
+        """
         self.not_drafted[cid] = why
         self.modify_card(cid, [("status", "dismissed"), ("answer", why)],
                          "dismissing a reply card with no source")
@@ -926,7 +935,8 @@ class Run:
 def _probe(space, hub, datasets, tick):
     """The probes (ADR-033 §1.5, §4.0): the exclusion list and the blocklist
     read fail-closed, each refusal signalled before it raises; the gap in
-    seconds since the last tick, past GAP_S."""
+    seconds since the last tick, past GAP_S.
+    """
     def refused(kind, problem):
         sid = signal_id(tick, kind, SUBJECT)
         kit.upsert(space, hub, datasets["signals"], sid, {

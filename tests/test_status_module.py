@@ -2,7 +2,8 @@
 real guest kernel. Pinned: the line crosses the boundary as ONE
 `bao.status` effect (the guest never publishes bus events), None/""
 clear, and a serve-less runtime's typed `not_configured` failure
-propagates as EffectError — never a silent no-op."""
+propagates as EffectError — never a silent no-op.
+"""
 
 import pytest
 from kernelenv import load_kernel

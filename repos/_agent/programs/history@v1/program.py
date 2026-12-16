@@ -3,7 +3,8 @@
 
 Turns and chunks live on the chat's log child (`c.chat_log(space,
 chat_id)`), never on the chat itself. `recent_turns` /
-`chunks_at_level` take the any@v1 module as their first argument."""
+`chunks_at_level` take the any@v1 module as their first argument.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -24,7 +25,8 @@ def approx_tokens(text):
 
     Chat history is ids, `any://` links and code: 2.5 chars/token
     measured, not the 4 of English prose. The window records its
-    estimate as `llm.bootTokensEst` beside the real usage."""
+    estimate as `llm.bootTokensEst` beside the real usage.
+    """
     return (len(text) * 2 + 4) // 5
 
 
@@ -35,7 +37,8 @@ def build_turn(*, user_text, outcome, think="", effects=None, message_ids=None,
 
     `outcome` is the loop outcome dict (`{"replies", "stop", …}`); `replies` =
     what the user saw; `think` = narration that did NOT go to chat
-    (distinct). `interrupted` + neutral stopReason come from the outcome."""
+    (distinct). `interrupted` + neutral stopReason come from the outcome.
+    """
     body = {
         "userText": user_text,
         "replies": outcome["replies"],
@@ -69,7 +72,8 @@ def _effects_note(turn):
     """The turn's effect summary as one line — `[ran: <name>×<n>, … ·
     <run id>]`: what the reply below ran, by name and count; the calls
     themselves stay in the trace (how to read a run is taught in
-    `_core`, not here). Clock and trace reads are dropped."""
+    `_core`, not here). Clock and trace reads are dropped.
+    """
     eff = [e.replace(" ×", "×") for e in turn.get("effects") or []
            if isinstance(e, str) and not e.startswith(_NOT_WORK)]
     if not eff:
@@ -91,7 +95,8 @@ def _stamp(context, prev):
     when the day or the view changed from the previous turn, else
     `[<time>]` (with ` | <view>` only when the view changed). Returns
     (line, (day, view)) — the state the next turn compares against; an
-    unparseable line renders verbatim."""
+    unparseable line renders verbatim.
+    """
     m = _STAMP.match(context or "")
     if not m:
         return context, prev
@@ -107,7 +112,8 @@ def _turn_messages(turn, prev=None):
     it was sent with, the effect summary of the reply) + an assistant
     message (replies). The summary rides the USER side: roles keep
     alternating and the model never sees it as its own text to
-    imitate. `prev` = the previous turn's stamp state (`_stamp`)."""
+    imitate. `prev` = the previous turn's stamp state (`_stamp`).
+    """
     msgs = []
     ut = turn.get("userText", "")
     stamp, _state = _stamp(turn.get("context") or "", prev)
@@ -137,7 +143,8 @@ LOW_WATER = 12_000    # … to the oldest L1 boundary under this
 def water_marks(total_tokens):
     """(high, low) raw-tail marks for a window budget (ADR-006 §2).
 
-    The defaults, scaled down for a small budget so summaries keep room."""
+    The defaults, scaled down for a small budget so summaries keep room.
+    """
     high = min(HIGH_WATER, total_tokens * 5 // 8)
     return high, min(LOW_WATER, high * LOW_WATER // HIGH_WATER)
 
@@ -160,7 +167,8 @@ def choose_anchor(raw_turns, l1_chunks, prev_anchor, high_water=HIGH_WATER,
     (`toSeq + 1`) that brings the tail under `low_water` — whole
     chunks, so the summaries can cover what the tail drops. With no
     boundary that fits (rollup lagging, one giant turn) the newest
-    turns under `low_water` form the tail. None without turns."""
+    turns under `low_water` form the tail. None without turns.
+    """
     if not raw_turns:
         return None
     oldest, newest = raw_turns[0].get("seq", 0), raw_turns[-1].get("seq", 0)
@@ -190,7 +198,8 @@ def raw_tail(raw_turns, anchor):
     """The boot window's raw slice — every turn from the anchor seq on.
 
     Oldest→newest; the anchor is also the auto-recall deep-history
-    guard boundary."""
+    guard boundary.
+    """
     if anchor is None:
         return []
     return [t for t in raw_turns if t.get("seq", 0) >= anchor]
@@ -208,7 +217,8 @@ def render_boot_window(raw_turns, chunks_by_level, total_tokens=40000,
     budget minus the high-water mark — fixed between anchor jumps, so
     the message is byte-stable while the tail grows (ADR-006 §2).
     `raw_turns` ascending by seq; `chunks_by_level` = level → chunks
-    ascending by seq."""
+    ascending by seq.
+    """
     high, low = water_marks(total_tokens)
     if anchor is None:
         anchor = choose_anchor(raw_turns, chunks_by_level.get(1, []), None, high, low)
@@ -235,7 +245,8 @@ def _fill_chunks(chunks_by_level, budget, covered_min_seq):
     tail (`toSeq >= covered_min_seq`) are skipped; a level-N chunk is
     rendered only where its level-N−1 children did not all fit, and
     then it replaces the ones that did — the newest material keeps the
-    finest resolution, older material degrades whole."""
+    finest resolution, older material degrades whole.
+    """
     chosen = {}      # level -> {seq: chunk} rendered at this level
     covered = {}     # level -> seqs present at this or a finer resolution
     remaining = budget
@@ -281,7 +292,8 @@ def _child_chunks(chunk, chunks_by_level):
 
 def _evict(chunk, chunks_by_level, chosen, covered):
     """Drop every rendered descendant of `chunk` (all levels below);
-    returns the tokens given back."""
+    returns the tokens given back.
+    """
     freed = 0
     lvl = chunk.get("level", 1)
     if lvl <= 1:
@@ -298,7 +310,8 @@ def _evict(chunk, chunks_by_level, chosen, covered):
 def _turn_span(chunk, chunks_by_level):
     """(oldest, newest) TURN seq a chunk covers — L1 directly, higher
     levels through their fetched children; none fetched → (-1, -1),
-    older than anything in hand."""
+    older than anything in hand.
+    """
     lvl = chunk.get("level", 1)
     if lvl <= 1:
         return chunk.get("fromSeq", 0), chunk.get("toSeq", -1)
@@ -320,7 +333,8 @@ def recent_turns(client, space, chat_id, limit):
     Descending seq. For what people said in a chat, read its messages:
     `client.query(space, chat_id, "chat_messages", sort=["-createdAt"],
     limit=n)`. Turns live on the chat's log child. An empty [] here
-    just means this agent never logged turns on that chat."""
+    just means this agent never logged turns on that chat.
+    """
     log = client.chat_log(space, chat_id)["objectId"]
     return client.query(space, log, "agent_turns", sort=["-seq"], limit=limit)
 
@@ -340,7 +354,8 @@ def activity(client, space, chat_id, unit="day", limit=90):
 
     Returns [{"period": <instant>, "turns": n}] — `unit` ∈ day | week | month.
     Native date arithmetic over agent_turns.createdAt ($dateTrunc);
-    the periods are UTC instants — render with fmt_ts."""
+    the periods are UTC instants — render with fmt_ts.
+    """
     log = client.chat_log(space, chat_id)["objectId"]
     r = client.aggregate(space, [
         {"$group": {"_id": {"$dateTrunc": {"date": "$createdAt", "unit": unit}},

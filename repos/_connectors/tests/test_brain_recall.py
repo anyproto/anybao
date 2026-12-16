@@ -7,7 +7,8 @@ skipped, not fatal; the person view joins brain columns, promises and the
 latest mail across mailboxes, and renders the card — facts grouped with
 quote and source, proposed apart, superseded gone, addressing from the
 preference facts, open promises, what they asked for, the latest threads;
-an excluded or unknown person raises; a brain that is not set up refuses."""
+an excluded or unknown person raises; a brain that is not set up refuses.
+"""
 
 import pytest
 from brain_fakes import HUB, FakeSpace

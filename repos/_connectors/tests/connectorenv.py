@@ -1,7 +1,8 @@
 """The connectors-repo shim over anybao's kernelenv: a kernel whose
 local module resolution roots at THIS repo's programs/. (Deliberately
 NOT a conftest.py — that module name collides with the root suite's
-conftest under pytest's rootdir import mode.)"""
+conftest under pytest's rootdir import mode.)
+"""
 
 import sys
 from pathlib import Path
@@ -36,7 +37,8 @@ class ConnectorsSpace:
     """any@v1 as the connectors space answers it: the `oauth_client`
     objects (`clients`: a list of rows, None = the type is not
     declared, an Exception = the read fails). Every other space and
-    method goes to `inner`, the test's own any fake."""
+    method goes to `inner`, the test's own any fake.
+    """
 
     def __init__(self, clients, inner=None):
         self.clients = clients
@@ -66,7 +68,8 @@ class ConnectorsSpace:
 def _agent_repo_source(spec):
     """Cross-repo deps (`agent:<name>@vN`, ADR-009) resolve to the REAL
     agent-repo source — except any@v1/llm@v1, which kernelenv shims to
-    the test fakes before this hook is consulted."""
+    the test fakes before this hook is consulted.
+    """
     if spec.startswith("agent:"):
         return kernelenv.local_source(spec.split(":")[-1], _AGENT_PROGRAMS)
     return None
@@ -80,7 +83,8 @@ def connector_kernel(effect=None, any_client=None, llm_chat=None, google_client=
     `connectors_space=False` models a run with no connectors space
     wired. The kernel's `.connectors` is the ConnectorsSpace fake.
     `real_any=True` runs the REAL any@v1 over the test's http effects
-    (no fake client, so no connectors space either)."""
+    (no fake client, so no connectors space either).
+    """
     clients = ([client_row()] if google_client is True
                else None if google_client is False else google_client)
     space = ConnectorsSpace(clients, any_client)
@@ -109,7 +113,8 @@ class AccountFake:
     """The effect boundary for the several-accounts tests (ADR-011
     §11.5): `oauth.status` answers as a runtime that lists accounts,
     every http effect gets `reply` (a dict, or a function of the
-    payload). Records (effect, payload) of the http effects."""
+    payload). Records (effect, payload) of the http effects.
+    """
 
     def __init__(self, reply):
         self.reply = reply

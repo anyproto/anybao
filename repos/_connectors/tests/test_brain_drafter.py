@@ -10,7 +10,8 @@ whose id is the hash of the draft's bytes and its card, and the card's
 pointers are written; the hash matches the pinned vector; two cards with the
 same draft get two approvals; a slow run is draft_timeout
 after the writes; a provider failure on every call — LlmError or
-EffectError — raises provider_failed and writes nothing."""
+EffectError — raises provider_failed and writes nothing.
+"""
 
 import hashlib
 import json
@@ -37,7 +38,8 @@ class URLError(Exception):
 
 class Model:
     """The provider behind the drafter's tier: canned replies, recorded requests.
-    An int reply is that HTTP status; an Exception is raised (transport)."""
+    An int reply is that HTTP status; an Exception is raised (transport).
+    """
 
     def __init__(self, *replies):
         self.replies = list(replies)

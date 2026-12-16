@@ -4,7 +4,8 @@ Slow (30s-3min) and writes multiple objects: one sub-page per
 follow-up question plus an overview page linking them — the hub; tell
 the user its name when done. Reach for it when the user asks for
 research / a report / a deep dive, not for a quick fact (that's
-`webSearch@v1`)."""
+`webSearch@v1`).
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -57,7 +58,8 @@ def _request(prov, question):
 
 def _credential(prov):
     """The Gemini credential as webSearch@v1 sends it (ADR-008 §3): ref +
-    header + `about` (ADR-021 §1), or `{}` for a keyless row."""
+    header + `about` (ADR-021 §1), or `{}` for a keyless row.
+    """
     if not prov.get("api_key_ref"):
         return {}
     return {"credential": {"ref": prov["api_key_ref"], "header": "x-goog-api-key",
@@ -81,7 +83,8 @@ def _domain(url):
 
 def _parse(raw):
     """{ok, answer, sources, queries, tokens} | {ok: False, error}.
-    Sources dedup by domain within one response (mirrors bobrik)."""
+    Sources dedup by domain within one response (mirrors bobrik).
+    """
     if isinstance(raw, dict) and set(raw) == {"error"}:  # batch item failure
         return {"ok": False,
                 "error": f"{raw['error']['type']}: {raw['error']['message']}"}
@@ -118,7 +121,8 @@ def _parse(raw):
 
 def _resolve_redirects(sources):
     """Rewrite vertex grounding-redirect urls to their destinations via
-    no-follow GETs reading `location` (ADR-008 §2). Best-effort."""
+    no-follow GETs reading `location` (ADR-008 §2). Best-effort.
+    """
     uniq = sorted({s["url"] for s in sources})
     if not uniq:
         return
@@ -136,7 +140,8 @@ def _resolve_redirects(sources):
 
 def _decompose(llm, question, answer):
     """3-7 follow-up questions + a collection name, or None when the
-    classify reply doesn't parse (→ single-page fallback)."""
+    classify reply doesn't parse (→ single-page fallback).
+    """
     prompt = (
         "You are analyzing the results of an initial web research.\n\n"
         f"Original question: {question}\n\n"
@@ -172,7 +177,8 @@ def _decompose(llm, question, answer):
 
 def _page_type(c, space):
     """The built-in `page`: the default type, a plain document with a
-    body (ADR-029 §3)."""
+    body (ADR-029 §3).
+    """
     return "page"
 
 
@@ -195,7 +201,8 @@ def research(space, question, opts=None):
     run. Returns `{ok: True, overviewPageId, overviewPageName,
     subPages: [{id, name}], answer, sources: [{url, title, domain}],
     searchQueries, timing, usage}`; provider/config failures return
-    `{ok: False, error}` instead of raising."""
+    `{ok: False, error}` instead of raising.
+    """
     opts = opts or {}
     if not isinstance(question, str) or not question.strip():
         return {"ok": False, "error": "question is required"}

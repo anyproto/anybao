@@ -4,7 +4,8 @@ Pinned: main()'s method dispatch (unknown method / bad args return
 {ok: False}, never a traceback), the classify-tier call shape, summary
 written back as the ONLY field, cached short-circuit (+ force), and
 the failure contract — missing record / model error / empty reply all
-return {ok: False} without touching the record."""
+return {ok: False} without touching the record.
+"""
 
 import kernelenv
 

@@ -1,7 +1,8 @@
 """The kernel's `span` decorator under a served facade (ADR-003 §4b,
 ADR-028 §3a): when `span.begin` answers with `mock`, the body does NOT
 run — the output is returned (or the error raised) and `span.end`
-carries `mocked: True`. Real app.py, host-side, `_effect` patched."""
+carries `mocked: True`. Real app.py, host-side, `_effect` patched.
+"""
 
 import pytest
 from kernelenv import load_kernel

@@ -5,7 +5,8 @@ cursor-paginated), fetch one note with its AI summary and optionally
 the raw transcript, list the folder tree. The public API has no
 writes. Methods return {ok, ...} or {ok: False, error}. API keys are
 Business/Enterprise-plan only (Settings -> Connectors -> API keys);
-a meeting appears only after summary + transcript finish generating."""
+a meeting appears only after summary + transcript finish generating.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -56,7 +57,8 @@ def _clamp_limit(n):
 def _get(path, params=None):
     """One GET → {ok, body} | {ok: False, error, status?}. Bounded 429
     backoff honoring Retry-After; 401/403 map back to the key + the
-    plan gate."""
+    plan gate.
+    """
     kw = {"timeout": _TIMEOUT_S, "credential": _CRED}
     if params:
         kw["params"] = {k: v for k, v in params.items() if v not in (None, "")}
@@ -103,7 +105,8 @@ def _next_cursor(body):
 
 def _rows(body, keys):
     """The array payload under the first matching key (the API wraps
-    rows under e.g. `notes` / `data` / `folders`)."""
+    rows under e.g. `notes` / `data` / `folders`).
+    """
     if isinstance(body, list):
         return body
     if isinstance(body, dict):
@@ -116,7 +119,8 @@ def _rows(body, keys):
 def _page_all(path, base_params, row_keys, cursor, limit, max_items):
     """Shared cursor-pagination loop → {ok, rows, nextCursor} |
     {ok: False, ...}. Single-page when max_items is None; else follows
-    the cursor (bounded by _MAX_PAGES) up to max_items rows."""
+    the cursor (bounded by _MAX_PAGES) up to max_items rows.
+    """
     rows = []
     for _ in range(_MAX_PAGES):
         r = _get(path, {**base_params, "cursor": cursor, "limit": limit})
@@ -141,7 +145,8 @@ def verify():
     Use right after seeding a key.
 
     Returns `{ok, connected: true}` or `{ok: false, error}`. Use right
-    after a key is seeded."""
+    after a key is seeded.
+    """
     r = _get("/notes", {"limit": 1})
     if not r["ok"]:
         return r

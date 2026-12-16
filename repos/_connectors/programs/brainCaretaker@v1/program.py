@@ -99,7 +99,8 @@ def card_id(kind, subject_key):
 
 def _config(key):
     """An agent_config row's value; None when the key has no row, UNAVAILABLE on any
-    other failure."""
+    other failure.
+    """
     try:
         return effect("config.get", {"key": key})["value"]  # noqa: F821 - guest global
     except EffectError as e:  # noqa: F821 - guest global
@@ -108,7 +109,8 @@ def _config(key):
 
 def _read(fn):
     """fn(), or UNAVAILABLE when the read fails: a field the code could not read is
-    passed on as "unavailable", never omitted (ADR-033 §6.2)."""
+    passed on as "unavailable", never omitted (ADR-033 §6.2).
+    """
     try:
         return fn()
     except Exception:
@@ -117,7 +119,8 @@ def _read(fn):
 
 def _live_datasets(hub, datasets, status):
     """The job's datasets, plus what the hub declares now: a job's args may predate
-    a store the hub declares now."""
+    a store the hub declares now.
+    """
     live = status.get("hub") if isinstance(status, dict) else None
     if isinstance(live, dict) and live.get("objectId") == hub \
             and isinstance(live.get("datasets"), dict):
@@ -194,7 +197,8 @@ def _active_device():
 
 def _hub_config(space, hub, datasets):
     """{name: value} of the hub config records the caretaker reads, absent ones
-    left out; raises snapshot_failed (the caretaker's own state is among them)."""
+    left out; raises snapshot_failed (the caretaker's own state is among them).
+    """
     ids = [f"{hub}/{name}" for name in HUB_CONFIG]
     try:
         rows = _any.query(space, hub, datasets["config"], filter={"id": {"$in": ids}},
@@ -214,7 +218,8 @@ def uptime_since(state, triggers, tick):
     """The base every age counts from (ADR-033 §6.3): this tick when the caretaker
     never ticked, or when the gap since its last tick is longer than its own
     cadence plus grace — the device was down or asleep, and every job's next
-    run is now boot + every_s; else the value the state carries."""
+    run is now boot + every_s; else the value the state carries.
+    """
     last, since = state.get("lastTickAt"), state.get("uptimeSince")
     if not _num(last) or not _num(since) or tick - last > own_every_s(triggers) + OVERDUE_GRACE_S:
         return tick
@@ -267,7 +272,8 @@ def _trigger(snap, tid):
 
 def _setup_once(snap):
     """Setup's once, found by program and kind as setup finds it: a deleted
-    `brain-setup` is rewritten under a fresh id."""
+    `brain-setup` is rewritten under a fresh id.
+    """
     found = [t for t in snap["triggers"]
              if t.get("kind") == "once" and t.get("program") == SETUP_PROGRAM]
     return min(found, key=lambda t: t.get("id") or "") if found else None
@@ -280,13 +286,15 @@ def _status_at(snap):
 
 def _age(snap, since):
     """Seconds since `since`, counted from uptimeSince when that is later: a stamp
-    from before a gap says nothing about lateness now (ADR-033 §6.3)."""
+    from before a gap says nothing about lateness now (ADR-033 §6.3).
+    """
     return snap["now"] - max(since, snap["uptimeSince"])
 
 
 def _last_run(snap, job):
     """(seconds, status) of a job's newest run — its record's lastRunAt, its newest
-    synced run, its caretaker reruns — or (None, None) when it never ran."""
+    synced run, its caretaker reruns — or (None, None) when it never ran.
+    """
     seen = []
     if _secs(job.get("lastRunAt")) is not None:
         seen.append((_secs(job.get("lastRunAt")), job.get("lastStatus")))
@@ -342,7 +350,8 @@ def grade_job_failing(snap):
 
 def _mail_paused(snap):
     """True when the user paused the mail sync: `enabled: false` without the
-    runtime's stop. A pause holds (ADR-033 §1.4); mail is then stale by choice."""
+    runtime's stop. A pause holds (ADR-033 §1.4); mail is then stale by choice.
+    """
     tid = _mail_trigger_id(snap["brainStatus"])
     trig = _trigger(snap, tid) if isinstance(tid, str) else None
     return trig is not None and not _enabled(trig) and trig.get("lastStatus") != STOPPED
@@ -485,7 +494,8 @@ def _hours(seconds):
 
 def summary(fault_class, subject, evidence, snap):
     """One plain line saying what is wrong — the incident's, the card's and the
-    notice's."""
+    notice's.
+    """
     e = evidence or {}
     if fault_class == "job_overdue":
         return f"{_job_name(snap, subject)} is overdue by {_hours(e.get('overdueS'))}"
@@ -530,7 +540,8 @@ def _brain_job(snap, tid):
 def repair_for(fault_class, subject, snap):
     """The rule table (ADR-033 §6.5): the one record repair for an incident, or
     "escalate" when none applies — a card and a notice line put it on the
-    user's list. The target is the incident's subject, read from the snapshot."""
+    user's list. The target is the incident's subject, read from the snapshot.
+    """
     if fault_class == "job_overdue" and _brain_job(snap, subject) is not None:
         return "run_job"
     if fault_class == "job_failing":
@@ -546,7 +557,8 @@ def repair_for(fault_class, subject, snap):
 
 def cadence_s(fault_class, subject, snap):
     """The every_s of the job an incident is about (the sync trigger's for
-    mail_stale); None for an incident that is not about a job."""
+    mail_stale); None for an incident that is not about a job.
+    """
     job = _mail_job(snap) if fault_class == "mail_stale" else _trigger(snap, subject)
     return _every_s(job)
 
@@ -554,7 +566,8 @@ def cadence_s(fault_class, subject, snap):
 def windows(every):
     """(verify, soak) in seconds for a job of cadence `every`: the floors, widened
     to two cadences plus grace — the runtime shows a repair's effect only on the
-    job's next own run (ADR-033 §6.7)."""
+    job's next own run (ADR-033 §6.7).
+    """
     span = 2 * every + OVERDUE_GRACE_S if _num(every) else 0
     return max(VERIFY_S, span), max(SOAK_S, span)
 
@@ -564,7 +577,8 @@ def awaiting_run(fault):
     not run since: the record keeps the runtime's stop (`auto_disabled` and its
     count) until the job's next own run (ADR-033 §6.5). Such a fault opens no
     incident — setup's on run restarts every stopped job at once, and each would
-    read as failing for up to every_s — it only holds a pending repair."""
+    read as failing for up to every_s — it only holds a pending repair.
+    """
     e = (fault or {}).get("evidence") or {}
     return e.get("enabled") is True and e.get("lastStatus") == STOPPED
 
@@ -572,7 +586,8 @@ def awaiting_run(fault):
 def pending(incident, fault):
     """True while an enable_job repair waits for the job's next own run: the record
     still reads the runtime's stop, and nothing newer has run since the repair.
-    Neither clean nor dirty (ADR-033 §6.7)."""
+    Neither clean nor dirty (ADR-033 §6.7).
+    """
     if incident.get("action") != "enable_job" or not awaiting_run(fault):
         return False
     acted = _secs(incident.get("actionAt"))
@@ -583,7 +598,8 @@ def pending(incident, fault):
 def step(incident, now_s, clean, soak_s=SOAK_S):
     """The ladder (ADR-033 §6.4, §6.7) as a pure transition → the fields to set, in
     seconds, or None. `clean` is True, False, or None for a pending repair (no
-    step). `verified: False` with `escalated` means a repair failed."""
+    step). `verified: False` with `escalated` means a repair failed.
+    """
     status = incident.get("status")
     due = (_secs(incident.get("verifyAt")) or 0) <= now_s
     if status in ("open", "escalated"):
@@ -687,7 +703,8 @@ class _Run:
     def _observe(self):
         """One observation per incident this tick; an escalated one that is still
         dirty only hourly, so a fault the user never fixes does not grow the store
-        by a row every tick. A pending repair's row says so."""
+        by a row every tick. A pending repair's row says so.
+        """
         records, seen = [], dict(self.state.get("observedAt") or {})
         for iid, inc in self.incidents.items():
             fault = self.faults.get((inc.get("faultClass"), inc.get("subject")))
@@ -736,7 +753,8 @@ class _Run:
 
     def _escalate(self, iid, why=None, fields=None):
         """Card (when the hub has `cards`) and a notice line, once per incident; the
-        incident's own fields land in the same write."""
+        incident's own fields land in the same write.
+        """
         fields = {**(fields or {}), "status": "escalated"}
         if not fields.get("action") and not self.incidents[iid].get("action"):
             fields["action"] = "escalate"   # a failed repair keeps the action it tried
@@ -757,7 +775,8 @@ class _Run:
         is repaired or escalated; an escalated one is repaired when the table now
         offers a repair (a job failing twice is escalated; the runtime's stop at
         the third failure then gets its enable_job). A tried repair, held or not,
-        is the incident's only one."""
+        is the incident's only one.
+        """
         for iid in sorted(self.incidents):
             inc = self.incidents[iid]
             if inc.get("status") not in ("open", "escalated") or inc.get("action") in REPAIRS:
@@ -852,7 +871,8 @@ class _Run:
     def report(self):
         """On the first tick of a UTC day: one line over the incidents opened or
         closed in the last 24 h (ADR-033 §6.8). An escalated incident that waits
-        on the user for a week is reported the day it opened, not every day."""
+        on the user for a week is reported the day it opened, not every day.
+        """
         day = fmt_ts(self.tick, "%Y-%m-%d", 0)[:10]  # noqa: F821 - guest global
         if self.state.get("lastReportDay") == day:
             return

@@ -1,7 +1,8 @@
 """programs/applet@v1 — the runtime-script guard (ADR-008 §6),
 tested host-side by exec-ing the guest source with the `use`/`span`
 globals stubbed. Only the pure normalization is covered here; the
-object/dataset surface goes through the live server."""
+object/dataset surface goes through the live server.
+"""
 
 from pathlib import Path
 

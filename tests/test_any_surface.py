@@ -2,7 +2,8 @@
 methods (ADR-010 §8). Under the real kernel span machinery: every marked
 method is exported with its doc, the span input keeps the parameter-keyed
 shape recordings and mocks match on, unlisted plumbing stays callable
-but out of describe(), and a bad call names the function."""
+but out of describe(), and a bad call names the function.
+"""
 
 import contextlib
 import json

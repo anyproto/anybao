@@ -5,7 +5,8 @@ spaces, e.g. "coin-flipper"); `source` (full HTML), persisted `state`
 (JSON), and `readme` live as separate fields, so state updates never
 rewrite source. Prefer `edit()` for small changes and
 `get_source(..., frm=, to=)` for big reads. Authoring contract:
-`help(ma.create)`."""
+`help(ma.create)`.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -50,7 +51,8 @@ def _strip_tag(html, name):
     its indentation and line. One forward pass over the `<script` open
     tags, each read up to its first `>`: the source may be any member's,
     and a `[ \\t]*<script[^>]*src=` regex went quadratic on a run of
-    blanks or of `<script ` (minutes at the server's body cap)."""
+    blanks or of `<script ` (minutes at the server's body cap).
+    """
     src_rx = re.compile(r"src=[\"']\./" + re.escape(name) + r"[\"']")
     out, n, kept, scan = [], 0, 0, 0
     while True:
@@ -85,7 +87,8 @@ def _has_store(c, space):
 
 def _ensure_store(c, space):
     """Idempotently declare the `applet` type + dataset (cached per run,
-    keyed by the resolved space id — `space` may be a spaceConfig)."""
+    keyed by the resolved space id — `space` may be a spaceConfig).
+    """
     key = space if isinstance(space, str) else repr(space)
     if key in _ensured:          # the raw handle first: no round trip
         return
@@ -129,7 +132,8 @@ def _guard(html):
     the author's copies, prepend all three in load order. Presence-only
     injection let a wrong-ordered source (react-dom before react) pass
     untouched and break in every embed; only these three tags are ever
-    touched."""
+    touched.
+    """
     stripped, found = html, []
     for name in _RUNTIME_SCRIPTS:
         stripped, n = _strip_tag(stripped, name)
@@ -153,7 +157,8 @@ def _guard(html):
 
 def _ser_state(state):
     """None passes through (field untouched/cleared by the caller's
-    contract); a string is written verbatim; anything else JSONifies."""
+    contract); a string is written verbatim; anything else JSONifies.
+    """
     if state is None or isinstance(state, str):
         return {"ok": True, "text": state}
     try:
@@ -207,7 +212,8 @@ def create(space, name, source, state=None, readme=""):
     The required `<script src="./react.js">`-style tags are normalized
     on every source write — your copies are stripped and the three are
     prepended in load order (reported as `warnings`) — so just omit
-    them."""
+    them.
+    """
     if not name or not isinstance(name, str):
         return {"ok": False, "error": "name is required"}
     if not source or not isinstance(source, str):
@@ -241,7 +247,8 @@ def update(space, name, source=None, state=None, readme=None, title=None):
     None/omitted fields stay untouched (so update cannot CLEAR state —
     that's `set_state(space, name, None)`). `title` renames the
     OBJECT — avoid: name is the addressing key, lookups by the old
-    name break."""
+    name break.
+    """
     c = _client()
     oid = _find(c, space, name)
     if not oid:
@@ -274,7 +281,8 @@ def edit(space, name, old_string, new_string, replace_all=False, block="source")
     `old_string` must match exactly once unless `replace_all=True`
     (ambiguity errors tell you the match count). Returns `{ok, id,
     name, block, replacements, length_before, length_after,
-    warnings?}`; failures carry `{ok: False, error, length_before?}`."""
+    warnings?}`; failures carry `{ok: False, error, length_before?}`.
+    """
     if block not in ("source", "state"):
         return {"ok": False, "error": "block must be 'source' or 'state'"}
     c = _client()
@@ -309,7 +317,8 @@ def get(space, name, frm=None, to=None):
 
     `state` comes back parsed (raw string if unparseable, None if
     absent); frm/to slice the source (1-indexed, inclusive) and add a
-    `range: {from, to, totalLines}` descriptor."""
+    `range: {from, to, totalLines}` descriptor.
+    """
     c = _client()
     oid = _find(c, space, name)
     if not oid:
@@ -333,7 +342,8 @@ def get_source(space, name, frm=None, to=None):
     """Just {name, source}, or None when the app doesn't exist.
 
     `frm`/`to` (1-indexed, inclusive) slice the source and add a
-    `range` descriptor — read a big app in windows instead of whole."""
+    `range` descriptor — read a big app in windows instead of whole.
+    """
     c = _client()
     oid = _find(c, space, name)
     if not oid:
@@ -360,7 +370,8 @@ def list(space):  # noqa: A001 - the tool surface name (ADR-008 §6)
 def set_state(space, name, state):
     """Overwrite the persisted state (what useAnytypeState reads).
 
-    `None` clears it; anything else is JSONified."""
+    `None` clears it; anything else is JSONified.
+    """
     c = _client()
     oid = _find(c, space, name)
     if not oid:
@@ -377,7 +388,8 @@ def get_state(space, name):
     """The parsed state object, or None.
 
     None when the app is missing, state is empty, or the stored text
-    isn't valid JSON."""
+    isn't valid JSON.
+    """
     c = _client()
     oid = _find(c, space, name)
     if not oid:

@@ -7,7 +7,8 @@ cron that wakes your whole reasoning loop. Write-time validation
 mirrors deploy's; a passing post-save use() probe makes a
 `__any_tool__` program a live tool immediately, and an edit is live on
 the very next use(). Overlay-exported specs are refused; promotion to
-an overlay repo is a human deploy step."""
+an overlay repo is a human deploy step.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -39,7 +40,8 @@ def _any():
 def _module_docstring(code):
     """The source's first statement when it is a string literal
     (shebang/comment/blank lines skipped), quotes stripped — the
-    deploy.rs `module_docstring` scan, ported."""
+    deploy.rs `module_docstring` scan, ported.
+    """
     rest = code
     while True:
         nl = rest.find("\n")
@@ -81,7 +83,8 @@ _CATEGORY_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 def _category_of(spec, code):
     """The word of a module-level `__any_category__ = "<word>"`, "" when
     undeclared — deploy.rs `declared_category`, ported (ADR-010 §4). A
-    grouping label for inventories, never a behavior switch."""
+    grouping label for inventories, never a behavior switch.
+    """
     marker = "__any_category__"
     line = next((ln for ln in code.splitlines() if ln.startswith(marker)), None)
     if line is None:
@@ -102,7 +105,8 @@ def _category_of(spec, code):
 
 def _has_public_span_def(code):
     """≥1 `@span(...)`-decorated public def, any nesting — the
-    deploy.rs `has_public_span_def` pending-state scan, ported."""
+    deploy.rs `has_public_span_def` pending-state scan, ported.
+    """
     pending = False
     for line in code.splitlines():
         t = line.lstrip()
@@ -191,7 +195,8 @@ def _check_tool_shape(spec, code, tree):
 def _validate_source(spec, code):
     """The pre-write gate: deploy's scan + the guest-only checks
     (ADR-013 §3). Returns the derived summary; raises ValueError
-    naming the fix — nothing is written on a refusal."""
+    naming the fix — nothing is written on a refusal.
+    """
     if not isinstance(code, str) or not code.strip():
         raise ValueError(f"{spec}: source must be non-empty program text")
     try:
@@ -265,7 +270,8 @@ def _space_id(spaceConfig):
 
 def _ensure_store(sid):
     """Idempotently declare the `program` type + datasets in a working
-    space (deploy does the same for overlays). Cached per run."""
+    space (deploy does the same for overlays). Cached per run.
+    """
     if sid in _ensured:
         return
     a = _any()
@@ -299,7 +305,8 @@ def _overlay_aliases():
 
 def _shadow_guard(sid, name, version):
     """Refuse a spec any joined overlay exports (ADR-013 §1): a
-    working-space copy would shadow the pipeline-owned program."""
+    working-space copy would shadow the pipeline-owned program.
+    """
     for alias, overlay_space in sorted(_overlay_aliases().items()):
         if overlay_space == sid:
             continue  # degenerate alias bound to the working space itself
@@ -318,7 +325,8 @@ def _shadow_guard(sid, name, version):
 def _probe(sid, spec):
     """Post-save import probe (ADR-013 §3): use() the saved spec,
     space-qualified so it resolves in the target space regardless of
-    this module's defining space. None = ok, else the failure text."""
+    this module's defining space. None = ok, else the failure text.
+    """
     try:
         use(f"{sid}:{spec}")  # noqa: F821 - guest global
         return None
@@ -417,7 +425,8 @@ def create_program(spaceConfig, body):
     credential card and the user enters the key there. `about.hosts` is
     mandatory — the only destination the key is ever sent to.
     `connector.key.*` refs belong to the reviewed connectors; a program
-    of yours cannot use them for a new service."""
+    of yours cannot use them for a new service.
+    """
     body = dict(body or {})
     unknown = set(body) - {"name", "version", "source"}
     if unknown:
@@ -454,7 +463,8 @@ def read_program(spaceConfig, spec):
     baoSpaceConfig), or alias-qualified ("agent:remind@v1",
     "connectors:gmail@v1") for a shipped one — spaceConfig is then
     ignored. Read before edit_program, or to reuse a filter or query a
-    program already proved. help(mod) shows only the docstrings."""
+    program already proved. help(mod) shows only the docstrings.
+    """
     alias, _, bare = spec.rpartition(":") if isinstance(spec, str) else ("", "", spec)
     name, version = _parse_spec(bare)
     if alias:
@@ -481,7 +491,8 @@ def update_program(spaceConfig, spec, source):
     Full-source replace of an EXISTING working-space program (same
     validation and post-save probe as create_program; the edit is live
     on the next use()). Prefer edit_program for point
-    changes; use this when intentionally restructuring."""
+    changes; use this when intentionally restructuring.
+    """
     name, version = _parse_spec(spec)
     summary = _validate_source(spec, source)
     sid = _space_id(spaceConfig)
@@ -501,7 +512,8 @@ def edit_program(spaceConfig, spec, edits):
     replaceAll (mirrors edit_markdown). Refused: an edit whose result
     drops main() or the module docstring, or fails any create-time
     check — nothing is written on a refusal. The edited program is
-    use()-probed like a create; live on the next use()."""
+    use()-probed like a create; live on the next use().
+    """
     name, version = _parse_spec(spec)
     sid = _space_id(spaceConfig)
     oid = _find(sid, name, version)
@@ -526,7 +538,8 @@ def delete_program(spaceConfig, spec):
 
     Permanent (no undo); anything still use()-ing the spec errors on
     its next load. Overlay programs are not deletable here — deploy
-    owns them."""
+    owns them.
+    """
     name, version = _parse_spec(spec)
     sid = _space_id(spaceConfig)
     oid = _find(sid, name, version)

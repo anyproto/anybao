@@ -7,7 +7,8 @@ boundary; what is pinned here is the mechanical contract: block
 citation + hallucination filtering, grounding exclusions, action→item
 mapping (conflict demoted, redundant dropped, empty fields skipped),
 provenance urls, the userspace-store ensure, and the deterministic
-client-side apply (grouped mints, property sets, hub-joined facts)."""
+client-side apply (grouped mints, property sets, hub-joined facts).
+"""
 
 import json
 
@@ -16,7 +17,8 @@ from kernelenv import load_kernel
 
 class FakeGuest:
     """One object answering the any@v1 client + llm@v1 chat + effect
-    surface the enrich program uses."""
+    surface the enrich program uses.
+    """
 
     def __init__(self, *, blocks=(), hits=(), types=(), objects=(),
                  hubs=(), proposal_items=(), llm_texts=()):
@@ -176,7 +178,8 @@ def test_kernel_import_allowlist_enforced():
     """The point of kernel-fidelity: imports outside the tier-1
     allowlist must fail at load, as in the wasm guest — while allowed
     pure-stdlib modules (contextlib since ADR-002 §4, 2026-07-22)
-    pass."""
+    pass.
+    """
     fake = happy_fake()
     app = load_kernel(effect=fake.effect, any_client=fake,
                       llm_chat=fake.chat)
@@ -300,7 +303,8 @@ def test_parse_tolerates_fences_prose_and_bad_escapes():
 def test_parse_salvages_a_length_truncated_array():
     """A stop="length" reply cuts the unit array mid-element (the live
     daily-standup failure); the parser drops the incomplete tail
-    instead of failing closed. Truncated non-arrays still return None."""
+    instead of failing closed. Truncated non-arrays still return None.
+    """
     parse = load(happy_fake())._parse
     cut = '```json\n[{"id":"u1","statement":"done"},{"id":"u2","state'
     assert parse(cut) == [{"id": "u1", "statement": "done"}]
@@ -367,7 +371,8 @@ def test_apply_is_deterministic_and_hub_joined():
 
 def test_apply_total_failure_keeps_proposal():
     """When EVERY item fails, the proposal must survive — it is the only
-    copy of the reviewed items (the 2026-08-21 arst run lost all 20)."""
+    copy of the reviewed items (the 2026-08-21 arst run lost all 20).
+    """
     fake = happy_fake()
     fake.proposal_items = [
         {"id": "i1", "text": "orphan one", "outcome": "new"},

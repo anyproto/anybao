@@ -4,7 +4,8 @@ real strings, and the reply shapes it was written for.
 The oracle holds the same rule as the code, but decodes with
 `json.loads` over every substring instead of `raw_decode` and walks the
 text one character at a time: it shows the code follows the rule, not
-that the rule is right."""
+that the rule is right.
+"""
 
 import itertools
 import json
@@ -32,7 +33,8 @@ extraction_item = schemas()["extraction_item"]
 
 def decode_at(text, i):
     """The JSON object that starts at text[i], and the index after it. A JSON
-    object has no proper prefix that is also one: the first that parses is it."""
+    object has no proper prefix that is also one: the first that parses is it.
+    """
     for j in range(i + 1, len(text) + 1):
         if text[j - 1] == "}":
             try:

@@ -52,7 +52,8 @@ def _save_state(c, space, brain, last_seq):
 def extract_candidates(turns, tier):
     """(candidates, rejected). Some items broken: the good ones are kept
     and the rest counted. Nothing usable: `json_values` raises, so the
-    cursor stays and the batch runs again (ADR-005 §1.8)."""
+    cursor stays and the batch runs again (ADR-005 §1.8).
+    """
     lines = []
     for t in turns:
         replies = "\n".join(t.get("replies") or [])
@@ -69,7 +70,8 @@ def extract_candidates(turns, tier):
 
 def _int(value, default):
     """The model writes 8, "8", null or "high"; one odd number must not
-    fail the batch."""
+    fail the batch.
+    """
     try:
         return int(value)
     except (TypeError, ValueError, OverflowError):
@@ -78,7 +80,8 @@ def _int(value, default):
 
 def normalize(candidate, max_seq, chat_id=None):
     """§1b discipline enforced in code, not prompt trust: shape allow-list,
-    capped confidence, provenance pointer, the scanned chat as `chatId`."""
+    capped confidence, provenance pointer, the scanned chat as `chatId`.
+    """
     if candidate.get("category") not in SHAPES:
         return None
     context = (candidate.get("context") or "").strip()

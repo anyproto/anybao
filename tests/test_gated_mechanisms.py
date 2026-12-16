@@ -2,7 +2,8 @@
 mechanisms that ship DISABLED. These tests are their offline evals: the
 mechanism gate each must hold before its trigger is ever enabled. Guest
 sources run with fake any@v1 / llm@v1 / memory@v1 / recall@v1 modules
-injected through the `use` seam."""
+injected through the `use` seam.
+"""
 
 import json
 from pathlib import Path

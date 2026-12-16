@@ -1,5 +1,6 @@
 """tools/gen_schemas.py (ADR-005 §1.8): what it refuses, and that a
-stale generated program fails the check."""
+stale generated program fails the check.
+"""
 
 import importlib.util
 import json

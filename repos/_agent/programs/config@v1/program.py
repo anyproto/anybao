@@ -8,7 +8,8 @@ device, live for the next cell — never a restart or a file edit.
 only the model. Provider values are `{provider, model, base_url,
 api_key_ref, timeout?}` (+ `backend`/`profile`/`traits`/`stream`/
 `options` on LLM tiers — fields in `set`). API keys are NOT config
-(the Credentials flow); no unset — set null."""
+(the Credentials flow); no unset — set null.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -33,7 +34,8 @@ def _check_mcp_row(key, value):
     api_key_ref: "mcp.key.<id>" | None}` — the key ref is always in the
     `mcp.key.*` namespace. Refused here, at the write, so a misspelt
     ref never reaches the store (the broker would refuse it later as
-    undeclared, after the row looked fine). `None` (unset) passes."""
+    undeclared, after the row looked fine). `None` (unset) passes.
+    """
     if value is None:
         return
     sid = key[len(_MCP_ROW):]
@@ -54,7 +56,8 @@ def _check_mcp_row(key, value):
 def list(spaceConfig):  # noqa: A001 - the tool surface reads better as list()
     """Every entry as `{key: value}`; pass `baoSpaceConfig`.
 
-    A plain query of the home space's `agent_config` dataset."""
+    A plain query of the home space's `agent_config` dataset.
+    """
     any_ = use("agent:any@v1")  # noqa: F821
     obj = any_.bundle_child(spaceConfig, _BUNDLE, _CONFIG_SEED)["objectId"]
     rows = any_.query(spaceConfig, obj, _DATASET)
@@ -65,7 +68,8 @@ def list(spaceConfig):  # noqa: A001 - the tool surface reads better as list()
 def get(key):
     """The value under one dotted key, e.g. `llm.tier.codegen`.
 
-    Raises `ConfigError` for an unknown key or a secret ref."""
+    Raises `ConfigError` for an unknown key or a secret ref.
+    """
     return effect("config.get", {"key": key})["value"]  # noqa: F821
 
 
@@ -82,7 +86,8 @@ def set(key, value):  # noqa: A001
     An `mcp.server.<id>` row is `{transport: "http", url, api_key_ref:
     "mcp.key.<id>" | None}` — the key ref is always `mcp.key.<id>`;
     any other spelling is refused (ValueError). Refused for secret
-    refs."""
+    refs.
+    """
     if key.startswith(_MCP_ROW):
         _check_mcp_row(key, value)
     effect("config.set", {"key": key, "value": value})  # noqa: F821
@@ -94,7 +99,8 @@ def set_model(key, model):
     """Swap only the `model` of a tier or search-provider entry.
 
     `key` = `llm.tier.<tier>` or `search.provider.<tool>`; provider,
-    base_url and key ref are kept."""
+    base_url and key ref are kept.
+    """
     value = dict(get(key))
     if "model" not in value:
         raise ValueError(f"{key!r} is not a provider entry (no `model` field)")

@@ -10,7 +10,8 @@ blocklisted and labelled mail never reaches the model; a provider failure
 leaves the cursor before its message and two stop the run; the call cap;
 a rejected write fails the run; a completed task closes its promise; the
 cursor is the `_ver.id` of the last message handled, so sent mail the
-backfill lands later, below the dates already read, is still extracted."""
+backfill lands later, below the dates already read, is still extracted.
+"""
 
 import json
 
@@ -30,7 +31,8 @@ CONSENT = {"allowed": True, "requestedAt": "t", "by": "chat"}
 
 class Model:
     """The classify-tier extractor: one scripted JSON reply per call, the
-    prompts kept. A reply that is an Exception is raised (provider down)."""
+    prompts kept. A reply that is an Exception is raised (provider down).
+    """
 
     def __init__(self, *replies):
         self.replies = list(replies)

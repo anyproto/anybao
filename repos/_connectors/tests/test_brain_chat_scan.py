@@ -12,7 +12,8 @@ ticked item closes its checklist ask; a provider failure keeps the cursor,
 is charged for the calls it made, and an all-failed run raises; one
 task_suggestion card a day, its title over every suggestion; a completed
 task closes its ask; an identity the user excluded is kept out with no
-person to match."""
+person to match.
+"""
 
 import json
 

@@ -4,7 +4,8 @@ Pass several queries at once (one round-trip): `ws.search("a", "b")`.
 A failed query yields an `[ERROR] …` string in its slot; the others
 still return. Use for anything needing current facts — prices,
 versions, dates, news. For a multi-page investigation written into
-the space, use `deepResearch@v1` instead."""
+the space, use `deepResearch@v1` instead.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -75,7 +76,8 @@ def _credential(prov, spec):
     ref + header, and `about` (ADR-021 §1) — what the Credentials card
     shows when the key is missing: label, the only host it goes to
     (the base_url host, ADR-021 §8.1), where to get it. The `about`
-    shape is llm@v1's."""
+    shape is llm@v1's.
+    """
     if not prov.get("api_key_ref"):
         return {}
     host = _host(prov["base_url"])
@@ -114,7 +116,8 @@ __any_credentials__ = [{"ref": "google.key.gemini",
 def _parse(raw, wire):
     """One batch item -> {ok, answer, sources} | {ok: False, error}.
     Any body shape lands in its own slot — a 200 that is not the
-    wire's object is an error there, never a raise out of search()."""
+    wire's object is an error there, never a raise out of search().
+    """
     if isinstance(raw, dict) and set(raw) == {"error"}:  # batch item failure
         return {"ok": False,
                 "error": f"{raw['error']['type']}: {raw['error']['message']}"}
@@ -183,7 +186,8 @@ def _resolve_redirects(parsed):
     """Grounding sources arrive as vertexaisearch redirect urls; one
     recorded no-follow GET per unique url (redirects: 0 — ADR-008 §2)
     reads the location header, so the destination server is never
-    touched. Best-effort: a failed resolve keeps the original url."""
+    touched. Best-effort: a failed resolve keeps the original url.
+    """
     uniq = []
     seen = set()
     for p in parsed:
@@ -226,7 +230,8 @@ def search(*queries):
     sentence synthesized answer + a `Sources:` list of the remaining
     grounding sources. A failed query yields `[ERROR] query N ("…")
     failed: <reason>` in its slot — the call itself never raises for
-    a provider-side failure. Empty input returns `[]`."""
+    a provider-side failure. Empty input returns `[]`.
+    """
     if len(queries) == 1 and isinstance(queries[0], (list, tuple)):
         queries = tuple(queries[0])  # leniency: search([q1, q2]) == search(q1, q2)
     queries = [q if isinstance(q, str) else (q or {}).get("query", "")

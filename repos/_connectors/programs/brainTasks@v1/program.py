@@ -57,7 +57,8 @@ class unknown_promise(Exception):
 
 class person_excluded(Exception):
     """The promise was made to, or the ask came from, someone the user keeps
-    out of the brain."""
+    out of the brain.
+    """
 
 
 class unknown_ask(Exception):
@@ -121,7 +122,8 @@ def deadline_for(origin, text, at, due_at=None, today=None):
     `origin` ∈ promise | ask | checklist; `at` is when it was made or
     asked (seconds). Without a date in the sentence a promise gets two
     business days, an ask three, a checklist item none; never earlier
-    than `today` (default: the day of `at`)."""
+    than `today` (default: the day of `at`).
+    """
     days = DEFAULT_DAYS.get(origin, DEFAULT_DAYS["promise"])
     if days is None:
         return None
@@ -167,7 +169,8 @@ def _ask_origin(r):
 def _ask_kept_out(r, who):
     """True when an ask came from someone kept out (ADR-033 §7.5): its person,
     its sender identity itself, or — unlinked — any person that identity
-    may be. `who` is the run's brainKit.IdentityResolver."""
+    may be. `who` is the run's brainKit.IdentityResolver.
+    """
     excl = who.excl
     if r.get("personId") in excl["personIds"]:
         return True
@@ -220,7 +223,8 @@ def suggest(limit=20):
     `suggestedDeadline` is an ISO date from the rule table in this
     program's notes (None for a checklist item). `limit` None lists them
     all. Offer them to the user; create only after a yes: `create(id)` for
-    a promise, `create_from_ask(id)` for an ask."""
+    a promise, `create_from_ask(id)` for an ask.
+    """
     bao = _any.bao_space()
     hub, datasets, rules = _hub(bao)
     rows = _suggestions(bao, hub, datasets, rules, now())  # noqa: F821 - guest global
@@ -232,7 +236,8 @@ def create(promise_id, deadline=None):
     """Make one promise into a task → {taskId, created, deadline}.
 
     `deadline`: an ISO date the user chose; omitted = the suggestion.
-    A promise already made into a task returns its task, unchanged."""
+    A promise already made into a task returns its task, unchanged.
+    """
     bao = _any.bao_space()
     hub, datasets, rules = _hub(bao)
     promises = datasets["promises"]
@@ -272,7 +277,8 @@ def create_from_ask(ask_id, deadline=None):
     `deadline`: an ISO date the user chose; omitted = the suggestion (a
     checklist item has none). An ask already made into a task returns its
     task, unchanged. Raises person_excluded for an ask from someone kept
-    out of the brain."""
+    out of the brain.
+    """
     bao = _any.bao_space()
     hub, datasets, rules = _hub(bao)
     if not datasets.get("asks"):
@@ -313,7 +319,8 @@ def create_all(limit=20):
     """Make every suggestion into a task → [{id, origin, taskId, deadline}].
 
     Only after the user said yes to the list `suggest()` showed: promises
-    and asks alike."""
+    and asks alike.
+    """
     out = []
     for s in suggest(limit=limit):
         made = create(s["id"]) if s["origin"] == "promise" else create_from_ask(s["id"])

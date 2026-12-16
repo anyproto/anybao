@@ -2,7 +2,8 @@
 that would rebind or delete a runtime-bound global at module scope is
 refused at parse time with `ReservedNameError`, before anything runs;
 own-scope bindings (parameters, locals, comprehension targets) pass.
-Runs the REAL kernel via kernelenv."""
+Runs the REAL kernel via kernelenv.
+"""
 
 import pytest
 from kernelenv import load_kernel

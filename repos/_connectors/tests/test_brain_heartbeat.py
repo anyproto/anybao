@@ -24,7 +24,8 @@ match survives the HTML-to-markdown round trip; a second run writes nothing;
 seven days without a match open one send_check card, a later detection
 answers it, and fifty approvals with check cards never starve a fresh one; a
 recipient kept out means no mail is read; a half-written Mark sent is
-completed without a second row."""
+completed without a second row.
+"""
 
 import hashlib
 
