@@ -1,5 +1,6 @@
 """Compile schemas/<repo>/*.json into repos/<repo>/programs/schemas@v1.py
-(ADR-005 §1.8): one `accept` function per schema, stdlib imports only.
+(ADR-005 §1.8): one `accept` function per schema, importing the stdlib and
+`rejected@v1` only.
 
     make schemas         write the generated programs
     make schemas-check   fail when a checked-in one is missing or stale
@@ -22,14 +23,16 @@ HEADER = '''\
 """GENERATED from schemas/{repo}/*.json by tools/gen_schemas.py — do not edit.
 
 Edit the schema, then run `make schemas` (ADR-005 §1.8). Each function
-returns its argument, or raises ValueError when it does not fit.
+returns its argument, or raises `Rejected` when it does not fit.
 Compiled with fastjsonschema {version} (BSD-3-Clause, (c) Michal Horejsek).
 """
 
 from decimal import Decimal
 
+Rejected = use("{rejected}").Rejected
 
-class JsonSchemaValueException(ValueError):
+
+class JsonSchemaValueException(Rejected):
     def __init__(self, message, value=None, name=None, definition=None, rule=None):
         super().__init__(message)
 
@@ -79,7 +82,9 @@ def generate(root, repo):
     paths = sorted((root / "schemas" / repo).glob("*.json"))
     if not paths:
         return None
-    parts = [HEADER.format(repo=repo, version=fastjsonschema.VERSION)]
+    # another repo reaches the agent's programs by alias (ADR-009)
+    rejected = "rejected@v1" if repo == "_agent" else "agent:rejected@v1"
+    parts = [HEADER.format(repo=repo, version=fastjsonschema.VERSION, rejected=rejected)]
     parts += [compile_schema(p.stem, json.loads(p.read_text())) for p in paths]
     return "\n\n".join(parts)
 

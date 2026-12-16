@@ -1,14 +1,16 @@
 """GENERATED from schemas/_agent/*.json by tools/gen_schemas.py — do not edit.
 
 Edit the schema, then run `make schemas` (ADR-005 §1.8). Each function
-returns its argument, or raises ValueError when it does not fit.
+returns its argument, or raises `Rejected` when it does not fit.
 Compiled with fastjsonschema 2.22.3 (BSD-3-Clause, (c) Michal Horejsek).
 """
 
 from decimal import Decimal
 
+Rejected = use("rejected@v1").Rejected
 
-class JsonSchemaValueException(ValueError):
+
+class JsonSchemaValueException(Rejected):
     def __init__(self, message, value=None, name=None, definition=None, rule=None):
         super().__init__(message)
 

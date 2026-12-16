@@ -5,6 +5,7 @@ stale generated program fails the check.
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -31,6 +32,20 @@ def test_the_checked_in_programs_are_current():
 def test_refuses_a_schema_that_would_check_too_little(schema, why):
     with pytest.raises(ValueError, match=why):
         gen.compile_schema("x", schema)
+
+
+@pytest.mark.parametrize("repo, spec", [
+    ("_agent", "rejected@v1"), ("_connectors", "agent:rejected@v1")])
+def test_every_repo_raises_the_class_of_the_agent_repo(tmp_path, repo, spec):
+    (tmp_path / "schemas" / repo).mkdir(parents=True)
+    (tmp_path / "schemas" / repo / "item.json").write_text(json.dumps(GOOD))
+    class Rejected(Exception):
+        pass
+    g = {"use": {spec: SimpleNamespace(Rejected=Rejected)}.__getitem__}
+    exec(gen.generate(tmp_path, repo), g)
+    assert g["item"]({"a": "x"}) == {"a": "x"}
+    with pytest.raises(Rejected, match="must contain"):
+        g["item"]({})
 
 
 def test_check_fails_until_regenerated(tmp_path, capsys):

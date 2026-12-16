@@ -13,20 +13,12 @@ import random
 
 import pytest
 from kernelenv import load_kernel
-from test_llm_module import LLM, PROGRAMS_DIR
 
-json_values, NoValues = LLM["json_values"], LLM["NoValues"]
-
-
-def schemas():
-    """schemas@v1 under the kernel's own builtins and import gate."""
-    g = {"__builtins__": load_kernel()._SAFE_BUILTINS, "__name__": "schemas"}
-    src = (PROGRAMS_DIR / "schemas@v1.py").read_text()
-    exec(compile(src, "schemas@v1.py", "exec"), g)
-    return g
-
-
-extraction_item = schemas()["extraction_item"]
+# the real programs, under the kernel's own builtins and import gate
+_use = load_kernel().use
+json_values, NoValues = _use("llm@v1").json_values, _use("llm@v1").NoValues
+Rejected = _use("rejected@v1").Rejected
+extraction_item = _use("schemas@v1").extraction_item
 
 
 # --- the oracle ----------------------------------------------------------------
@@ -61,7 +53,7 @@ def oracle(text, fits):
 def scan(text, fits):
     def accept(obj):
         if not fits(obj):
-            raise ValueError("does not fit")
+            raise Rejected("does not fit")
     try:
         values, rejected = json_values(text, accept)
     except NoValues as e:
@@ -168,6 +160,15 @@ def test_nothing_usable_raises(text, n_rejected):
     assert len(e.value.rejected) == n_rejected
 
 
+@pytest.mark.parametrize("bug", [ValueError, KeyError, TypeError])
+def test_a_bug_in_accept_is_not_a_rejected_item(bug):
+    def accept(obj):
+        raise bug("a mistake in the check")
+    with pytest.raises(bug, match="a mistake in the check") as e:
+        json_values(f"{A}\n{B}", accept)
+    assert not isinstance(e.value, NoValues)
+
+
 def nested(n, inner="1"):
     return '{"a":' * n + inner + "}" * n
 
@@ -205,5 +206,5 @@ def test_extraction_item_takes(item):
     ({"category": "fact", "context": "a", "confidence": [8]}, "confidence"),
 ])
 def test_extraction_item_refuses(item, why):
-    with pytest.raises(ValueError, match=why):
+    with pytest.raises(Rejected, match=why):
         extraction_item(item)

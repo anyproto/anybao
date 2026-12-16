@@ -344,7 +344,7 @@ reader, in `llm@v1`, and it takes the expected shape:
 
 ```python
 values, rejected = llm.json_values(text, accept, empty=("NONE", "null", "[]"))
-# accept(obj)  raises ValueError when obj is not the wanted item
+# accept(obj)  raises Rejected (rejected@v1) when obj is not the wanted item
 # values       the accepted objects, in reply order
 # rejected     one message per "{" that did not decode or was not accepted
 # raises NoValues(ValueError) — nothing accepted and the reply is not an
@@ -383,7 +383,20 @@ reply shape seen so far:
   again, or keep the good items. A job that keeps part of a reply
   reports `len(rejected)` in its result. That number counts failed `{`,
   not lost items: a wrapper or a brace in prose also counts.
-- `json_values` is pure: no effect, no model call, no retry.
+- **A bug in `accept` is not a rejected item.** `accept` refuses an
+  object with `Rejected` and nothing else. Any other exception reaches
+  the caller. `ValueError` would not do: Python raises it for many
+  mistakes, and one inside a check would read as "incorrect JSON" for a
+  long time. `ValueError` is caught around the decoder only.
+- **`Rejected` is a program of its own**, `rejected@v1`. `except`
+  matches a class only when both sides hold the same copy, and `use()`
+  caches by object and version (ADR-004): were the class in `llm@v1`, a
+  deploy of `llm@v1` in mid-run could give the validators another copy,
+  and a normal rejection would end the run. A deploy skips unchanged
+  programs, and this one has no reason to change. `json_values` loads it
+  when called, so a chat does not depend on it.
+- `json_values` makes no model call and does not retry. Loading
+  `rejected@v1` is its only effect.
 
 *The shapes are JSON Schemas, compiled before deploy.* People edit
 `schemas/<repo>/<name>.json`. `tools/gen_schemas.py` compiles each with
@@ -397,9 +410,10 @@ values, rejected = llm.json_values(text, schemas.extraction_item)
 ```
 
 - **The compiler never enters the kernel.** It is a dev dependency
-  pinned in `uv.lock`. The generated source imports only the stdlib; the
-  generator puts a local exception class in place of the
-  `fastjsonschema` import. No kernel change, no `anyrt` release.
+  pinned in `uv.lock`. The generated source imports the stdlib and
+  `rejected@v1` (`agent:rejected@v1` in another repo); the generator
+  puts a subclass of `Rejected` in place of the `fastjsonschema`
+  import. No kernel change, no `anyrt` release.
 - **A schema describes one item, not the reply.** It requires the
   fields that tell an item from a fragment or a wrapper. It allows
   unknown keys, and it stays as loose as the program's own coercion: a

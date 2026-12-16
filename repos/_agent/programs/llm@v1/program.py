@@ -1879,21 +1879,29 @@ def json_values(text, accept, empty=("NONE", "null", "[]")):
     """Read the JSON objects out of a model reply → `(values, rejected)`.
 
     `values`: the objects that `accept` takes, in reply order.
-    `accept(obj)` raises ValueError when `obj` is not the wanted item —
-    a function of `schemas@v1`, or your own. Prose, code fences, and an
-    array or an object around the items are skipped. `rejected`: one
+    `accept(obj)` raises `Rejected` (of `rejected@v1`) when `obj` is not
+    the wanted item — a function of `schemas@v1`, or your own; any other
+    exception is a bug in it and is not caught. Prose, code fences, and
+    an array or an object around the items are skipped. `rejected`: one
     message per `{` that did not decode or was not accepted. Raises
     `NoValues` when nothing was accepted, unless the whole reply is one
     of `empty`. For ONE object take `values[0]`, the first that fits.
     """
+    # loaded here: a chat must not depend on a program it does not need
+    Rejected = use("rejected@v1").Rejected  # noqa: F821 - guest global
     source = _ESCAPE.sub(lambda m: m.group(0) if m.group(1) else "", text)
     values, rejected, i = [], [], source.find("{")
     while i != -1:
         try:
             _check_nesting(source, i)
             obj, end = _REPLY_JSON.raw_decode(source, i)
+        except ValueError as e:      # the decoder's only: accept is outside
+            rejected.append(str(e))
+            i = source.find("{", i + 1)
+            continue
+        try:
             accept(obj)
-        except ValueError as e:
+        except Rejected as e:
             rejected.append(str(e))
             end = i + 1
         else:
