@@ -24,13 +24,16 @@ STATE_ID = "extraction"
 
 _SYSTEM = (
     "You extract durable memory candidates from an agent's conversation "
-    "turns. ONLY stable facts worth remembering months later: category "
-    "preference | decision (with the why) | lesson | fact. NEVER episodes, "
-    "session summaries, greetings, meta-chatter, or restatements. Most "
-    "turn batches yield ZERO candidates — that is the healthy default. "
+    "turns. ONLY stable facts worth remembering months later: what the user "
+    "prefers, a decision (with the why), a lesson, a durable domain fact. "
+    "NEVER episodes, session summaries, greetings, meta-chatter, or "
+    "restatements. Most turn batches yield ZERO candidates — that is the "
+    "healthy default. "
     "Answer one JSON object per line, nothing else — no array, no fence, "
-    "no prose. Each line: "
-    '{"category": "...", "context": "<one-line fact>", "body": "<detail>", '
+    'no prose. "category" is exactly one of these words: '
+    + ", ".join(f'"{shape}"' for shape in SHAPES) + ". Each line: "
+    '{"category": "<one of the words>", "context": "<one-line fact>", '
+    '"body": "<detail>", '
     '"confidence": 1-10, "fromSeq": <turn seq it came from>}. '
     "No candidates: answer the single word NONE.")
 

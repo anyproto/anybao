@@ -188,6 +188,16 @@ def test_extraction_finds_the_items_inside_a_wrapper():
     assert run_main("extraction@v1.py", fake, EXT_ARGS)["saved"] == 2
 
 
+def test_extraction_prompt_lists_the_categories_the_filter_accepts():
+    """"category preference | decision" made the model answer the category
+    "category preference", and the filter dropped it."""
+    fake = FakeGuest(turns=[turn(1)], llm_texts=["NONE"])
+    run_main("extraction@v1.py", fake, EXT_ARGS)
+    system = fake.llm_calls[0]["system"]
+    assert '"preference", "decision", "lesson", "fact".' in system
+    assert "category preference" not in system
+
+
 def test_extraction_none_advances_the_cursor():
     fake = FakeGuest(turns=[turn(1)], llm_texts=["NONE"])
     assert run_main("extraction@v1.py", fake, EXT_ARGS)["saved"] == 0
