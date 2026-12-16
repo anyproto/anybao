@@ -1,6 +1,6 @@
 """Vendored packages in the guest kernel (ADR-012 §6, ADR-031 §7, ADR-002
 §4/1b): bs4 + markdownify + pypdf importable and working under the REAL
-kernel import gate; internals (six, typing_extensions) stay outside the
+kernel import gate; internals (typing_extensions) stay outside the
 allowlist."""
 
 import pytest
@@ -67,6 +67,6 @@ def test_tier1_html_and_email_importable():
 
 
 def test_vendored_internals_stay_unimportable():
-    for mod in ("six", "typing_extensions"):
+    for mod in ("six", "typing_extensions"):  # six: no longer bundled
         with pytest.raises(ImportError, match="effect boundary"):
             guest_exec(f"import {mod}\n")

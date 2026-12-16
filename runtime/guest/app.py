@@ -102,8 +102,10 @@ import xml.etree.ElementTree  # noqa: F401
 import zipfile  # noqa: F401
 
 import bs4  # noqa: F401  (vendored, ADR-012 §6 — with soupsieve/typing_extensions)
-import markdownify  # noqa: F401  (vendored, ADR-012 §6 — with six)
+import markdownify  # noqa: F401  (vendored, ADR-012 §6)
 import pypdf  # noqa: F401  (vendored, ADR-031 §7)
+import pypdf.filters  # noqa: F401  (pypdf 7 imports these two inside
+import pypdf.generic._image_inline  # noqa: F401   functions only — name them to bundle them)
 import wit_world
 
 
@@ -854,8 +856,8 @@ _PROXIES = {
 # Entries are dotted names: an entry admits itself and its submodules
 # (`urllib.parse`, never `urllib.request`). inspect: ADR-010 §2; ast:
 # ADR-013 §3; html/email + the vendored set: ADR-012 §6, ADR-031 §7; random/uuid/
-# secrets are pure on the WASI floor. six/typing_extensions are
-# bundled as internals of the vendored packages but stay un-importable.
+# secrets are pure on the WASI floor. typing_extensions is
+# bundled as an internal of the vendored packages but stays un-importable.
 _ALLOWED = {
     # data / text
     "json", "re", "string", "textwrap", "unicodedata", "difflib", "csv",

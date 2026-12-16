@@ -1,0 +1,35 @@
+name: vendored-check
+
+# The packages vendored into the guest kernel (runtime/guest/VENDORED.md)
+# against their wheels, OSV and their own GitHub advisories. No manifest
+# names these packages, so Dependabot cannot see them.
+#
+# This check is NOT required: red means a vendored package needs
+# attention, usually not because of this pull request. It does not block
+# the merge; keep it out of the branch protection's required checks (an
+# upstream can turn it red any day). A RELEASE does stop on it: see
+# release.yml, with its escape hatch.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  vendored:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.1.0
+        with:
+          python-version: "3.14"
+          enable-cache: true
+      - name: check
+        id: check
+        run: uv run --locked python tools/check_vendored.py --report report.md
+      - name: summary
+        if: always() && steps.check.outcome != 'skipped'
+        run: cat report.md >> "$GITHUB_STEP_SUMMARY"

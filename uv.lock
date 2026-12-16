@@ -10,6 +10,7 @@ source = { virtual = "." }
 [package.dev-dependencies]
 dev = [
     { name = "componentize-py" },
+    { name = "packaging" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -19,6 +20,7 @@ dev = [
 [package.metadata.requires-dev]
 dev = [
     { name = "componentize-py", specifier = ">=0.24.0" },
+    { name = "packaging", specifier = ">=24" },
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.8" },
 ]

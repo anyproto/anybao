@@ -5,9 +5,27 @@ name: release
 # Unlike any's Go backend (CGO-free, cross-compiles all desktop targets
 # from ubuntu), anyrt is Rust — darwin builds need an Apple toolchain, so
 # each platform builds natively on its own runner.
+#
+# verify also runs the vendored check: a release does not ship a guest
+# package with a known advisory. any-ui embeds the newest PUBLISHED
+# release, so a run that stops here reaches nobody. The normal way out is
+# to upgrade the package on main and tag a new version.
+#
+# ESCAPE HATCH, for a release that cannot wait (or an upstream that is
+# down): run this workflow by hand ON THE TAG, with the check off:
+#
+#   gh workflow run release.yml --ref vX.Y.Z -f skip_vendored_check=true
+#
+# It skips that one check only; the tag checks below still apply.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      skip_vendored_check:
+        description: "EMERGENCY: release despite findings in the vendored guest packages"
+        type: boolean
+        default: false
 
 # Only the publish job creates the release; build jobs are read-only.
 permissions:
@@ -22,6 +40,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # a manual run can start on any ref
+      - name: verify the ref is a tag
+        run: |
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "run this workflow on a tag (--ref vX.Y.Z), not on ${GITHUB_REF}" >&2
+            exit 1
+          fi
       - name: verify tag is on main
         run: |
           git fetch origin main
@@ -39,6 +64,25 @@ jobs:
             echo "tag ${GITHUB_REF_NAME} does not match runtime/Cargo.toml version ${crate:-<none>}; bump it on main first" >&2
             exit 1
           fi
+      - uses: astral-sh/setup-uv@v10.1.0
+        if: ${{ !inputs.skip_vendored_check }}
+        with:
+          python-version: "3.14"
+      - name: verify the vendored guest packages
+        if: ${{ !inputs.skip_vendored_check }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv run --locked python tools/check_vendored.py --report report.md || {
+            cat report.md >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::vendored guest packages have findings; upgrade them, or see ESCAPE HATCH in release.yml"
+            exit 1
+          }
+      - name: vendored check skipped by hand
+        if: ${{ inputs.skip_vendored_check }}
+        run: |
+          echo "::warning::${GITHUB_ACTOR} released ${GITHUB_REF_NAME} without the vendored check"
+          echo "${GITHUB_ACTOR} released ${GITHUB_REF_NAME} without the vendored check." >> "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: verify
