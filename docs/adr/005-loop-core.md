@@ -413,7 +413,10 @@ values, rejected = llm.json_values(text, schemas.extraction_item)
   pinned in `uv.lock`. The generated source imports the stdlib and
   `rejected@v1` (`agent:rejected@v1` in another repo); the generator
   puts a subclass of `Rejected` in place of the `fastjsonschema`
-  import. No kernel change, no `anyrt` release.
+  import. The code calls `locals()` to name a bad list item, so a
+  schema with `items` needs a kernel that has it (ADR-002 §3, amended
+  2026-12-16); an older one raises `NameError` on that item. A test
+  checks that the output uses only names the kernel has.
 - **A schema describes one item, not the reply.** It requires the
   fields that tell an item from a fragment or a wrapper. It allows
   unknown keys, and it stays as loose as the program's own coercion: a
@@ -450,6 +453,21 @@ accepted and rejected examples.
 prompt asks for one object per line or `NONE`. (2) The other programs of
 `_agent`. (3) `_connectors`, where `brainKit.parse_json` goes away. Each
 step deletes the reader it replaces.
+
+*Step 2 (2026-12-16).* The six programs of `_agent` read their replies
+through `json_values`, each with its own schema. What changed for them:
+- A value that covers the whole answer (`null`, `[]`) is empty only where
+  the prompt offers it. `memory` and the reconcile pass of `enrich` ask
+  for a decision every time, so they pass `empty=()`.
+- `linkgen` and `enrich` report `rejected` in their results.
+- `linkgen` asks for one link per line or `NONE`, as `extraction` does. When
+  it asked for an array, the model often explained itself first and ended
+  with `[]`, which is not an empty answer: 10 of 60 replies on staging,
+  against 1 of 60 now.
+- The reconcile pass of `enrich` asks for an array, not for
+  `{"actions": [...]}`: the wrapper would count as rejected in every run.
+  A reply with no action in it is now an error. It used to become a draft
+  with no items, which reads as "everything is already known".
 
 *Decided in review (2026-12-15).* (a) `extraction` with some items
 broken keeps the good ones and advances the cursor; the broken ones are

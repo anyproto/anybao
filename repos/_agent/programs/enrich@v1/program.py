@@ -41,7 +41,6 @@ __any_tool__ = True  # agent-callable (ADR-010 §4)
 
 import contextlib
 import json
-import re
 
 HUB_TYPE_XKEY = "enrichments"
 PROPOSAL_TYPE_XKEY = "enrich_proposal"
@@ -123,7 +122,7 @@ RECONCILE_SYS = (
     "Use ONLY the provided candidate objects as possible matches; never "
     "invent ids. When uncertain whether a candidate truly matches, "
     "prefer `new` (a duplicate is safer to review than a wrong merge).\n"
-    'Return STRICT JSON: { "actions": [ {\n'
+    'Return STRICT JSON: an array of {\n'
     '  "unitId":"u1", "outcome":"new|enrich|conflict|redundant",\n'
     '  "targetObjectId":"<existing id or null>",\n'
     '  "newType":"<xKey for new, else null>", '
@@ -131,7 +130,7 @@ RECONCILE_SYS = (
     '  "update":{ "kind":"propUpdate|bodyUpdate|null", '
     '"field":"<prop name or null>", "value":"<text>" },\n'
     '  "reason":"one line"\n'
-    "} ] }\nNo prose outside the JSON.")
+    "}\nNo prose outside the JSON.")
 
 
 def _llm(prompt, system, max_tokens):
@@ -140,34 +139,6 @@ def _llm(prompt, system, max_tokens):
         system=system, tier="codegen", tools=[], max_tokens=max_tokens)
     return " ".join(p["text"] for p in reply["parts"]
                     if p["type"] == "text")
-
-
-def _parse(text):
-    """Tolerant JSON: strip a ``` fence, skip leading prose to the first
-    [ or {, tolerate trailing prose (raw_decode), and repair invalid \\
-    escapes (markdown-escaped underscores in verbatim transcript quotes
-    produce "\\_", which is not legal JSON).
-    """
-    if not text:
-        return None
-    s = str(text).strip()
-    fence = re.search(r"```(?:json)?\s*(.*?)```", s, re.S)
-    if fence:
-        s = fence.group(1).strip()
-    start = re.search(r"[\[{]", s)
-    if not start:
-        return None
-    s = s[start.start():]
-    for candidate in (s, re.sub(r'\\(?!["\\/bfnrtu])', "", s)):
-        try:
-            return json.JSONDecoder().raw_decode(candidate)[0]
-        except ValueError:
-            continue
-    # length-truncated array: drop the incomplete tail element and close
-    if s[0] == "[" and "}" in s:
-        with contextlib.suppress(ValueError):
-            return json.loads(s[:s.rindex("}") + 1] + "]")
-    return None
 
 
 def _cited_blocks(c, space, transcript_id):
@@ -189,18 +160,23 @@ def _cited_blocks(c, space, transcript_id):
 
 
 def _extract_units(transcript, valid_ids):
-    """LLM synthesis → knowledge units; one retry on an unparseable
-    reply. Hallucinated block citations are dropped against valid_ids
-    (None = raw-text mode, nothing to check).
+    """LLM synthesis → (units, rejected, raw reply); one retry on a
+    reply with no unit in it, then units is None. Hallucinated block
+    citations are dropped against valid_ids (None = raw-text mode,
+    nothing to check).
     """
-    units, raw = None, ""
+    llm = use("llm@v1")  # noqa: F821 - guest global
+    units, rejected, raw = [], [], ""
     for _ in range(2):
         raw = _llm(transcript, EXTRACT_SYS, EXTRACT_MAX_TOKENS)
-        units = _parse(raw)
-        if isinstance(units, list) and units:
+        try:
+            units, rejected = llm.json_values(raw, use("schemas@v1").enrich_unit)  # noqa: F821
+        except llm.NoValues:
+            continue
+        if units:
             break
-    if not isinstance(units, list) or not units:
-        return None, raw
+    if not units:
+        return None, rejected, raw
     for i, u in enumerate(units):
         if not u.get("id"):
             u["id"] = f"u{i + 1}"
@@ -208,7 +184,7 @@ def _extract_units(transcript, valid_ids):
         if valid_ids is not None:
             blocks = [b for b in blocks if b in valid_ids]
         u["sourceBlocks"] = blocks
-    return units, raw
+    return units, rejected, raw
 
 
 def _ground(c, space, units, transcript_id, limit):
@@ -300,7 +276,8 @@ def analyze(space, opts=None):
     extract → ground → reconcile. opts: {transcriptId (block-cited
     sources) | transcript (raw text, no citations), limit?}. Returns
     the raw report {ok, space, transcriptId, units, grounded, actions,
-    tally} — or {ok: False, error}.
+    tally, rejected} — or {ok: False, error}. `rejected` > 0: parts of
+    the model's replies were unreadable, so units may be missing.
     """
     opts = opts or {}
     anymod = use("any@v1")  # noqa: F821 - guest global
@@ -322,7 +299,7 @@ def analyze(space, opts=None):
             return {"ok": False,
                     "error": "transcriptId or transcript required"}
 
-        units, raw = _extract_units(transcript, valid_ids)
+        units, rejected, raw = _extract_units(transcript, valid_ids)
         if units is None:
             return {"ok": False, "error": "no knowledge units extracted",
                     "transcriptChars": len(transcript),
@@ -337,10 +314,11 @@ def analyze(space, opts=None):
             + "\n\nGROUNDED CANDIDATES PER UNIT (keyed by unitId; "
               "existing objects — match a unit against ITS OWN "
               "candidates):\n" + json.dumps(grounded))
-        recon = _parse(_llm(user, RECONCILE_SYS,
-                            RECONCILE_MAX_TOKENS)) or {}
-        actions = recon.get("actions") or []
-    except (anymod.AnyError, llmmod.LlmError) as e:
+        # every unit gets a decision, so no reply counts as an empty one
+        actions, bad = llmmod.json_values(
+            _llm(user, RECONCILE_SYS, RECONCILE_MAX_TOKENS),
+            use("schemas@v1").enrich_action, empty=())  # noqa: F821
+    except (anymod.AnyError, llmmod.LlmError, llmmod.NoValues) as e:
         return {"ok": False, "error": str(e)}
 
     tally = {}
@@ -349,7 +327,7 @@ def analyze(space, opts=None):
         tally[outcome] = tally.get(outcome, 0) + 1
     return {"ok": True, "space": space, "transcriptId": transcript_id,
             "units": units, "grounded": grounded, "actions": actions,
-            "tally": tally}
+            "tally": tally, "rejected": len(rejected) + len(bad)}
 
 
 @span(kind="mutator")  # noqa: F821 - guest global
@@ -363,8 +341,9 @@ def propose(space, transcript_id, opts=None):
     value, newType, newName}`. `opts`: `{"limit": grounding
     candidates per unit (default 6)}`. Returns `{ok: True,
     proposalId, proposalLink, space, transcriptId, items, errors,
-    tally}` — nothing written to target objects; you consolidate the
-    items next.
+    tally, rejected}` — nothing written to target objects; you
+    consolidate the items next. `rejected` > 0: parts of the model's
+    replies were unreadable, so items may be missing.
     """
     opts = opts or {}
     anymod = use("any@v1")  # noqa: F821 - guest global
@@ -438,7 +417,7 @@ def propose(space, transcript_id, opts=None):
     return {"ok": True, "proposalId": pid,
             "proposalLink": f"any://o/{space}/{pid}", "space": space,
             "transcriptId": transcript_id, "items": written,
-            "errors": errors, "tally": tally}
+            "errors": errors, "tally": tally, "rejected": report["rejected"]}
 
 
 @span(kind="mutator")  # noqa: F821 - guest global

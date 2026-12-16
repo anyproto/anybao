@@ -1,0 +1,13 @@
+{
+  "description": "One decision of the reconcile pass of enrich@v1.",
+  "type": "object",
+  "required": ["unitId", "outcome"],
+  "properties": {
+    "unitId": {"type": ["string", "number"]},
+    "outcome": {"type": "string"},
+    "targetObjectId": {"type": ["string", "null"]},
+    "newType": {"type": ["string", "null"]},
+    "newName": {"type": ["string", "null"]},
+    "update": {"type": ["object", "null"], "properties": {"kind": {"type": ["string", "null"]}, "field": {"type": ["string", "null"]}}}
+  }
+}

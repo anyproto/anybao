@@ -16,9 +16,6 @@ __any_tool__ = True  # agent-callable (ADR-010 §4)
 # Policy only — all I/O flows through the injected any@v1 client,
 # the recall@v1 object, and the llm@v1 chat.
 
-import json
-import re
-
 # Post-create mutable fields (author-only evolve allow-list,
 # docs/11-agent-memory.md) — the merge path evolves only these.
 MUTABLE_FIELDS = ("salience", "accessCount", "confidence", "importance",
@@ -68,13 +65,6 @@ def _require(fields, what):
         v = fields.get(key)
         if not isinstance(v, str) or not v.strip():
             raise ValueError(f"{what} requires a non-empty {key!r}")
-
-
-def _first_json(text):
-    m = re.search(r"\{.*\}", text, re.DOTALL)
-    if not m:
-        raise ValueError(f"judge reply carried no JSON object: {text!r}")
-    return json.loads(m.group(0))
 
 
 class Memory:
@@ -149,8 +139,11 @@ class Memory:
         reply = self._chat(
             [{"role": "user", "parts": [{"type": "text", "text": prompt}]}],
             system=_JUDGE_SYSTEM, tier=JUDGE_TIER, tools=[])
-        verdict = _first_json(" ".join(
-            p["text"] for p in reply["parts"] if p["type"] == "text"))
+        text = " ".join(p["text"] for p in reply["parts"] if p["type"] == "text")
+        # the judge always has a verdict: no reply counts as an empty one
+        verdicts, _ = use("llm@v1").json_values(  # noqa: F821 - guest global
+            text, use("schemas@v1").memory_verdict, empty=())  # noqa: F821
+        verdict = verdicts[0]
         if verdict.get("action") not in _ACTIONS:
             raise ValueError(f"judge returned unknown action: {verdict!r}")
         return verdict

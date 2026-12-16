@@ -11,8 +11,6 @@ Cursor = a plain agent_job_state record on the brain object. args:
 (ADR-017).
 """
 
-import json
-
 EDGE_TYPES = ("relates_to", "caused_by", "supersedes", "decided_in",
               "part_of", "owned_by", "discussed_in")
 BATCH = 20
@@ -27,14 +25,9 @@ _SYSTEM = (
     f"NEIGHBOR candidates, propose 0-{MAX_LINKS} typed links — only where "
     f"the relation is real and useful for later traversal; propose NOTHING "
     f"for mere topical similarity. Types allowed: {', '.join(EDGE_TYPES)}. "
-    'Answer ONLY a JSON array: [{"to": "<neighbor id>", "type": "<type>"}]')
-
-
-def _first_json_array(text):
-    start, end = text.find("["), text.rfind("]")
-    if start == -1 or end <= start:
-        raise ValueError(f"linkgen reply carried no JSON array: {text[:200]!r}")
-    return json.loads(text[start:end + 1])
+    'Answer one JSON object per line, nothing else — no array, no fence, '
+    'no prose: {"to": "<neighbor id>", "type": "<type>"}. '
+    "No links: answer the single word NONE.")
 
 
 def _state(c, space, brain):
@@ -91,14 +84,16 @@ def neighbors_of(hits, item_id):
 
 
 def propose_links(item, neighbors, tier):
+    """(links, rejected); raises when the reply is neither links nor empty."""
     lines = [f"- id={n['key']} [{n['scope']}] {n['text']}" for n in neighbors]
     prompt = (f"ITEM: [{item.get('category')}] {item.get('context')}\n"
               f"{item.get('body') or ''}\n\nNEIGHBORS:\n" + "\n".join(lines))
-    reply = use("llm@v1").chat(  # noqa: F821 - guest global
+    llm = use("llm@v1")  # noqa: F821 - guest global
+    reply = llm.chat(
         [{"role": "user", "parts": [{"type": "text", "text": prompt}]}],
         system=_SYSTEM, tier=tier, tools=[])
     text = " ".join(p["text"] for p in reply["parts"] if p["type"] == "text")
-    return _first_json_array(text)
+    return llm.json_values(text, use("schemas@v1").linkgen_link)  # noqa: F821
 
 
 def valid_links(proposals, targets, existing_edges, max_links):
@@ -128,12 +123,12 @@ def main(args):
                     filter={"createdAt": {"$gt": last}}, sort=["createdAt"],
                     limit=args.get("batch", BATCH))
     if not items:
-        return {"swept": 0, "linked": 0, "errors": 0}
+        return {"swept": 0, "linked": 0, "errors": 0, "rejected": 0}
 
     mem = use("memory@v1").memory(c)  # noqa: F821 - guest global
     tier = args.get("tier", TIER)
     max_links = args.get("maxLinks", MAX_LINKS)
-    linked = errors = 0
+    linked = errors = rejected = 0
     for item in items:
         try:
             hits = c.search(space, item.get("context", ""),
@@ -141,7 +136,8 @@ def main(args):
             neighbors = neighbors_of(hits.get("hits", []), item["id"])
             if not neighbors:
                 continue
-            proposals = propose_links(item, neighbors, tier)
+            proposals, bad = propose_links(item, neighbors, tier)
+            rejected += len(bad)
             links = valid_links(proposals, {n["key"]: n["target"] for n in neighbors},
                                 item.get("edges") or [], max_links)
             if links:
@@ -152,4 +148,5 @@ def main(args):
             errors += 1  # counted loud; the sweep continues
     newest = max(items, key=lambda i: ts_s(i.get("createdAt")) or 0)  # noqa: F821
     _save_state(c, space, brain, newest.get("createdAt"))
-    return {"swept": len(items), "linked": linked, "errors": errors}
+    return {"swept": len(items), "linked": linked, "errors": errors,
+            "rejected": rejected}

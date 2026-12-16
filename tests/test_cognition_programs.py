@@ -237,7 +237,7 @@ def test_linkgen_writes_only_curated_vocabulary_to_real_neighbors():
               {"recordId": "m1", "scope": "agent"}],     # self-hit dropped
         llm_texts=[json.dumps(proposals)])
     out = run_main("linkgen@v1.py", fake, LG_ARGS)
-    assert out == {"swept": 1, "linked": 1, "errors": 0}
+    assert out == {"swept": 1, "linked": 1, "errors": 0, "rejected": 0}
     assert fake.evolves == [{"item_id": "m1",
                              "edges": [{"to": "m2", "type": "relates_to"}]}]
     prompt = fake.llm_calls[0]["messages"][0]["parts"][0]["text"]
@@ -265,7 +265,7 @@ def test_linkgen_links_an_object_hit_to_the_object_not_its_record():
                                {"to": "n2", "type": "discussed_in"},
                                {"to": "name", "type": "relates_to"}])])   # a record id ✗
     out = run_main("linkgen@v1.py", fake, LG_ARGS)
-    assert out == {"swept": 1, "linked": 1, "errors": 0}
+    assert out == {"swept": 1, "linked": 1, "errors": 0, "rejected": 0}
     prompt = fake.llm_calls[0]["messages"][0]["parts"][0]["text"]
     # one neighbor per object, titled; the hit with no object is not offered
     assert prompt.count("[basic]") == 1
@@ -292,7 +292,7 @@ def test_linkgen_no_neighbors_no_llm_call():
     fake = FakeGuest(items=[item("m1", 100)],
                      hits=[{"recordId": "m1", "scope": "agent"}])  # only self
     out = run_main("linkgen@v1.py", fake, LG_ARGS)
-    assert out == {"swept": 1, "linked": 0, "errors": 0}
+    assert out == {"swept": 1, "linked": 0, "errors": 0, "rejected": 0}
     assert fake.llm_calls == []
 
 
@@ -302,4 +302,4 @@ def test_llm_parse_failure_counts_error_and_sweep_continues():
         hits=[{"recordId": "m7", "scope": "agent", "data": "s"}],
         llm_texts=["no json here", json.dumps([{"to": "n1", "type": "part_of"}])])
     out = run_main("linkgen@v1.py", fake, LG_ARGS)
-    assert out == {"swept": 2, "linked": 1, "errors": 1}
+    assert out == {"swept": 2, "linked": 1, "errors": 1, "rejected": 0}

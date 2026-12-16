@@ -14,8 +14,6 @@ minAgeDays?, minCluster?, tier?} — the brain resolves itself
 (ADR-017).
 """
 
-import json
-
 MIN_AGE_DAYS = 14
 MIN_CLUSTER = 3
 TIER = "classify"
@@ -31,21 +29,16 @@ _SYSTEM = (
     "conflicting facts (usually empty).}")
 
 
-def _first_json(text):
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end <= start:
-        raise ValueError(f"reflection reply carried no JSON object: {text[:200]!r}")
-    return json.loads(text[start:end + 1])
-
-
 def reflect_cluster(category, items, tier):
     lines = [f"- id={i['id']} {i.get('context', '')}" for i in items]
-    reply = use("llm@v1").chat(  # noqa: F821 - guest global
+    llm = use("llm@v1")  # noqa: F821 - guest global
+    reply = llm.chat(
         [{"role": "user", "parts": [{"type": "text", "text":
           f"category: {category}\n" + "\n".join(lines)}]}],
         system=_SYSTEM, tier=tier, tools=[])
-    return _first_json(" ".join(p["text"] for p in reply["parts"]
-                                if p["type"] == "text"))
+    text = " ".join(p["text"] for p in reply["parts"] if p["type"] == "text")
+    values, _ = llm.json_values(text, use("schemas@v1").reflection_verdict)  # noqa: F821
+    return values[0] if values else {}   # a bare null: nothing to reflect
 
 
 def main(args):

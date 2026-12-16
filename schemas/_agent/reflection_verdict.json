@@ -1,0 +1,9 @@
+{
+  "description": "The one object reflection@v1 asks for per cluster. The program checks the ids (ADR-007 §4.2).",
+  "type": "object",
+  "required": ["insight"],
+  "properties": {
+    "insight": {"type": ["object", "null"], "properties": {"context": {"type": ["string", "null"]}, "body": {"type": ["string", "null"]}}},
+    "contradictions": {"type": ["array", "null"], "items": {"type": "object", "properties": {"a": {"type": ["string", "null"]}, "b": {"type": ["string", "null"]}}}}
+  }
+}

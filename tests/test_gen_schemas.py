@@ -4,10 +4,12 @@ stale generated program fails the check.
 
 import importlib.util
 import json
+import symtable
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from kernelenv import load_kernel
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("gen_schemas", ROOT / "tools" / "gen_schemas.py")
@@ -46,6 +48,20 @@ def test_every_repo_raises_the_class_of_the_agent_repo(tmp_path, repo, spec):
     assert g["item"]({"a": "x"}) == {"a": "x"}
     with pytest.raises(Rejected, match="must contain"):
         g["item"]({})
+
+
+@pytest.mark.parametrize("path", sorted((ROOT / "repos").glob("*/programs/schemas@v1.py")),
+                         ids=lambda p: p.parts[-3])
+def test_the_generated_code_uses_only_names_the_kernel_has(path):
+    """Python looks a name up when its line runs, so a missing builtin
+    would show only on the one bad item that reaches it.
+    """
+    def read(table):
+        out = {s.get_name() for s in table.get_symbols() if s.is_referenced() and s.is_global()}
+        return out.union(*map(read, table.get_children()))
+    top = symtable.symtable(path.read_text(), str(path), "exec")
+    own = {s.get_name() for s in top.get_symbols() if s.is_assigned() or s.is_imported()}
+    assert read(top) - own <= set(load_kernel()._fresh_ns()["__builtins__"]) | {"use"}
 
 
 def test_check_fails_until_regenerated(tmp_path, capsys):

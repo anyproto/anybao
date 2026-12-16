@@ -72,3 +72,25 @@ def test_a_grounded_call_keeps_at_most_ten_sources():
                             "groundingMetadata": {"groundingChunks": chunks}}]}
     out = dr._parse({"status": 200, "headers": {}, "body": json.dumps(body)})
     assert out["ok"] and len(out["sources"]) == 10
+
+
+@pytest.mark.parametrize("text, plan", [
+    ('{"followUps": ["a", "b"], "collectionName": "Name"}', (["a", "b"], "Name")),
+    ('Here [1]:\n```json\n{"followUps": ["a"]}\n```', (["a"], "Research: q")),
+    ('{"followUps": []}', None),
+    ("null", None),
+    ("no json", None),
+])
+def test_the_follow_up_plan_is_read_or_none(text, plan):
+    dr, _ = _load(GEMINI)
+
+    class Llm:
+        json_values = staticmethod(dr.use("llm@v1").json_values)
+        NoValues = dr.use("llm@v1").NoValues
+
+        @staticmethod
+        def chat(messages, tier, tools):
+            return {"parts": [{"type": "text", "text": text}]}
+
+    got = dr._decompose(Llm, "q", "answer")
+    assert got == (plan and {"followUps": plan[0], "collectionName": plan[1]})
