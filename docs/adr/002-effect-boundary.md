@@ -43,7 +43,8 @@ the host sends `Accept: text/event-stream` unless the caller set an
 Accept; `timeout=` is a whole-request cap in seconds, default 180, or
 `{idle, total}` — a stream may go `idle` s without a chunk (the socket
 read AND write timeout, so headers and the request body are bound too;
-connect is `min(total, 30)`) and `total` s overall (checked between
+connect is `min(total, 30)`, the budget of "The connect race" below)
+and `total` s overall (checked between
 chunks, so a stream can overrun `total` by up to one `idle`), defaults
 60 / 900 (a stream with no `timeout` gets 900 / 60); the read loop also
 ends at the run's wall deadline and on the interrupt flag; every end is a `URLError`, and the total deadline's —
@@ -72,6 +73,43 @@ either honestly.
 - `ctx` is the broker handle, visible only to effect implementations:
   credential/config resolution happens here, inside the boundary —
   guest code passes tier names/handles, never key bytes.
+
+**The connect race** (`anyrt::net`, added 2026-12-11). The host's HTTP
+clients — the fetch effect and the OAuth client — open a TCP connection
+by a race over the resolved addresses (Happy Eyeballs, RFC 8305), in
+place of ureq's own connector. The cause: ureq tries the addresses one
+after another and gives each one half of the budget that is left. When
+one address family gets no answer (a router with a stale IPv6 prefix,
+an IPv4-only VPN) and the resolver sorts that family first, the other
+family gets almost no time, while curl and browsers connect.
+
+- **Order** (RFC 8305 §4): the resolver's order within each family,
+  the families alternating, the first family of the list first.
+- **Pace**: the first attempt starts at once. The next one starts
+  250 ms after the last start (RFC 8305 §5), or after half of the
+  budget that is left when that is less — a budget under 250 ms still
+  reaches the second address.
+- **A failed attempt brings the next start forward.** This rule is this
+  design's own; RFC 8305 does not have it. The RFC's floor holds over
+  it: no attempt starts within 10 ms of the one before.
+- **The first socket that connects wins.** Every other attempt closes
+  when the race ends: the race is one loop over non-blocking sockets on
+  the calling thread, so no thread and no socket outlives it.
+- **The budget bounds the whole race**, not each attempt. A socket
+  that has connected when the race looks at it wins, also when the
+  caller comes back late, past the deadline (curl does the same). At
+  the deadline the error is the timeout of the step — unless an attempt
+  failed with an answer (a refusal, no route): then it is that error,
+  as it is when every attempt failed.
+- **Logs**: each failed attempt and the winner at debug, with the
+  address; a warning, at most one in 10 minutes, when an address other
+  than the first wins — the sign of a dead address family.
+- **Limit**: ureq's resolver keeps the first 16 addresses, in the
+  resolver's order. A host with 16 or more addresses of the family
+  sorted first gives the race no address of the other family.
+- **Checks**: property tests run the race on a simulated network and
+  clock (`net::race`) and hold the rules above for any host; the
+  sockets (`net::dial`) are tested on loopback.
 
 ### 2. The broker: one pipeline for every call
 

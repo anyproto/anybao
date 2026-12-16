@@ -4,8 +4,8 @@
     "licenses/about-kernel.toml": "7e2c509b1f099b014a57b8f014bfd7cfcd7f605994455a3293f250c15fb29c33",
     "licenses/about.hbs": "5a6477fb92658777d465d9dc678d2b600fc7850f11fc9d05f66c24bf9bf657f2",
     "licenses/about.toml": "6c814523766c0c07dc422085e4a140f08213a120f7412ac4cf513eb74fedc1ce",
-    "runtime/Cargo.lock": "2535631a39e951f33fb22621a4fb97146937e89b0d9735523097d26b61fbb6bc",
-    "runtime/Cargo.toml": "8f139c2dc3f0d0cd342f19e12a8ddb094f9003f378d439ed1fb667c48b15b49b",
+    "runtime/Cargo.lock": "354041b1d5a4ac66eea81a3cb21a41b0bf0b6efcc1c2b53bb6d8ffdeaf05f0cf",
+    "runtime/Cargo.toml": "93a16ffa4b28c7cd22a92003668d7340d9658c8475d0125101d0f6c9a3f97619",
     "runtime/guest/VENDORED.md": "55a784cd63ff189c11c510c5d5c5d34365bdea230beab41909aed2bae2fe7da6"
   },
   "notices": {
@@ -13,7 +13,7 @@
     "THIRD_PARTY_NOTICES.md": "5d3bd48452943f4f2e0d3c29efa282c92a9c1a1ab250cdd19404e1ad23b6dadd",
     "licenses/KERNEL_COMPONENTS.md": "2bc6ee369350ae8e416cdd47b9e49ed93668b1c2466854b1ed7a1e82c70e22b4",
     "licenses/KERNEL_RUST_DEPENDENCIES.md": "abf02f44ebfb52247ad06ec92ed373bec31062746c5162f0eac199441fd86eb3",
-    "licenses/README.md": "553e1d70fa01582993b7b36d197e771c66860bee4bbb0bfbe9e89d0706d6bbc0",
+    "licenses/README.md": "1474ee10ef8c3a83432242704f43ad00f36d333b79a0411ae32bd6a900a5ff77",
     "licenses/RUST_DEPENDENCIES.md": "43053ef039fb6db0286b8373cc14ffbec999f100248203914926b22fcf1a49a7",
     "licenses/about-kernel.hbs": "ecd4a921b62d8d702e36018371955e071d19d5d0fa909ffdcb504c93cb052b16",
     "licenses/about-kernel.toml": "7e2c509b1f099b014a57b8f014bfd7cfcd7f605994455a3293f250c15fb29c33",
