@@ -58,13 +58,13 @@
   },
   {
     "name": "pypdf",
-    "version": "7.4.0",
-    "upstream": "https://pypi.org/pypi/pypdf/7.4.0/json",
+    "version": "7.4.1",
+    "upstream": "https://pypi.org/pypi/pypdf/7.4.1/json",
     "github": "py-pdf/pypdf",
     "artifact": {
-      "filename": "pypdf-7.4.0-py3-none-any.whl",
-      "url": "https://files.pythonhosted.org/packages/71/66/ee656e10e45e7b452921a1dacf4a76878c89885fea815f96b1b55e07ec1a/pypdf-7.4.0-py3-none-any.whl",
-      "sha256": "3a424a03c8eb7fee05a7224b74db97f117b2fadb1627bfdee0cf5b27561492e9"
+      "filename": "pypdf-7.4.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/98/7f/2652eb83be862f3486bbebd884f1a5418ee3cc8f771247348b3874548811/pypdf-7.4.1-py3-none-any.whl",
+      "sha256": "0704ea479dc0c794e559dfc90fa0855abf13b92dc3a8c67ceef09b77b822391a"
     },
     "notices": [
       "runtime/guest/licenses/pypdf-LICENSE"
