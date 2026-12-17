@@ -4,7 +4,8 @@ Bind `m = memory(c)` (c = the any@v1 module), then save through
 `m.save_with_dedup(candidate, rec)` (rec = recall@v1) — recall
 supplies lookalikes, a fast-tier judge decides merge | supersede |
 create. Raw `add` skips dedup; use only when the fact is known new.
-Reads go through recall@v1 or the brain's dataset, not here."""
+Reads go through recall@v1 or the brain's dataset, not here.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -14,9 +15,6 @@ __any_tool__ = True  # agent-callable (ADR-010 §4)
 # text or lowering confidence. accessCount bump = §4.3, ships ON.
 # Policy only — all I/O flows through the injected any@v1 client,
 # the recall@v1 object, and the llm@v1 chat.
-
-import json
-import re
 
 # Post-create mutable fields (author-only evolve allow-list,
 # docs/11-agent-memory.md) — the merge path evolves only these.
@@ -42,7 +40,8 @@ def _humble_merge(old, updates, machine):
     extraction re-sighting blurred a user-stated fact and dropped its
     confidence): machine-derived text never overwrites stored text, and
     a merge never LOWERS confidence — a duplicate sighting is
-    corroboration, not doubt. Tags/edges union instead of replace."""
+    corroboration, not doubt. Tags/edges union instead of replace.
+    """
     if machine:
         updates.pop("context", None)
         updates.pop("body", None)
@@ -68,17 +67,11 @@ def _require(fields, what):
             raise ValueError(f"{what} requires a non-empty {key!r}")
 
 
-def _first_json(text):
-    m = re.search(r"\{.*\}", text, re.DOTALL)
-    if not m:
-        raise ValueError(f"judge reply carried no JSON object: {text!r}")
-    return json.loads(m.group(0))
-
-
 class Memory:
     """Memory writes over THE brain — the bao space's (ADR-017 §0);
     memory has one home, so no space is bound. The server resolves the
-    brain (deterministic derived id) — no object id param needed."""
+    brain (deterministic derived id) — no object id param needed.
+    """
 
     def __init__(self, client, llm_chat):
         self._c = client
@@ -90,7 +83,8 @@ class Memory:
 
         `category` (lowercase slug) + `context` (one-liner) are
         required (ADR-007 §1). Returns `{"itemId": id}` — recordIds[0]
-        of the ModifyResult."""
+        of the ModifyResult.
+        """
         body = {"category": category, "context": context, **fields}
         _require(body, "memory item")
         reply = self._c.create_memory(body)
@@ -99,7 +93,8 @@ class Memory:
     @span(kind="mutator")  # noqa: F821 - guest global
     def evolve(self, item_id, **fields):
         """Evolve mutable fields (author-only; server bumps modifiedAt).
-        Fields outside the allow-list raise here — never silently sent."""
+        Fields outside the allow-list raise here — never silently sent.
+        """
         unknown = sorted(set(fields) - set(MUTABLE_FIELDS))
         if unknown:
             raise ValueError(f"immutable/unknown fields {unknown}; "
@@ -120,7 +115,8 @@ class Memory:
         """accessCount = current + 1 on recall — the memory ROI signal.
 
         Tells extracted-but-never-recalled from earning-its-keep
-        (ADR-007 §4.3; ships ON from day one)."""
+        (ADR-007 §4.3; ships ON from day one).
+        """
         new = current_count + 1
         self.evolve(item_id, accessCount=new)
         return {"itemId": item_id, "accessCount": new}
@@ -128,7 +124,8 @@ class Memory:
     def _judge(self, candidate, hits, recall):
         """The ADR-007 §2 dedup judge: hydrate the recall hits, ask the
         classify tier same-fact?, return the verdict dict. No hydrated
-        items short-circuits to create — no model call."""
+        items short-circuits to create — no model call.
+        """
         items = [r for _, r in recall.hydrate(hits)
                  if r.get("category") or r.get("context")]
         if not items:
@@ -142,8 +139,11 @@ class Memory:
         reply = self._chat(
             [{"role": "user", "parts": [{"type": "text", "text": prompt}]}],
             system=_JUDGE_SYSTEM, tier=JUDGE_TIER, tools=[])
-        verdict = _first_json(" ".join(
-            p["text"] for p in reply["parts"] if p["type"] == "text"))
+        text = " ".join(p["text"] for p in reply["parts"] if p["type"] == "text")
+        # the judge always has a verdict: no reply counts as an empty one
+        verdicts, _ = use("llm@v1").json_values(  # noqa: F821 - guest global
+            text, use("schemas@v1").memory_verdict, empty=())  # noqa: F821
+        verdict = verdicts[0]
         if verdict.get("action") not in _ACTIONS:
             raise ValueError(f"judge returned unknown action: {verdict!r}")
         return verdict
@@ -158,7 +158,8 @@ class Memory:
         scope `agent` supplies dedup candidates, the classify-tier
         judge decides merge | supersede | create (ADR-007 §2). Merge
         is a SUCCESS, not an error: `{"deduplicated": True,
-        "mergedInto", "action"}`; otherwise `{"itemId", "action"}`."""
+        "mergedInto", "action"}`; otherwise `{"itemId", "action"}`.
+        """
         _require(candidate, "dedup candidate")
         hits = recall.search(candidate["context"], scopes=["agent"])
         verdict = self._judge(candidate, hits, recall)
@@ -204,7 +205,8 @@ def memory(client, llm_chat=None):
 
     `client` is an any@v1 client (create_memory/evolve_memory/
     delete_memory); the judge's model call defaults to llm@v1 chat
-    and is injectable for tests."""
+    and is injectable for tests.
+    """
     if llm_chat is None:
         llm_chat = use("llm@v1").chat  # noqa: F821 - guest global
     return Memory(client, llm_chat)

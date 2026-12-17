@@ -5,7 +5,8 @@ work and stamps it with the tally AFTER; a failed item is counted and
 the hop goes on; a dead predecessor (no stamp) counts as unfinished
 and three in a row stop the chain; the last hop finishes the bar and
 posts the trigger:<job> summary; stop() disarms pending hops and a
-disarmed successor is never rewritten."""
+disarmed successor is never rewritten.
+"""
 
 from kernelenv import load_kernel
 from test_progress_module import FakeAny as ProgressFake
@@ -25,7 +26,8 @@ def step(item, **kw):
 
 class FakeAny(ProgressFake):
     """The progress registry fake plus the trigger anchor's
-    agent_triggers dataset (upsert / query / modify)."""
+    agent_triggers dataset (upsert / query / modify).
+    """
 
     def __init__(self, events):
         super().__init__()

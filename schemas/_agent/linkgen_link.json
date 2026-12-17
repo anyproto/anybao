@@ -1,0 +1,9 @@
+{
+  "description": "One link linkgen@v1 proposes. The edge vocabulary and the neighbor allow-list are the program's (ADR-007 §4.1).",
+  "type": "object",
+  "required": ["to", "type"],
+  "properties": {
+    "to": {"type": "string"},
+    "type": {"type": "string"}
+  }
+}

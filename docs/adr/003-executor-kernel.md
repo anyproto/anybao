@@ -120,6 +120,13 @@ carries `PR_SET_PDEATHSIG` for a serve that dies without `stop()`.
 The setters (stop words in the chat, the control API's `POST
 /break/<chat>`, the soft-break grace escalation) are ADR-005 §3's.
 
+**`sleep` ends with the run (amendment 2026-12-17).** The `sleep`
+effect is a blocking host call too: it watches the run's wall deadline
+and the interrupt flag, and returns early on either. A cut sleep
+records `{slept: <elapsed seconds>, cut: true}`, and the guest traps
+at its next epoch tick. A sleep that runs in full keeps the shape
+`{slept: <requested>}`. The cap of 300 s per call stays.
+
 ### 3. Kernel semantics: the persistent namespace
 
 - Top-level assignments, `def`/`class`, and imports **persist across
@@ -363,6 +370,18 @@ something is off), now backed by the log instead of a parallel store.
 Defaults config-injected (ADR-002 policy rule); every limit hit is
 recorded (a `cell.interrupted` marker in the trace via the cell's
 terminal record) and surfaces as `CellResult.interrupted` + `error`.
+
+**Limits are typed (amendment 2026-12-17, ADR-005 §3 run limits).**
+The epoch callback returns a `RunLimit` (`Timeout` / `Interrupted`)
+on the wasmtime error's chain, and the runner's `limit_error` names
+the limit on the cell's terminal record: `FuelExhausted` (out of
+fuel), `RunTimeout` (the run's wall budget, `RUN_TIMEOUT_S` = 1200 s
+in serve), `Interrupted` (the hard break). The first two messages
+teach the recovery: smaller chunks, or a fresh run that writes as it
+goes. Any other trap keeps its root cause as `message` and the wasm
+backtrace as `detail` — a backtrace names the instruction the trap
+landed on, never why the engine stopped (a timeout reads as
+`cabi_realloc` under a host effect).
 
 **Metrics are first-class (review 2026-07-07)** — sobek could measure
 none of this; wasmtime measures all of it for free, so every cell's

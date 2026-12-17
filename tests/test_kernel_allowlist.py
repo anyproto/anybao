@@ -4,7 +4,8 @@ module exposes its pure surface and refuses its ambient part, every
 refused name fails with the pointer that names where the capability
 lives. Host-side CPython under the kernel's curated builtins — the
 same gate the wasm guest applies (the wasm-level determinism of the
-archive modules is `runner::allowlist_tests`)."""
+archive modules is `runner::allowlist_tests`).
+"""
 
 import pytest
 from kernelenv import load_kernel
@@ -15,6 +16,18 @@ def guest_exec(src):
     ns = {"__builtins__": app._SAFE_BUILTINS}
     exec(src, ns)
     return ns
+
+
+def test_locals_and_vars_read_the_frame_they_are_called_in():
+    ns = guest_exec("def f(x):\n    y = x + 1\n    return locals(), vars()\n"
+                    "class A: pass\na = A()\na.b = 1\ngot = f(1), vars(a)")
+    assert ns["got"] == (({"x": 1, "y": 2}, {"x": 1, "y": 2}), {"b": 1})
+
+
+@pytest.mark.parametrize("name", ["globals", "eval", "exec", "compile", "open", "input"])
+def test_an_excluded_builtin_is_not_there(name):
+    with pytest.raises(NameError):
+        guest_exec(name)
 
 
 # every tier-1 entry of the table, with one line of real use each

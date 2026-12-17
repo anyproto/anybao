@@ -9,7 +9,8 @@ incident; the verify / soak ladder widens to the job's own cadence and waits
 while an enable_job repair has not had its run; self-heal leaves `verified`
 absent; escalation cards only where the hub has `cards`; batched, cooled-down
 notices under the `bao` name; the daily report over the last 24 h only. The
-mutation checks at the end delete each guard and watch its test fail."""
+mutation checks at the end delete each guard and watch its test fail.
+"""
 
 import time
 
@@ -97,7 +98,8 @@ def brain_status(datasets=None):
 class World(FakeSpace):
     """Bao's space with a healthy brain in it: every job ran a minute ago, mail
     synced ten minutes ago, the lists and tiers in place, and the caretaker
-    has ticked every 15 min since the device came up a day ago."""
+    has ticked every 15 min since the device came up a day ago.
+    """
 
     def __init__(self):
         super().__init__(BAO)
@@ -176,7 +178,8 @@ def caretaker_args():
 class Rig:
     """One kernel over one world, a clock, and the runtime's bookkeeping: before
     each run every cron job not in `frozen` ran a minute ago and mail synced ten
-    minutes ago, unless `fresh=False`. `tick()` is one caretaker cadence on."""
+    minutes ago, unless `fresh=False`. `tick()` is one caretaker cadence on.
+    """
 
     def __init__(self, world=None, cfg=None, source=None):
         self.world = world or World()
@@ -559,7 +562,8 @@ def test_uptime_since_follows_the_caretakers_own_ticks_and_cadence():
 def test_a_restart_grades_nothing_overdue_before_the_jobs_first_run():
     """The facts job (6 h) last ran 5 h before the device went down for an hour.
     The runtime re-arms it at boot + 6 h; the caretaker waits two cadences and
-    the grace from the boot before it calls the job overdue."""
+    the grace from the boot before it calls the job overdue.
+    """
     rig = Rig()
     rig.frozen.add("brain-facts")
     rig.world.trigger("brain-facts")["lastRunAt"] = T0 - 5 * 3600
@@ -837,7 +841,8 @@ def test_a_dirty_tick_during_the_soak_escalates():
 
 def test_enable_job_verifies_after_the_jobs_own_run_not_at_fifteen_minutes():
     """A 6 h job the runtime stopped keeps `auto_disabled` on its record until its
-    next own run. The repair is pending until then: no escalation at +15 min."""
+    next own run. The repair is pending until then: no escalation at +15 min.
+    """
     rig = Rig()
     rig.frozen.add("brain-facts")
     rig.fail_job("brain-facts", 3, stopped=True)

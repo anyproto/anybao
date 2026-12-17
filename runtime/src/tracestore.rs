@@ -206,6 +206,7 @@ pub fn validate_records(records: Vec<Value>, what: &str) -> anyhow::Result<Vec<V
 // --- the any local-store backend (ADR-023) -----------------------------------
 
 use crate::anyapi::Client;
+use crate::retention::{self, Ask, Got, Sweep};
 use std::sync::Arc;
 
 pub const RECORDS_COLL: &str = "trace_records";
@@ -362,6 +363,24 @@ fn interrupted(stop: &AtomicBool) -> anyhow::Result<()> {
         anyhow::bail!("sweep stopped for shutdown");
     }
     Ok(())
+}
+
+/// Run one blob sweep to its end: `answer` does what the machine asks
+/// and says how many blobs went. Shutdown is checked before each ask.
+fn drive(
+    mut sweep: Sweep,
+    stop: &AtomicBool,
+    answer: impl Fn(Ask) -> anyhow::Result<(Got, u64)>,
+) -> anyhow::Result<u64> {
+    let mut swept = 0;
+    let mut ask = sweep.step(Got::Start);
+    while ask != Ask::Done {
+        interrupted(stop)?;
+        let (got, n) = answer(ask)?;
+        swept += n;
+        ask = sweep.step(got);
+    }
+    Ok(swept)
 }
 
 /// Integral f64 → i64 everywhere in a value (|x| < 2^53, exact).
@@ -526,7 +545,9 @@ impl AnyTraceStore {
     }
 
     fn blob_doc(hash: &str, data: &str) -> Value {
-        json!({"id": hash, "bytes": data.len(), "data": data})
+        // `at`: the last store of these bytes (the upsert renews it) —
+        // the sweep's grace period counts from it (ADR-023 §6)
+        json!({"id": hash, "bytes": data.len(), "data": data, "at": now_s()})
     }
 
     /// Every document `filter` matches, in `id` order. Readers that
@@ -721,6 +742,7 @@ impl TraceStore for AnyTraceStore {
         stop: &AtomicBool,
     ) -> anyhow::Result<usize> {
         let sweep = Instant::now();
+        let now = now_s();
         let mut phases: Vec<String> = Vec::new();
         let mut phase = Instant::now();
         let mut lap = |label: &str, phase: &mut Instant| {
@@ -802,42 +824,66 @@ impl TraceStore for AnyTraceStore {
             }
         }
         lap(&format!("delete/{txs} txs"), &mut phase);
-        // blobs no surviving record references — refs and ids only,
-        // never a body
-        let live = self.query_proj(
-            &self.records,
-            json!({"$or": [{"input.__blob": {"$exists": true}}, {"output.__blob": {"$exists": true}}]}),
-            json!({"input.__blob": 1, "output.__blob": 1}),
-            Some(stop),
-        )?;
-        let keep: std::collections::BTreeSet<String> = Self::blob_refs(&live).into_iter().collect();
-        let all = self.query_proj(&self.blobs, json!({}), json!({"bytes": 1}), Some(stop))?;
-        let dead: Vec<String> = all
-            .iter()
-            .filter_map(|b| b["id"].as_str())
-            .filter(|h| !keep.contains(*h))
-            .map(str::to_string)
-            .collect();
-        for chunk in dead.chunks(500) {
-            interrupted(stop)?;
-            self.client.local_delete(&self.blobs, Some(chunk), None)?;
+        // blobs no surviving record names: the machine decides, this
+        // end reads and deletes — refs, ids and stamps, never a body
+        let swept = drive(Sweep::new(now, retention::GRACE_S), stop, |ask| {
+            Ok(match ask {
+                Ask::Named => {
+                    let live = self.query_proj(
+                        &self.records,
+                        json!({"$or": [{"input.__blob": {"$exists": true}}, {"output.__blob": {"$exists": true}}]}),
+                        json!({"input.__blob": 1, "output.__blob": 1}),
+                        Some(stop),
+                    )?;
+                    (Got::Named(Self::blob_refs(&live).into_iter().collect()), 0)
+                }
+                Ask::Stored => {
+                    let all =
+                        self.query_proj(&self.blobs, json!({}), json!({"at": 1}), Some(stop))?;
+                    let stored = all
+                        .iter()
+                        .filter_map(|b| Some((b["id"].as_str()?.to_string(), b["at"].as_f64())));
+                    (Got::Stored(stored.collect()), 0)
+                }
+                Ask::Delete { hashes, now } => {
+                    let filter = retention::delete_filter(&hashes, now, retention::GRACE_S);
+                    let n = self.client.local_delete(&self.blobs, None, Some(&filter))?;
+                    (Got::Deleted, n)
+                }
+                Ask::Done => (Got::Deleted, 0),
+            })
+        })?;
+        if swept > 0 {
+            tracing::info!("trace retention: {swept} text blobs swept");
         }
         lap("text blobs", &mut phase);
         // raw blobs no surviving record lists in `blobs` (ADR-026 §6)
         if let Some(dir) = &self.blob_dir {
-            let listed = self.query_proj(
-                &self.records,
-                json!({"blobs": {"$exists": true}}),
-                json!({"blobs": 1}),
-                Some(stop),
-            )?;
-            let keep: std::collections::BTreeSet<String> = listed
-                .iter()
-                .filter_map(|r| r["blobs"].as_array())
-                .flatten()
-                .filter_map(|h| h.as_str().map(str::to_string))
-                .collect();
-            let swept = dir.sweep(&keep)?;
+            let swept = drive(Sweep::new(now, retention::GRACE_S), stop, |ask| {
+                Ok(match ask {
+                    Ask::Named => {
+                        let listed = self.query_proj(
+                            &self.records,
+                            json!({"blobs": {"$exists": true}}),
+                            json!({"blobs": 1}),
+                            Some(stop),
+                        )?;
+                        let named = listed
+                            .iter()
+                            .filter_map(|r| r["blobs"].as_array())
+                            .flatten()
+                            .filter_map(|h| h.as_str().map(str::to_string));
+                        (Got::Named(named.collect()), 0)
+                    }
+                    Ask::Stored => (Got::Stored(dir.stored()?), 0),
+                    Ask::Delete { hashes, now } => {
+                        let n = dir.remove_old(&hashes, now, retention::GRACE_S);
+                        (Got::Deleted, n)
+                    }
+                    Ask::Done => (Got::Deleted, 0),
+                })
+            })?;
+            dir.remove_old_temps(now, retention::GRACE_S)?;
             if swept > 0 {
                 tracing::info!("trace retention: {swept} raw blobs swept");
             }
@@ -1558,10 +1604,35 @@ mod live {
         let err = store.load("run_live1").unwrap_err().to_string();
         assert!(err.contains("expired"), "{err}");
         assert!(store.list().unwrap().iter().any(|m| m.id == "run_live1"));
-        let blobs = client
-            .local_query(&Client::local_coll(&space, BLOBS_COLL), &json!({}))
+        // no record names the blob any more, and it is new: it stays
+        let coll = Client::local_coll(&space, BLOBS_COLL);
+        let blobs = client.local_query(&coll, &json!({})).unwrap();
+        let doc = blobs["records"][0].clone();
+        assert!(doc["at"].as_f64().unwrap() > 0.0, "{blobs}");
+        // an old one goes with the next sweep that expires a run, and so
+        // does a document from before the stamp; a new one is refused by
+        // the delete itself
+        let old = now_s() - retention::GRACE_S - 1.0;
+        let docs = [
+            json!({"id": "old", "bytes": 1, "data": "x", "at": old}),
+            json!({"id": "unstamped", "bytes": 1, "data": "x"}),
+        ];
+        client.local_upsert(&coll, &docs).unwrap();
+        let mut w3 = crate::trace::TraceWriter::new(json!({"id": "run_live3", "program": "p@v1"}));
+        w3.stream_to(&store).unwrap();
+        w3.dump(&store).unwrap();
+        let hash = doc["id"].as_str().unwrap().to_string();
+        let filter =
+            retention::delete_filter(std::slice::from_ref(&hash), now_s(), retention::GRACE_S);
+        assert_eq!(client.local_delete(&coll, None, Some(&filter)).unwrap(), 0);
+        let n = store
+            .expire("chat@v1", None, None, Some(1), &AtomicBool::new(false))
             .unwrap();
-        assert_eq!(blobs["records"].as_array().unwrap().len(), 0, "{blobs}");
+        assert_eq!(n, 1);
+        let blobs = client.local_query(&coll, &json!({})).unwrap();
+        let left: Vec<_> = blobs["records"].as_array().unwrap().iter().collect();
+        assert_eq!(left.len(), 1, "{blobs}");
+        assert_eq!(left[0]["id"], json!(hash));
         assert_eq!(
             store
                 .expire(

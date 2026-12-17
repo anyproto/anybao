@@ -242,6 +242,29 @@ the phase durations (age, size, delete and its transaction count, text
 blobs, raw blobs), so a slow phase is read from `agent.log`, not
 inferred from a goroutine dump.
 
+**The blob sweep is a pure state machine** (amendment 2026-12-15). A
+run stores a blob first and the record that names it later, and the
+sweep reads the records, reads the blobs and deletes in separate
+steps. The sweep had no age check, so it could delete the blob of a
+run in progress. `retention::Sweep` now decides the order of the steps
+and the blobs to delete, with no I/O; `tracestore.rs` drives one over
+`trace_blobs` and one over the raw blob directory. Two rules:
+
+1. A blob stored less than 24 hours ago stays. Every store renews the
+   stamp: `at` on a `trace_blobs` document, the mtime of a raw file. A
+   document without `at` is from before this amendment and counts as
+   old. The rule assumes that no run lasts 24 hours (serve's limit is
+   20 minutes).
+2. The delete tests the age again, in one step with the delete: a
+   filter delete (one server write transaction) for the text blobs, a
+   lock shared with the writers of the process for the raw files. A run
+   can store an old blob again after the sweep read its age.
+
+Property tests drive this same machine against a world of runs that
+store, flush, end and expire in any order: no order loses a blob that
+a kept run names, and a blob that no run names goes in the end. Two
+faulty designs, one without each rule, must fail the same search.
+
 ### 7. CLI and tooling
 
 `anyrt trace ls/show/follow/stats` read a server's local store

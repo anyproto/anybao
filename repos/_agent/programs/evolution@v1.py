@@ -12,8 +12,6 @@ skipped. Cursor = agent_job_state record on the brain object. args:
 {space, batch?, tier?} — the brain resolves itself (ADR-017).
 """
 
-import json
-
 BATCH = 20
 TIER = "classify"
 STATE_DATASET = "agent_job_state"
@@ -24,16 +22,6 @@ _SYSTEM = (
     "linked to neighbors. Keep the fact identical — only sharpen wording "
     "and tags using the neighbor context. Reply ONLY JSON: "
     '{"context": "<one-line>", "tags": ["..."]} or null if no improvement.')
-
-
-def _first_json(text):
-    text = text.strip()
-    if text.lower().startswith("null"):
-        return None
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end <= start:
-        raise ValueError(f"evolution reply carried no JSON object: {text[:200]!r}")
-    return json.loads(text[start:end + 1])
 
 
 def _state(c, space, brain):
@@ -53,11 +41,13 @@ def refresh(item, neighbors, tier):
              for n in neighbors]
     prompt = (f"ITEM: [{item.get('category')}] {item.get('context')}\n"
               f"tags: {item.get('tags') or []}\n\nNEIGHBORS:\n" + "\n".join(lines))
-    reply = use("llm@v1").chat(  # noqa: F821 - guest global
+    llm = use("llm@v1")  # noqa: F821 - guest global
+    reply = llm.chat(
         [{"role": "user", "parts": [{"type": "text", "text": prompt}]}],
         system=_SYSTEM, tier=tier, tools=[])
-    return _first_json(" ".join(p["text"] for p in reply["parts"]
-                                if p["type"] == "text"))
+    text = " ".join(p["text"] for p in reply["parts"] if p["type"] == "text")
+    values, _ = llm.json_values(text, use("schemas@v1").evolution_update)  # noqa: F821
+    return values[0] if values else None
 
 
 def main(args):

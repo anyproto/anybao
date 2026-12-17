@@ -153,7 +153,8 @@ def main(args):
 
 def bao_space_id(addr, name):
     """The serve's home space on `addr` — its local store holds the
-    traces (ADR-023 §1). A raw id passes through."""
+    traces (ADR-023 §1). A raw id passes through.
+    """
     if "." in name:
         return name
     with urllib.request.urlopen(f"{addr}/v1/spaces", timeout=10) as r:
@@ -170,7 +171,8 @@ def anyrt_run(programs, name, args_obj, rig):
     traces, secrets} — the JSON config names `bao.space`, so the run's
     trace (and the reader's `effects.*`) land in / read the serve's
     store; `secrets` is the serve's --secrets-file (the judge's LLM
-    key — `run` reads no env)."""
+    key — `run` reads no env).
+    """
     cmd = [str(ANYRT), "run", name, "--programs", str(programs),
            "--addr", rig["addr"], "--config", str(rig["config"]),
            "--traces-dir", str(rig["traces"]),
@@ -188,7 +190,8 @@ def anyrt_run(programs, name, args_obj, rig):
 
 def wait_for_run(programs, rig, before, question, timeout_s):
     """Metrics + transcript of the new TOOLCALLER run, polled from the
-    store through the reader program until it is listed (= finished)."""
+    store through the reader program until it is listed (= finished).
+    """
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         m = anyrt_run(programs, "evalread@v1",

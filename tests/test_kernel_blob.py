@@ -3,7 +3,8 @@ whose body the host classified as bytes carries a Blob; `bytes(b)` /
 `read(n)` cross as `blob.read`, `blob.from_bytes` and a `tempfile`
 writer as `blob.put`; a Blob rides effect payloads and span inputs as
 its ref. Runs the REAL kernel via kernelenv — the only fake is the
-effect boundary."""
+effect boundary.
+"""
 
 import base64
 

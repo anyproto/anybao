@@ -20,10 +20,12 @@ unchanged in a release archive.
 
 ## Rust dependency updates
 
-Install the pinned generator, then regenerate the runtime notices:
+The flake's dev shell (`nix develop`) provides the pinned generator,
+cargo-about 0.9.2. Without nix, install it with the first line. Then
+regenerate the runtime notices:
 
 ```sh
-cargo install cargo-about --version 0.9.2 --locked
+cargo install cargo-about --version 0.9.2 --locked   # only without nix
 cargo-about generate --locked --all-features --fail \
   --manifest-path runtime/Cargo.toml --config licenses/about.toml \
   --output-file licenses/RUST_DEPENDENCIES.md licenses/about.hbs
@@ -44,6 +46,14 @@ licenses. Use `about-kernel.toml` and `about-kernel.hbs` to regenerate
 with its unchanged Cargo.lock. Check for missing manifest licenses and
 for new native or standard-library components; a Cargo inventory alone
 does not cover the Python/WASI payload.
+
+Run `make vendored-check` (network) to see drift from the recorded
+wheels, newer releases, and the advisories that cover the pinned
+versions: from OSV, and from the repository in the record's `github`
+field (null when the project is not on GitHub). `vendored-check.yml`
+runs the same check on every pull request; it is not required, so red
+does not block a merge. `release.yml` stops on a finding; run the check before
+you tag. The comment at the top of that file has the escape hatch.
 
 For vendored packages, copy the original upstream license files as well
 as the code. Update `runtime/guest/VENDORED.md` and

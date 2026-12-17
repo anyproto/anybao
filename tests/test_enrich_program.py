@@ -7,7 +7,8 @@ boundary; what is pinned here is the mechanical contract: block
 citation + hallucination filtering, grounding exclusions, action→item
 mapping (conflict demoted, redundant dropped, empty fields skipped),
 provenance urls, the userspace-store ensure, and the deterministic
-client-side apply (grouped mints, property sets, hub-joined facts)."""
+client-side apply (grouped mints, property sets, hub-joined facts).
+"""
 
 import json
 
@@ -16,7 +17,8 @@ from kernelenv import load_kernel
 
 class FakeGuest:
     """One object answering the any@v1 client + llm@v1 chat + effect
-    surface the enrich program uses."""
+    surface the enrich program uses.
+    """
 
     def __init__(self, *, blocks=(), hits=(), types=(), objects=(),
                  hubs=(), proposal_items=(), llm_texts=()):
@@ -176,7 +178,8 @@ def test_kernel_import_allowlist_enforced():
     """The point of kernel-fidelity: imports outside the tier-1
     allowlist must fail at load, as in the wasm guest — while allowed
     pure-stdlib modules (contextlib since ADR-002 §4, 2026-07-22)
-    pass."""
+    pass.
+    """
     fake = happy_fake()
     app = load_kernel(effect=fake.effect, any_client=fake,
                       llm_chat=fake.chat)
@@ -289,22 +292,36 @@ def test_analyze_raw_transcript_skips_block_validation():
     assert out["units"][0]["sourceBlocks"] == ["b1", "bogus"]
 
 
-def test_parse_tolerates_fences_prose_and_bad_escapes():
-    parse = load(happy_fake())._parse
-    assert parse('```json\n[{"a": 1}]\n```') == [{"a": 1}]
-    assert parse('Here you go: {"a": 1} hope that helps') == {"a": 1}
-    assert parse('["snake\\_case"]') == ["snake_case"]  # illegal \_ repaired
-    assert parse("no json") is None and parse("") is None
+def test_extract_reads_a_fenced_reply_with_prose_and_bad_escapes():
+    fake = happy_fake()
+    fake.llm_texts = [
+        'Units [3]:\n```json\n[{"id": "u1", "statement": "snake\\_case"}]\n```\nDone.',
+        '[{"unitId": "u1", "outcome": "new"}]']
+    out = load(fake).analyze("s1", {"transcriptId": "tr1"})
+    assert [u["statement"] for u in out["units"]] == ["snake_case"]   # illegal \\_ repaired
+    assert out["rejected"] == 0 and len(fake.llm_calls) == 2
 
 
-def test_parse_salvages_a_length_truncated_array():
-    """A stop="length" reply cuts the unit array mid-element (the live
-    daily-standup failure); the parser drops the incomplete tail
-    instead of failing closed. Truncated non-arrays still return None."""
-    parse = load(happy_fake())._parse
-    cut = '```json\n[{"id":"u1","statement":"done"},{"id":"u2","state'
-    assert parse(cut) == [{"id": "u1", "statement": "done"}]
-    assert parse('{"actions": [{"unitId": "u1"') is None
+def test_a_length_truncated_reply_keeps_the_whole_items_and_says_so():
+    """A stop="length" reply cuts the array mid-element (the live
+    daily-standup failure): the cut element is dropped and counted.
+    """
+    fake = happy_fake()
+    fake.llm_texts = [
+        '```json\n[{"id":"u1","statement":"done"},{"id":"u2","state',
+        '[{"unitId": "u1", "outcome": "new"}, {"unitId": "u2", "update": {"kind": null}, "out']
+    out = load(fake).analyze("s1", {"transcriptId": "tr1"})
+    assert [u["id"] for u in out["units"]] == ["u1"]
+    assert [a["unitId"] for a in out["actions"]] == ["u1"]
+    assert out["rejected"] == 3     # the cut unit, the cut action and its fragment
+
+
+def test_an_unreadable_reconcile_reply_is_an_error_not_an_empty_draft():
+    fake = happy_fake()
+    fake.llm_texts = [json.dumps(EXTRACT), "Everything is already known."]
+    out = load(fake).propose("s1", "tr1")
+    assert out["ok"] is False and "no usable item" in out["error"]
+    assert not fake.created and not fake.modifies
 
 
 def test_missing_inputs_error_without_side_effects():
@@ -367,7 +384,8 @@ def test_apply_is_deterministic_and_hub_joined():
 
 def test_apply_total_failure_keeps_proposal():
     """When EVERY item fails, the proposal must survive — it is the only
-    copy of the reviewed items (the 2026-08-21 arst run lost all 20)."""
+    copy of the reviewed items (the 2026-08-21 arst run lost all 20).
+    """
     fake = happy_fake()
     fake.proposal_items = [
         {"id": "i1", "text": "orphan one", "outcome": "new"},

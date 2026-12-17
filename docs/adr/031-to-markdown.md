@@ -98,7 +98,12 @@ y — and the passes run over the converted pages, in order:
    consecutive items form one list.
 5. **Form fields** — AcroForm values (`get_fields`) with a value
    append as a `Fields` list on a call starting at page 1; `fields`
-   counts them.
+   counts them. *Amended 2026-12-15:* a signature field becomes one
+   line (signer, date and reason when the file states them, always
+   "signature not verified"), a multi-select its values joined by
+   commas; any other non-text value is skipped. Every value used to go
+   through `str()`, which wrote the signature blob, 50–145 kB, into the
+   markdown of each signed PDF.
 
 Tables come through as their cell text in reading order; images are
 ignored. Diagram text set at heading sizes can still surface as

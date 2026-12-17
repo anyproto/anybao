@@ -3,7 +3,8 @@ REAL guest kernel (kernelenv): `http.post` and `config.get` are the
 only fakes. A scripted MCP server answers in JSON or SSE, issues a
 session, forgets it on demand, pages its catalogue and reports
 tool-level and JSON-RPC errors — the wire shapes bao will meet behind
-the browser relay and any other streamable-HTTP server."""
+the browser relay and any other streamable-HTTP server.
+"""
 
 import json
 
@@ -21,7 +22,8 @@ TOOLS = [{"name": "read_page", "description": "Markdown of a granted tab.",
 
 class ScriptedMcp:
     """An MCP server behind the http.post effect: records every request
-    (payload as the guest sent it) and answers by method."""
+    (payload as the guest sent it) and answers by method.
+    """
 
     def __init__(self, sse=False, session="sess-1", page=False, instructions=None):
         self.sse = sse
@@ -305,7 +307,8 @@ def test_servers_lists_rows_without_key_values():
 
 def test_initialize_instructions_fill_an_empty_description_once():
     """ADR-032 §2: the first sentence of `instructions`, clipped to 160,
-    lands in the row's `description` when the row has none."""
+    lands in the row's `description` when the row has none.
+    """
     rows = {"mcp.server.t": dict(ROW)}
     srv = ScriptedMcp(instructions="Echoes what you send, and tells the time.\n\n"
                                    "Use echo for text. Use now for the clock.")

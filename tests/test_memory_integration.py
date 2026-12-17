@@ -1,7 +1,8 @@
 """Memory-facade integration tests against a real any server
 (`-m integration`). Pins the write wire contract the fakes can't: a real
 create → evolve → bump_access round-trip read back through the brain's
-`agent_memory_items` dataset."""
+`agent_memory_items` dataset.
+"""
 
 import pytest
 

@@ -106,7 +106,8 @@ class model_failed(Exception):
     """The provider failed one model call: llm@v1's LlmError, or an
     EffectError — a timeout, a refused connection, a missing secret.
     `calls` counts the model calls the extraction made, the failed one
-    included, so a caller's call budget can charge what was spent."""
+    included, so a caller's call budget can charge what was spent.
+    """
 
     calls = 1
 
@@ -179,7 +180,8 @@ def _is_sent(row, box_addr):
 
 def _readable(row, box_addr, excl, block):
     """True when a sent message may go to the model: not under a blocklisted
-    label, and to nobody the exclusion list or the blocklist keeps out."""
+    label, and to nobody the exclusion list or the blocklist keeps out.
+    """
     if kit.labelled_out(row, block):
         return False
     recipients = [a for _, a in kit.addresses(row.get("to"), row.get("cc")) if a != box_addr]
@@ -189,7 +191,8 @@ def _readable(row, box_addr, excl, block):
 def extracted(space, hub, dataset, links):
     """The `source` links among `links` that already have a promise record:
     not re-extracted, so a re-run cannot mint a second quote for the same
-    message. Public: the chat scan asks it about its own messages too."""
+    message. Public: the chat scan asks it about its own messages too.
+    """
     if not links:
         return set()
     rows = _any.query(space, hub, dataset, filter={"source": {"$in": links}}, limit=len(links))
@@ -203,7 +206,8 @@ def _count(stats, key, n=1):
 
 def _model(fn, *args, **kwargs):
     """One model call; any provider failure is model_failed, so it never reads
-    as "no commitments"."""
+    as "no commitments".
+    """
     try:
         return fn(*args, **kwargs)
     except (llm.LlmError, EffectError) as e:  # noqa: F821 - guest global
@@ -213,7 +217,8 @@ def _model(fn, *args, **kwargs):
 def _ask(body, gate, tier, stats):
     """(the model's raw items — [] when the judge says no, None when
     unparsable twice), model calls made. Raises model_failed, its `calls`
-    the calls made up to and including the one that failed."""
+    the calls made up to and including the one that failed.
+    """
     used = 0
     try:
         if gate:
@@ -243,7 +248,8 @@ def _ask(body, gate, tier, stats):
 
 def _grounded(body, items, stats):
     """The items whose quote is a verbatim substring of `body`, within length,
-    once each → [{quote, due}]; every drop counted by reason."""
+    once each → [{quote, due}]; every drop counted by reason.
+    """
     norm = kit.normalize_ws(body)
     out, seen = [], set()
     for it in items:
@@ -277,7 +283,8 @@ def extract(text, tier=TIER, gate=None, stats=None):
     judge is configured. The caller checks the consent
     (kit.model_allowed()) first. Raises model_failed, whose `calls` is
     what was spent (the failed call included); `stats` gets the promise
-    job's counters."""
+    job's counters.
+    """
     if gate is None:
         gate = bool(llm.judge_available())
     items, used = _ask(text, gate, tier, stats)
@@ -330,7 +337,8 @@ def _unwritten(space, hub, dataset, records):
 
 def _write(space, hub, dataset, records):
     """Write the new records → how many landed; a refusal fails the run,
-    except a deleted id, which is the user's answer."""
+    except a deleted id, which is the user's answer.
+    """
     records = _unwritten(space, hub, dataset, records) if records else []
     if not records:
         return 0
@@ -349,7 +357,8 @@ def _close_completed(space, hub, datasets):
     """Mark done the open promises whose task the user completed.
 
     The tasks are found by the ids the promises hold, wherever they are filed:
-    a task made from the Promises view is not filed under brain_task."""
+    a task made from the Promises view is not filed under brain_task.
+    """
     rows = _any.query(space, hub, datasets["promises"], filter={"status": "open"}, limit=500)
     linked = sorted({r["taskId"] for r in rows if r.get("taskId")})
     if not linked:

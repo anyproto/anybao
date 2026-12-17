@@ -6,7 +6,8 @@ full description, issue comments; writes: create_issue, update_issue,
 create_comment; gql() is the raw escape hatch. Methods return {ok, ...}
 or {ok: False, error} with actionable messages — a missing/rejected API
 key explains how to connect, never a traceback. Linear mutations need
-UUIDs, not "ENG-123" — fetch the issue/state/user first."""
+UUIDs, not "ENG-123" — fetch the issue/state/user first.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -57,7 +58,8 @@ def _gql(query, variables):
     """One POST to the GraphQL endpoint → {ok, data} | {ok: False, error,
     status?}. Inspects BOTH the HTTP status AND body.errors — Linear
     (like most GraphQL servers) returns HTTP 200 with an `errors[]`
-    array for many failures."""
+    array for many failures.
+    """
     try:
         resp = http.post(_ENDPOINT, json={"query": query, "variables": variables or {}},  # noqa: F821
                          timeout=_TIMEOUT_S, credential=_CRED)
@@ -88,7 +90,8 @@ def _gql(query, variables):
 def _errors_text(errors):
     """GraphQL errors[] → one short human line per error. Linear puts
     the readable sentence in extensions.userPresentableMessage; fall
-    back to `message`, then to the raw dump."""
+    back to `message`, then to the raw dump.
+    """
     parts = []
     for e in errors if isinstance(errors, list) else []:
         if not isinstance(e, dict):
@@ -154,7 +157,8 @@ def list_issues(first=None, after=None, updated_after=None):
     `updated_after` (ISO-8601) makes it incremental: only updatedAt >= it.
 
     Returns `{ok, issues, hasNextPage, endCursor}` — pass
-    `after=endCursor` to page. Issue shape as my_issues."""
+    `after=endCursor` to page. Issue shape as my_issues.
+    """
     variables = {"first": _clamp_first(first), "after": after}
     if updated_after:
         variables["since"] = updated_after
@@ -257,7 +261,8 @@ def get_issue(id):
 
     `id` accepts the issue UUID or its identifier (e.g. "ENG-123").
 
-    Returns `{ok, issue}`."""
+    Returns `{ok, issue}`.
+    """
     if not id or not isinstance(id, str):
         return {"ok": False, "error": "id is required"}
     q = "query GetIssue($id: String!) { issue(id: $id) { " + _ISSUE_FIELDS_FULL + " } }"
@@ -304,7 +309,8 @@ def create_issue(team_id, title, description=None, state_id=None,
     `state_id` / `assignee_id` are UUIDs (list_states / list_users); `priority`
     is Linear's 0-4 scale (0 none, 1 urgent … 4 low).
 
-    Returns `{ok, issue}` (full detail incl. identifier + url)."""
+    Returns `{ok, issue}` (full detail incl. identifier + url).
+    """
     if not team_id or not isinstance(team_id, str):
         return {"ok": False, "error": "team_id is required (the team's UUID, "
                                       "from list_teams)"}
@@ -381,7 +387,8 @@ def create_comment(issue_id, body):
     `issue_id` is the issue's UUID; `body` is Markdown.
 
     Returns `{ok, comment: {id, body, createdAt, updatedAt, url,
-    user}}`."""
+    user}}`.
+    """
     if not issue_id or not isinstance(issue_id, str):
         return {"ok": False, "error": "issue_id is required (the issue's UUID)"}
     if not body or not isinstance(body, str):

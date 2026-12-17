@@ -40,7 +40,8 @@ def score_floor(reply, policy):
     """The floor a hit's score must clear, read off the search reply;
     None = this reply injects nothing. Only a hybrid reply has a fixed
     scale: BM25 and cosine (the embedder is absent, loading or failing)
-    have no floor that holds across queries."""
+    have no floor that holds across queries.
+    """
     if reply.get("mode") != "hybrid":
         return None
     scale = reply.get("scoreScale")
@@ -61,7 +62,8 @@ _OFFSET = []   # the host's zone, read once per run (ADR-019 §8)
 
 def _date(ts):
     """Calendar date of an instant (or seconds) in the host's zone;
-    zero/missing/unreadable → "undated"."""
+    zero/missing/unreadable → "undated".
+    """
     if not ts or ts_s(ts) is None:  # noqa: F821 - guest global
         return "undated"
     if not _OFFSET:
@@ -93,7 +95,8 @@ def first_turn(client, space, hit, rec):
     """The oldest TURN seq a chunk covers. A level-1 chunk says it in
     `fromSeq`; a higher level's `fromSeq` is a child chunk seq (ADR-006
     §2), so the walk follows the first child down to level 1. None when
-    a child is missing: the span is unknown."""
+    a child is missing: the span is unknown.
+    """
     seq, level = rec.get("fromSeq"), rec.get("level", 1)
     while level > 1 and seq is not None:
         level -= 1
@@ -108,7 +111,8 @@ def covered_by_boot(rec, dataset, boot_min_seq, first_turn_seq=None):
     chunk fully inside it, is already visible at full resolution.
     `first_turn_seq` is the chunk's oldest turn (`first_turn`); without
     it a level-1 chunk falls back to its own `fromSeq`, and a higher
-    level, whose span is then unknown, counts as not covered."""
+    level, whose span is then unknown, counts as not covered.
+    """
     if boot_min_seq is None:
         return False
     if dataset == "agent_turns":
@@ -128,7 +132,8 @@ def frame_messages(query, memory_lines, history_lines):
     the model apologizes for it (seen live, 2026-08-11). The result
     inlines the digest; no values.get stub — nothing is stored under
     this cell id, and a fabricated handle would be its own faulty
-    signal."""
+    signal.
+    """
     sections = []
     if memory_lines:
         sections.append("Memories:\n" + "\n".join(memory_lines))
@@ -161,7 +166,8 @@ def plan(client, space, user_text, boot_min_seq=None, policy=None):
     [(hit, record), ...]}` — messages ready to splice before the user
     message, injected pairs feeding `log_roi`. Bumps accessCount on
     every injected memory item. Fail-open: recall must never break the
-    turn."""
+    turn.
+    """
     try:
         return _plan(client, space, user_text, boot_min_seq, policy)
     except Exception:
@@ -232,7 +238,8 @@ def _plan(client, space, user_text, boot_min_seq, policy):
 
 def referenced(context, replies):
     """Did any significant context word surface in the replies? A cheap
-    drift signal, not a verdict."""
+    drift signal, not a verdict.
+    """
     text = " ".join(replies).lower()
     return any(w.lower() in text for w in _WORD.findall(context or ""))
 
@@ -243,7 +250,8 @@ def log_roi(client, space, injected, replies, ts):
     records written. Best-effort per record: ROI is metrics
     bookkeeping — a hit whose object refuses the write (e.g. a stale
     index doc pointing at a retired store) is skipped, never fails
-    the conversation."""
+    the conversation.
+    """
     n = 0
     for hit, item in injected:
         try:

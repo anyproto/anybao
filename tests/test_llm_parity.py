@@ -113,7 +113,8 @@ def _png_2x2_red():
 
 def _pdf_one_word(word):
     """A minimal valid one-page PDF whose only content is `word` in
-    Helvetica — uncompressed stream, real xref offsets."""
+    Helvetica — uncompressed stream, real xref offsets.
+    """
     content = f"BT /F1 36 Tf 72 400 Td ({word}) Tj ET".encode()
     objs = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -143,7 +144,8 @@ def _texts(reply):
 
 def drive(chat, traits, report):
     """The conversation; `report` collects the observations that are
-    asserted after the run (kept out of the golden trace: usage varies)."""
+    asserted after the run (kept out of the golden trace: usage varies).
+    """
     import base64
     msgs = [{"role": "user", "parts": [{"type": "text", "text":
              "Compute the sum of the first 20 prime numbers with run_cell, "

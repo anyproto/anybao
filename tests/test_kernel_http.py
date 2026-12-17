@@ -1,7 +1,8 @@
 """The kernel http facade (runtime/guest/app.py): every verb crosses as
 `http.<verb>` with the url + kwargs payload and wraps the raw output in
 Response. Runs the REAL kernel via kernelenv — the only fake is the
-effect boundary."""
+effect boundary.
+"""
 
 import pytest
 from kernelenv import load_kernel
@@ -34,7 +35,8 @@ def test_verb_crosses_as_http_effect(verb):
 
 def _server(routes):
     """An effect fake: `routes[url]` is `(status, location | body)`. The
-    reply carries the requested url, as the host's does."""
+    reply carries the requested url, as the host's does.
+    """
     seen = []
 
     def one(name, payload):

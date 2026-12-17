@@ -1,13 +1,15 @@
 """programs/extraction@v1 + linkgen@v1 — the ADR-007 background
 cognition sweeps, tested host-side by exec-ing the guest sources with
 fake any@v1 / llm@v1 / memory@v1 / recall@v1 modules injected through
-the `use` seam."""
+the `use` seam.
+"""
 
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from kernelenv import kernel_globals
+import pytest
+from kernelenv import kernel_globals, load_kernel
 
 PROGRAMS_DIR = Path(__file__).resolve().parents[1] / "repos" / "_agent" / "programs"
 
@@ -19,6 +21,7 @@ def run_main(src_name, fake, args):
 
 
 _K = kernel_globals()
+_MODULES = load_kernel().use   # the real programs, for their pure functions
 
 
 def at(seconds):
@@ -102,7 +105,9 @@ class FakeGuest:
         if spec == "any@v1":
             return self   # flat module surface (ADR-010 §8)
         if spec == "llm@v1":
-            return SimpleNamespace(chat=self.chat)
+            return SimpleNamespace(chat=self.chat, json_values=_MODULES("llm@v1").json_values)
+        if spec == "schemas@v1":
+            return _MODULES(spec)
         if spec == "memory@v1":
             return SimpleNamespace(memory=lambda client: self)
         if spec == "recall@v1":
@@ -133,7 +138,7 @@ def test_extraction_enforces_shapes_confidence_cap_and_provenance():
                      llm_texts=[json.dumps(raw)])
     out = run_main("extraction@v1.py", fake, EXT_ARGS)
     assert out == {"scanned": 3, "saved": 2, "deduplicated": 0,
-                   "skipped": 2, "errors": 0}
+                   "skipped": 2, "errors": 0, "rejected": 0}
     first, second = fake.saves
     assert first["confidence"] == 6                       # capped ≤ 6
     assert first["provenance"] == {"fromSeq": 2}          # provenance kept
@@ -163,6 +168,51 @@ def test_extraction_empty_scan_is_free():
     assert out["scanned"] == 0 and fake.llm_calls == [] and fake.state_writes == []
 
 
+GOOD_A = '{"category": "fact", "context": "a", "confidence": "high", "fromSeq": null}'
+GOOD_B = '{"category": "lesson", "context": "b", "fromSeq": 2}'
+
+
+def test_extraction_keeps_the_good_items_of_a_partly_broken_reply():
+    reply = f'{GOOD_A}\n{{"category": "fact", "context": "trunc\n{GOOD_B}'
+    fake = FakeGuest(turns=[turn(1), turn(2)], llm_texts=[reply])
+    out = run_main("extraction@v1.py", fake, EXT_ARGS)
+    assert out == {"scanned": 2, "saved": 2, "deduplicated": 0, "skipped": 0,
+                   "errors": 0, "rejected": 1}
+    assert [s["context"] for s in fake.saves] == ["a", "b"]
+    assert fake.saves[0]["confidence"] == 6               # "high" is no number: the cap
+    assert fake.saves[0]["provenance"] == {"fromSeq": 2}
+    assert fake.state_writes[-1]["value"] == {"lastSeq": 2}
+
+
+def test_extraction_finds_the_items_inside_a_wrapper():
+    fake = FakeGuest(turns=[turn(1)], llm_texts=[f'{{"candidates": [{GOOD_A}, {GOOD_B}]}}'])
+    assert run_main("extraction@v1.py", fake, EXT_ARGS)["saved"] == 2
+
+
+def test_extraction_prompt_lists_the_categories_the_filter_accepts():
+    """"category preference | decision" made the model answer the category
+    "category preference", and the filter dropped it.
+    """
+    fake = FakeGuest(turns=[turn(1)], llm_texts=["NONE"])
+    run_main("extraction@v1.py", fake, EXT_ARGS)
+    system = fake.llm_calls[0]["system"]
+    assert '"preference", "decision", "lesson", "fact".' in system
+    assert "category preference" not in system
+
+
+def test_extraction_none_advances_the_cursor():
+    fake = FakeGuest(turns=[turn(1)], llm_texts=["NONE"])
+    assert run_main("extraction@v1.py", fake, EXT_ARGS)["saved"] == 0
+    assert fake.state_writes[-1]["value"] == {"lastSeq": 1}
+
+
+def test_extraction_nothing_usable_keeps_the_cursor():
+    fake = FakeGuest(turns=[turn(1)], llm_texts=['{"category": "fact", "context": "tr'])
+    with pytest.raises(ValueError, match="no usable item"):
+        run_main("extraction@v1.py", fake, EXT_ARGS)
+    assert fake.state_writes == [] and fake.saves == []
+
+
 # --- linkgen -------------------------------------------------------------------
 
 LG_ARGS = {"space": "s1", "brainId": "brain1"}
@@ -177,6 +227,7 @@ def test_linkgen_writes_only_curated_vocabulary_to_real_neighbors():
     proposals = [
         {"to": "n1", "type": "relates_to"},     # ok
         {"to": "n1", "type": "invented_type"},  # vocabulary ✗
+        {"to": "n1", "type": "supersedes"},     # the dedup judge's edge ✗
         {"to": "ghost", "type": "caused_by"},   # not a neighbor ✗
         {"to": "m2", "type": "caused_by"},      # a target, not a key ✗
         {"to": "n1", "type": "relates_to"},     # duplicate ✗
@@ -187,7 +238,7 @@ def test_linkgen_writes_only_curated_vocabulary_to_real_neighbors():
               {"recordId": "m1", "scope": "agent"}],     # self-hit dropped
         llm_texts=[json.dumps(proposals)])
     out = run_main("linkgen@v1.py", fake, LG_ARGS)
-    assert out == {"swept": 1, "linked": 1, "errors": 0}
+    assert out == {"swept": 1, "linked": 1, "errors": 0, "rejected": 0}
     assert fake.evolves == [{"item_id": "m1",
                              "edges": [{"to": "m2", "type": "relates_to"}]}]
     prompt = fake.llm_calls[0]["messages"][0]["parts"][0]["text"]
@@ -215,7 +266,7 @@ def test_linkgen_links_an_object_hit_to_the_object_not_its_record():
                                {"to": "n2", "type": "discussed_in"},
                                {"to": "name", "type": "relates_to"}])])   # a record id ✗
     out = run_main("linkgen@v1.py", fake, LG_ARGS)
-    assert out == {"swept": 1, "linked": 1, "errors": 0}
+    assert out == {"swept": 1, "linked": 1, "errors": 0, "rejected": 0}
     prompt = fake.llm_calls[0]["messages"][0]["parts"][0]["text"]
     # one neighbor per object, titled; the hit with no object is not offered
     assert prompt.count("[basic]") == 1
@@ -242,7 +293,7 @@ def test_linkgen_no_neighbors_no_llm_call():
     fake = FakeGuest(items=[item("m1", 100)],
                      hits=[{"recordId": "m1", "scope": "agent"}])  # only self
     out = run_main("linkgen@v1.py", fake, LG_ARGS)
-    assert out == {"swept": 1, "linked": 0, "errors": 0}
+    assert out == {"swept": 1, "linked": 0, "errors": 0, "rejected": 0}
     assert fake.llm_calls == []
 
 
@@ -252,4 +303,4 @@ def test_llm_parse_failure_counts_error_and_sweep_continues():
         hits=[{"recordId": "m7", "scope": "agent", "data": "s"}],
         llm_texts=["no json here", json.dumps([{"to": "n1", "type": "part_of"}])])
     out = run_main("linkgen@v1.py", fake, LG_ARGS)
-    assert out == {"swept": 2, "linked": 1, "errors": 1}
+    assert out == {"swept": 2, "linked": 1, "errors": 1, "rejected": 0}

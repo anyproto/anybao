@@ -1,5 +1,6 @@
 """The any API parity helpers of programs/any@v1 (docs/api-parity.md
-§C10): the wire shape of each call, against the fake wire."""
+§C10): the wire shape of each call, against the fake wire.
+"""
 
 import json
 

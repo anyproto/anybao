@@ -8,12 +8,15 @@
 //! guest never sees a path; the host never sees the guest hold bytes
 //! it did not ask for.
 
+use crate::retention;
 use anyhow::Context;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A text spill larger than one local-store request (ADR-023 §4:
 /// 700 KB canonical) is written raw, `mime: application/json`.
@@ -21,6 +24,51 @@ pub const RAW_TEXT_CUTOFF: usize = 700 * 1024;
 /// The media type an oversize text spill carries — the one raw kind
 /// readers re-hydrate like a text spill (ADR-026 §2).
 pub const JSON_MIME: &str = "application/json";
+
+/// One step at a time on a blob's name: a writer's "there, renew it" or
+/// rename, the sweep's "old, unlink it" (ADR-023 §6 — the delete tests
+/// the age in the same step).
+static NAMES: Mutex<()> = Mutex::new(());
+
+fn names() -> MutexGuard<'static, ()> {
+    NAMES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A file's mtime in epoch seconds.
+fn stored_at(meta: &fs::Metadata) -> Option<f64> {
+    let since = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(since.as_secs_f64())
+}
+
+/// A blob file's name: the bare hex of a sha256.
+fn is_hex_name(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Unlink a file that is past the grace period; `false` = it is new, or
+/// gone already.
+fn unlink_old(path: &Path, now: f64, grace: f64) -> std::io::Result<bool> {
+    let _step = names();
+    let gone = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => Ok(false),
+        _ => Err(e),
+    };
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) => return gone(e),
+    };
+    if !stored_at(&meta).is_some_and(|at| retention::past_grace(Some(at), now, grace)) {
+        return Ok(false);
+    }
+    fs::remove_file(path).map(|()| true).or_else(gone)
+}
+
+fn touch(path: &Path) -> std::io::Result<()> {
+    fs::File::options()
+        .write(true)
+        .open(path)?
+        .set_modified(SystemTime::now())
+}
 
 pub fn hash_of(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
@@ -116,26 +164,60 @@ impl BlobDir {
         Ok(self.dir.join(hex))
     }
 
-    /// Write `bytes` (idempotent: an existing file of that hash is the
-    /// same bytes) and return the raw ref.
+    /// Write `bytes` and return the raw ref. Idempotent: a file of that
+    /// hash with the right size is the same bytes — its mtime is renewed
+    /// so the sweep's grace period covers the new use (ADR-026 §6). A
+    /// file of another size is damaged and is written again.
     pub fn put(&self, bytes: &[u8], mime: &str) -> anyhow::Result<Value> {
         let hash = hash_of(bytes);
         let path = self.path_of(&hash)?;
-        if !path.exists() {
-            fs::create_dir_all(&self.dir)?;
-            let tmp = self
-                .dir
-                .join(format!(".{}.{}.tmp", &hash[7..], std::process::id()));
-            {
-                let mut f = fs::File::create(&tmp)?;
-                f.write_all(bytes)?;
-                f.sync_all()?;
+        let len = bytes.len() as u64;
+        let (found, renewed) = {
+            let _step = names();
+            let found = fs::metadata(&path).ok().map(|m| m.len());
+            (found, found == Some(len) && touch(&path).is_ok())
+        };
+        if !renewed {
+            if let Some(n) = found.filter(|n| *n != len) {
+                tracing::warn!("blob {hash}: the file holds {n} of {len} bytes; written again");
             }
-            // a concurrent writer of the same hash wrote the same bytes;
-            // whoever renames second overwrites with an identical file
-            fs::rename(&tmp, &path)?;
+            self.write(&hash, &path, bytes)?;
+            tracing::info!("blob stored: {hash}, {len} bytes, {mime}");
         }
         Ok(raw_ref(&hash, bytes.len(), mime))
+    }
+
+    /// Temp file + rename. The temp name is unique per write: two
+    /// threads that store the same bytes never share a file.
+    fn write(&self, hash: &str, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        fs::create_dir_all(&self.dir).context("creating the blob directory")?;
+        let tmp = self.dir.join(format!(
+            ".{}.{}.{}.tmp",
+            &hash[7..],
+            std::process::id(),
+            WRITES.fetch_add(1, Ordering::Relaxed)
+        ));
+        let written = fs::File::create(&tmp)
+            .and_then(|mut f| {
+                f.write_all(bytes)?;
+                f.sync_all()
+            })
+            .context("writing the blob file")
+            .and_then(|()| {
+                let _step = names();
+                fs::rename(&tmp, path).context("naming the blob file")
+            });
+        if written.is_err() {
+            let _ = fs::remove_file(&tmp);
+            // another writer of the same hash can hold the name (a rename
+            // over an open file fails on Windows): its bytes are ours
+            if fs::metadata(path).is_ok_and(|m| m.len() == bytes.len() as u64) {
+                return Ok(());
+            }
+        }
+        written
     }
 
     /// A file on disk into the directory without holding it in memory
@@ -251,7 +333,7 @@ impl BlobDir {
         let mut out = Vec::new();
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if is_hex_name(&name) {
                 out.push(format!("sha256:{name}"));
             }
         }
@@ -259,17 +341,56 @@ impl BlobDir {
         Ok(out)
     }
 
-    /// The retention sweep (ADR-026 §6): unlink every file whose hash
-    /// is not in `keep`. Returns the number removed.
-    pub fn sweep(&self, keep: &std::collections::BTreeSet<String>) -> anyhow::Result<usize> {
+    /// Every blob with its mtime, for the retention sweep (ADR-023 §6,
+    /// `retention::Sweep`). A file whose mtime cannot be read is left
+    /// out: it stays.
+    pub fn stored(&self) -> anyhow::Result<Vec<(String, Option<f64>)>> {
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter_map(|hash| {
+                let meta = fs::metadata(self.path_of(&hash).ok()?).ok()?;
+                Some((hash, Some(stored_at(&meta)?)))
+            })
+            .collect())
+    }
+
+    /// Unlink those of `hashes` that are past the grace period at `now`;
+    /// the age is read in the same step as the unlink. A file that
+    /// cannot be removed is a warning, never the end of the sweep.
+    /// Returns the number removed.
+    pub fn remove_old(&self, hashes: &[String], now: f64, grace: f64) -> u64 {
         let mut n = 0;
-        for h in self.list()? {
-            if !keep.contains(&h) {
-                self.remove(&h)?;
-                n += 1;
+        for hash in hashes {
+            match self.path_of(hash).map(|p| unlink_old(&p, now, grace)) {
+                Ok(Ok(true)) => {
+                    tracing::info!("blob swept: {hash}, no stored record names it");
+                    n += 1;
+                }
+                Ok(Ok(false)) => {}
+                Ok(Err(e)) => tracing::warn!("blob sweep: {hash} stays: {e}"),
+                Err(e) => tracing::warn!("blob sweep: {hash} stays: {e}"),
             }
         }
-        Ok(n)
+        n
+    }
+
+    /// Temp files that a crash left behind, by the same age.
+    pub fn remove_old_temps(&self, now: f64, grace: f64) -> anyhow::Result<()> {
+        let rd = match fs::read_dir(&self.dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') && name.ends_with(".tmp") {
+                if let Err(e) = unlink_old(&e.path(), now, grace) {
+                    tracing::warn!("blob sweep: {name} stays: {e}");
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn remove(&self, hash: &str) -> anyhow::Result<()> {
@@ -306,17 +427,71 @@ mod tests {
         assert!(store.path_of("../etc/passwd").is_err());
     }
 
+    fn make_old(path: &Path) {
+        let by = std::time::Duration::from_secs_f64(retention::GRACE_S * 2.0);
+        let f = fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(SystemTime::now() - by).unwrap();
+    }
+
+    /// ADR-026 §6: the delete tests the age itself. A new file stays,
+    /// also when the sweep listed it as old and a run stored the same
+    /// bytes again before the delete.
     #[test]
-    fn sweep_keeps_the_referenced_and_drops_the_orphan() {
+    fn the_delete_leaves_a_new_file() {
         let dir = tempfile::tempdir().unwrap();
         let store = BlobDir::new(dir.path());
-        let keep_ref = store.put(b"keep", "text/plain").unwrap();
-        store.put(b"orphan", "text/plain").unwrap();
-        let keep: std::collections::BTreeSet<String> =
-            [keep_ref["__blob"].as_str().unwrap().to_string()].into();
-        assert_eq!(store.sweep(&keep).unwrap(), 1);
-        assert_eq!(store.list().unwrap().len(), 1);
-        assert!(store.exists(keep_ref["__blob"].as_str().unwrap()));
+        let now = stored_at(&fs::metadata(dir.path()).unwrap()).unwrap();
+        let r = store.put(b"photo", "image/jpeg").unwrap();
+        let hashes = [r["__blob"].as_str().unwrap().to_string()];
+        let path = store.path_of(&hashes[0]).unwrap();
+        let tmp = store.dir().join(".left.1.0.tmp");
+        fs::write(&tmp, b"half").unwrap();
+        store.remove_old_temps(now, retention::GRACE_S).unwrap();
+        assert_eq!(store.remove_old(&hashes, now, retention::GRACE_S), 0);
+        assert!(path.exists() && tmp.exists());
+
+        make_old(&path);
+        let at = store.stored().unwrap()[0].1;
+        assert!(retention::past_grace(at, now, retention::GRACE_S));
+        store.put(b"photo", "image/jpeg").unwrap();
+        assert_eq!(store.remove_old(&hashes, now, retention::GRACE_S), 0);
+        assert!(path.exists());
+
+        make_old(&path);
+        make_old(&tmp);
+        store.remove_old_temps(now, retention::GRACE_S).unwrap();
+        assert_eq!(store.remove_old(&hashes, now, retention::GRACE_S), 1);
+        assert!(!path.exists() && !tmp.exists());
+        // gone already is no fault
+        assert_eq!(store.remove_old(&hashes, now, retention::GRACE_S), 0);
+    }
+
+    #[test]
+    fn put_repairs_a_damaged_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BlobDir::new(dir.path());
+        let r = store.put(b"whole", "text/plain").unwrap();
+        let hash = r["__blob"].as_str().unwrap();
+        fs::write(store.path_of(hash).unwrap(), b"").unwrap();
+        store.put(b"whole", "text/plain").unwrap();
+        assert_eq!(store.read(hash).unwrap().unwrap(), b"whole");
+    }
+
+    #[test]
+    fn parallel_puts_of_the_same_bytes_all_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BlobDir::new(dir.path());
+        for round in 0..20u8 {
+            let bytes = vec![round; 200_000];
+            std::thread::scope(|s| {
+                for _ in 0..8 {
+                    s.spawn(|| store.put(&bytes, "image/png").unwrap());
+                }
+            });
+            assert_eq!(store.read(&hash_of(&bytes)).unwrap().unwrap(), bytes);
+        }
+        // no temp file stays behind
+        assert_eq!(fs::read_dir(store.dir()).unwrap().count(), 20);
     }
 
     #[test]

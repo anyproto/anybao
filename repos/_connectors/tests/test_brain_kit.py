@@ -4,7 +4,8 @@ type exists only once a mail sync has run, so a space without it has no
 mailboxes, and the brain reads that as none rather than failing. The
 IdentityResolver is the one rule that turns a chat identity into a person
 or a verdict: the identity itself on the list first, then any person it
-may be; the user's own identity never."""
+may be; the user's own identity never.
+"""
 
 import json
 

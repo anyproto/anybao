@@ -179,7 +179,8 @@ def clean_html(html):
     removal, link hygiene (tracker unwrap, utm strip) before it;
     notification-footer trim and signature split (signatures are
     persona raw material, returned separately) after it.
-    Pure compute — fuel-priced at ~15M/KB of input."""
+    Pure compute — fuel-priced at ~15M/KB of input.
+    """
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup((html or "")[:_HTML_CAP], "html.parser")
@@ -248,7 +249,8 @@ def _batch_parts(text, boundary):
     """A multipart batch reply → (by_item {index: (status, body)},
     by_id {message id: body}). The index is the request's Content-ID
     (Gmail answers <response-itemN>); by_id is the fallback for a part
-    without one."""
+    without one.
+    """
     import json as _json
 
     by_item, by_id = {}, {}
@@ -281,7 +283,8 @@ def _batch_get(ids, fmt):
     is a rate limit, after the retries), "missing" (no part came
     back), or "HTTP <n>: <message>". Throttled, missing and 5xx parts
     are retried: 2/4/8s, or 5/10/20s after a 403 throttle (Gmail's
-    per-user unit quota counts per minute)."""
+    per-user unit quota counts per minute).
+    """
     raws, miss, todo, wait = {}, {}, list(ids), 0
     for attempt in range(4):
         if not todo:
@@ -372,7 +375,8 @@ def _resolve(account):
     it is the default account. `pin` says the runtime keeps several
     accounts: then every request of the call names the address in its
     credential, so the default changing mid-way cannot move a tick to
-    another mailbox. An older runtime has one account and takes none."""
+    another mailbox. An older runtime has one account and takes none.
+    """
     st = _auth.status(account=account)
     if st.get("ok") is False:
         return None, False, st.get("error")
@@ -418,7 +422,8 @@ def _acct_frag(address):
 
 def _job(address):
     """The progress job of one account's backfill. None: a chain armed
-    before accounts, which keeps the key it started under."""
+    before accounts, which keeps the key it started under.
+    """
     return f"{_JOB}-{_acct_frag(address)}" if address else _JOB
 
 
@@ -438,7 +443,8 @@ def _account_of(row):
 def _stamp_legacy(space, rows, address):
     """A state from before accounts has no `account`: it belongs to the
     mailbox its `mailbox_id` names, else to the default account (§2).
-    Stamp each one, once."""
+    Stamp each one, once.
+    """
     legacy = [r for r in rows if not _account_of(r)]
     if not legacy:
         return
@@ -460,7 +466,8 @@ def _ensure_state(space, address):
     """The sync_state object of one account: last-modified wins, stale
     ones of the SAME account deleted (query-then-create races mint
     duplicates — a tick must never follow a stale cursor). Another
-    account's state is never touched. Returns (objectId, state-dict)."""
+    account's state is never touched. Returns (objectId, state-dict).
+    """
     rows = _state_rows(space)
     _stamp_legacy(space, rows, address)
     rows = [r for r in rows if _account_of(r) == address]
@@ -497,7 +504,8 @@ def _ensure_mailbox(space, state_id, state, address):
     records) → create as the mailbox type. Returns the object id, or
     None when the profile call fails (dead credential) or answers for
     another address than the state's: the mail of one account never
-    lands in the mailbox of another."""
+    lands in the mailbox of another.
+    """
     mid = state.get("mailbox_id")
     if mid:
         return mid
@@ -525,7 +533,8 @@ def _ensure_mailbox(space, state_id, state, address):
 def _ensure_dataset(space):
     """The email_messages dataset on the Mailbox type. A dataset declared
     before a field joined EMAIL_DATASET gets that field added (additive,
-    ADR-017 §1): records stored before keep lacking the key."""
+    ADR-017 §1): records stored before keep lacking the key.
+    """
     made = _any._create_dataset(space, "mailbox", EMAIL_DATASET)
     if made.get("created"):
         return
@@ -552,7 +561,8 @@ def _fuel_low():
 def _existing_ids(space, mailbox_id, gmail_ids):
     """Which gmail ids already have records — gates hydration and
     clean_html COST only (ADR-016 §3); upsert is the correctness
-    layer either way."""
+    layer either way.
+    """
     if not gmail_ids:
         return set()
     rows = _any.query(space, mailbox_id, _DATASET,
@@ -564,7 +574,8 @@ def _existing_ids(space, mailbox_id, gmail_ids):
 def _participants(msg):
     """Normalized from+to+cc addresses (ADR-016 §2) — the people-join
     key. Lowercased, deduped, order-preserving; bcc never appears in
-    delivered headers."""
+    delivered headers.
+    """
     out = []
     for _, addr in getaddresses([msg.get("from") or "",
                                  msg.get("to") or "", msg.get("cc") or ""]):
@@ -576,7 +587,8 @@ def _participants(msg):
 
 def _record_of(msg):
     """Trimmed message → one upsert record (ADR-016 §1); body/signature
-    from clean_html (ADR-012 §4)."""
+    from clean_html (ADR-012 §4).
+    """
     cleaned = clean_html(msg["html"]) if msg["html"] else {
         "markdown": (msg["text"] or "").strip(), "signature": ""}
     return {"id": msg["id"], "fields": {
@@ -593,7 +605,8 @@ def _record_of(msg):
 def _upsert(out, space, mailbox_id, records):
     """One /upsert page per hydrated chunk; counters read the server's
     reply — created+updated → made, skipped → skipped, rejections →
-    failed (ADR-016 §3)."""
+    failed (ADR-016 §3).
+    """
     rep = _any.upsert_records(space, mailbox_id, _DATASET, records)
     out["made"] += int(rep.get("created") or 0) + int(rep.get("updated") or 0)
     out["skipped"] += int(rep.get("skipped") or 0)
@@ -606,7 +619,8 @@ def _record_or_skip(out, skipped, raw):
     cannot process is counted as failed, noted in `skipped` with the
     reason, and the batch goes on — one weird email must never stop a
     slice or trip the chain breaker. The work inside is pure compute
-    (trim + clean_html), so no server fault can hide here."""
+    (trim + clean_html), so no server fault can hide here.
+    """
     try:
         return _record_of(_trim_full(raw))
     except Exception as e:  # noqa: BLE001 - isolate the one message
@@ -621,7 +635,8 @@ def _note_skipped(space, state_id, state, skipped, out):
     JSON worklist (newest last, deduped by id, capped at _SKIPPED_KEEP)
     and `skipped_count` the outstanding total — what `status` reports
     beside syncedCount so "synced" stays honest. Written BEFORE the
-    checkpoint: a re-listed id re-skips and dedupes, nothing is lost."""
+    checkpoint: a re-listed id re-skips and dedupes, nothing is lost.
+    """
     import json as _json
 
     if not skipped:
@@ -723,7 +738,8 @@ def _scope_ids(q, cap=500):
     mailbox change, exclusions or not — seen live: a -from:linkedin.com
     scope synced a LinkedIn mail), and q is Gmail search syntax only
     Gmail can evaluate. New arrivals sit at the top of a scoped list,
-    so one or two pages resolve them. None = oracle unavailable."""
+    so one or two pages resolve them. None = oracle unavailable.
+    """
     ids, token = set(), None
     while len(ids) < cap:
         page = _gm.list_messages(q=q, max_results=100, page_token=token)
@@ -738,7 +754,8 @@ def _scope_ids(q, cap=500):
 
 def _coalesce(history):
     """History records → (added, labelChanged, deleted) id sets — always
-    per message id across ALL records, never record-by-record (§2)."""
+    per message id across ALL records, never record-by-record (§2).
+    """
     added, labels, deleted = set(), set(), set()
     for rec in history or []:
         for m in rec.get("messagesAdded") or []:
@@ -906,7 +923,8 @@ def _trigger_anchor(agent_space):
     """The `bao/triggers/v1` bundle child — the one anchor the runtime
     seeds and polls (ADR-017 §0). Resolved via the bundle, never by
     name: the derived id is deterministic per space, so this cannot
-    mint a duplicate the trigger loop would never read."""
+    mint a duplicate the trigger loop would never read.
+    """
     return _any.bundle_child(agent_space, "bao/v1",
                              "bao/triggers/v1")["objectId"]
 
@@ -1062,7 +1080,8 @@ def sync_now(space, q=None, max_messages=None, account=None):
     conversation — from chat, pass max_messages (≤50) and call
     repeatedly, or better register the cron and let ticks run alone.
     The tick self-checkpoints on low fuel (fuelStop: True) — nothing
-    is lost, the next call resumes."""
+    is lost, the next call resumes.
+    """
     return _for(account, _tick, space, q, max_messages,
                 miss={"mode": "none", "made": 0, "done": False})
 
@@ -1090,7 +1109,8 @@ def start_backfill(space, agent_space, q=None, account=None):
     q re-lists the new scope from scratch (already-synced messages are
     skipped) — this is the only way to widen a drained sync's window
     (sync_now/cron never re-list). Each arm is a fresh chain
-    generation with its own trigger ids."""
+    generation with its own trigger ids.
+    """
     # accept any spaceConfig shape (id, name, row, baoSpaceConfig) but
     # chain on plain strings — trigger args and ids are built from them
     space, agent_space = _space_id(space), _space_id(agent_space)
@@ -1151,7 +1171,8 @@ def stop_backfill(space, agent_space, account=None):
     `start_backfill` with the same q resumes exactly where the stop
     landed; incremental ticks (sync_now / cron) keep working on what
     was synced. The progress bar closes as failed with "stopped".
-    `stopped: False` means no chain was armed for this space."""
+    `stopped: False` means no chain was armed for this space.
+    """
     space, agent_space = _space_id(space), _space_id(agent_space)
     return _for(account, _stop_backfill, space, agent_space, account,
                 miss={"stopped": False, "disarmed": []})
@@ -1209,7 +1230,8 @@ def retry_skipped(space, account=None):
     CURRENT cleaner. A message that now converts lands as a record and
     leaves the list; one that still fails stays with the fresh reason;
     one Gmail no longer has is dropped as gone. Bounded by the kept
-    worklist (newest 1000) and by fuel (fuelStop: True = call again)."""
+    worklist (newest 1000) and by fuel (fuelStop: True = call again).
+    """
     out = {"mode": "retry", "retried": 0, "made": 0, "skipped": 0,
            "failed": 0, "gone": 0}
     return _for(account, _retry_skipped, _space_id(space), out, miss=out)
@@ -1301,7 +1323,8 @@ def status(space, account=None):
     ticking incrementally. skippedCount = messages listed but NOT
     synced because the cleaner could not process them (so syncedCount
     stays honest); `skipped` shows the newest 20 with the reason —
-    `retry_skipped(space)` re-runs them, no re-listing."""
+    `retry_skipped(space)` re-runs them, no re-listing.
+    """
     types = {t.get("xKey") for t in _any.list_types(space)}
     if "sync_state" not in types:
         return {"configured": False, "emailCount": 0, "mailboxes": []}

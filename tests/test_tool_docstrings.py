@@ -5,7 +5,8 @@ a missing docstring renders nothing. Checked on the LOADED modules under
 the real kernel, so generated surfaces (any@v1's @_public export) count
 exactly as describe() sees them; unlisted plumbing is exempt. The module
 docstring's first line is the tool's whole `## Tools` entry (§3): it
-stands alone too, within §1's 80-char cap."""
+stands alone too, within §1's 80-char cap.
+"""
 
 import inspect
 import types
@@ -33,7 +34,8 @@ def _cross_repo(spec):
     """Alias-qualified specs resolve in their repo; a bare spec a module
     of the OTHER repo imports (progress@v1 → any@v1, resolved in its
     defining space at runtime) falls back to the agent repo — the hook
-    does not see the importing module."""
+    does not see the importing module.
+    """
     alias, _, name = spec.rpartition(":")
     if alias in REPOS:
         return local_source(name, REPOS[alias])

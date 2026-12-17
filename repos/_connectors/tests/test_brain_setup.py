@@ -6,7 +6,8 @@ bundle.not_ready is retried; a failure is written as an error and raised;
 off disables the jobs and remembers which, on re-enables exactly those; the
 reconcile run rewrites a missing job (under a fresh id when the old one is
 burned) and never re-enables a paused one; the chat tools write the
-contract rows and re-arm brain-setup; nothing is ever deleted."""
+contract rows and re-arm brain-setup; nothing is ever deleted.
+"""
 
 import pytest
 from connectorenv import connector_kernel
@@ -28,7 +29,8 @@ class NotReady(Exception):
 
 class FakeAny:
     """Bao's space as the setup run sees it: datasets keyed by
-    (space, object, dataset), a catalog, bundles and types."""
+    (space, object, dataset), a catalog, bundles and types.
+    """
 
     def __init__(self):
         self.records = {}
@@ -211,7 +213,8 @@ def jobs(fake):
 
 def switched(fake):
     """The jobs the brain's switch turns on and off: all but the chat scan,
-    which follows brain.chatScan.spaces (off while no chat is watched)."""
+    which follows brain.chatScan.spaces (off while no chat is watched).
+    """
     return {rid: r for rid, r in jobs(fake).items() if rid != "brain-chat-scan"}
 
 

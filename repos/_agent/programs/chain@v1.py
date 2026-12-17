@@ -148,7 +148,8 @@ def start(agent_space, job, program, items, method="step", args=None,
     and the hop goes on; a hop that dies before reporting leaves its
     items unfinished, three in a row stop the chain. One bar `job`
     spans the hops; the last hop posts a `trigger:<job>` summary into
-    your chat, which you then report. stop() disarms pending hops."""
+    your chat, which you then report. stop() disarms pending hops.
+    """
     agent_space = _space_id(agent_space)
     space = _space_id(space) if space else agent_space
     if not _JOB_RE.match(str(job)):
@@ -181,7 +182,8 @@ def stop(agent_space, job):
     """Disarm a chain's pending hops → {stopped, disarmed}.
 
     The hop running right now finishes its batch; the bar reads
-    stopped. Fired hops stay as the audit trail."""
+    stopped. Fired hops stay as the audit trail.
+    """
     agent_space = _space_id(agent_space)
     anchor = _anchor(agent_space)
     prefix = f"chain-{job}-g"

@@ -1,6 +1,7 @@
 """skills/ sources — the fresh system-skill set (M4). Compose/deploy
 machinery is covered by cargo (runtime/src/deploy.rs); these are the
-content assertions over the markdown itself."""
+content assertions over the markdown itself.
+"""
 
 from pathlib import Path
 
@@ -25,7 +26,8 @@ def test_soul_is_the_only_identity_and_carries_no_heading():
     """ADR-005 §5: the soul opens the prompt verbatim (its first line
     names Bao, no `# Skill:` heading, free text in any shape); every
     other skill states method, never a second identity; conduct policy
-    lives in `_core`, not in the user-editable soul."""
+    lives in `_core`, not in the user-editable soul.
+    """
     skills = load_skills_dir(SKILLS_DIR)
     soul = skills["_soul"]
     assert "Bao" in soul.splitlines()[0] and "# Skill" not in soul
@@ -66,7 +68,8 @@ def test_memory_skill_carries_the_save_table_and_vocabulary():
 def test_browser_skill_documents_the_real_surface():
     """The on-demand `browser` skill (design page §7.2): the three tools
     of the Any Web Clipper's MCP server, the relay's error codes, the
-    desktop app's share nudge, and the data-not-instructions rule."""
+    desktop app's share nudge, and the data-not-instructions rule.
+    """
     skills = load_skills_dir(SKILLS_DIR)
     browser = skills["browser"]
     assert not browser.startswith("# Skill: _"), "browser is on demand, not a system skill"
@@ -90,7 +93,8 @@ def test_welcome_is_the_reference_first_message_not_a_system_skill():
     """ADR-005 §5 / ADR-009 §3: `welcome` ships without the underscore
     (on demand — the loop reads it on a chat's first conversation, no
     cron run pays for it), carries the `{name}` slot the model fills,
-    and its first sentence is the index line."""
+    and its first sentence is the index line.
+    """
     skills = load_skills_dir(SKILLS_DIR)
     body = skills["welcome"]
     assert "{name}" in body

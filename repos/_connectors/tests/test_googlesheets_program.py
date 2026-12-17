@@ -7,7 +7,8 @@ derived keys (flattened title, gridProperties → rows/cols), the
 {range, values} / valueRanges envelopes, managed-ref credential
 plumbing on every request, the typed not-connected EffectError
 mapping to googleAuth._friendly's connect() guidance, and the
-25-range batch cap rejecting before anything crosses the boundary."""
+25-range batch cap rejecting before anything crosses the boundary.
+"""
 
 import json
 
@@ -32,7 +33,8 @@ class FakeGoogle:
     """Serves http.get + sleep from ordered (url-substring → response)
     routes — first match wins, so specific routes go first. Asserts
     the managed credential ref on every http request; an Exception
-    value is raised host-side → guest EffectError."""
+    value is raised host-side → guest EffectError.
+    """
 
     def __init__(self, routes):
         self.routes = list(routes)

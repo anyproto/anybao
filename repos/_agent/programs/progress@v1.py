@@ -57,7 +57,8 @@ def start(space, job, label, total=0, current=0, detail="", program=""):
     re-registering the same job restarts its row in place, so
     resume/retry reuse the same bar. total <= 0 renders indeterminate.
     `program` is accepted for compatibility and unused — the process
-    row identifies the publisher by account identity."""
+    row identifies the publisher by account identity.
+    """
     pid = _pid(space, job)
     _register(space, job, label)
     _any._process_progress(pid, {"done": int(current),
@@ -76,7 +77,8 @@ def tick(space, job, current, total=None, detail=None, label=None):
     rows expire 45s after the last tick) is re-registered, so a
     resumed chain never loses its bar. THROTTLE: per work chunk, never
     per item — and at least one tick per 45s keeps a slow job's bar
-    alive."""
+    alive.
+    """
     pid = _pid(space, job)
     body = {"done": int(current)}
     if total is not None:
@@ -99,7 +101,8 @@ def _arm_notify(notify, space, job, summary):
     name-scoped self-skip (ADR-009 §8 amendment) treats a foreign
     agent name as user-side input, so the message triggers the loop
     naturally — visible in chat, not from the user, answered with the
-    chat's history in context. Never raises."""
+    chat's history in context. Never raises.
+    """
     try:
         if isinstance(notify, dict):
             agent_space = notify.get("spaceId") or notify.get("space")
@@ -144,7 +147,8 @@ def done(space, job, notify=None):
     space) to post a visible `trigger:<job>` chat message that
     triggers the loop — the agent reports completion in that chat with
     history in context. For detached (trigger-driven) jobs; pointless
-    for work you run inline in your own turn."""
+    for work you run inline in your own turn.
+    """
     pid = _pid(space, job)
     last, finished = {}, 0
     try:
@@ -173,7 +177,8 @@ def jobs(space):
     Reads the server process view filtered to bao jobs (kind "agent")
     whose subject is this space. status ∈ running | done | failed |
     cancelled — terminal rows appear during their ~60s linger, then
-    expire; "what's running?" is the running rows."""
+    expire; "what's running?" is the running rows.
+    """
     sid = _sid(space)
     rows = _any.list_processes()
     suffix = "." + sid
@@ -203,7 +208,8 @@ def fail(space, job, error, detail=None, notify=None):
     state, not the bar. A start()/tick() of
     the same job reopens it (the retry path). `notify`: same as
     done() — a visible `trigger:<job>` chat message triggers the loop
-    so the agent tells the user what broke."""
+    so the agent tells the user what broke.
+    """
     pid = _pid(space, job)
     err = {"message": str(error or "")}
     try:

@@ -4,7 +4,8 @@ same seam the guest provides). Adapter translation asserted both ways;
 the profile/backend tables (ADR-005 §1) asserted as pure transforms;
 chat() asserted end-to-end: tier config resolution, provider URL, the
 credential dict (ref + header ONLY — a key value never appears in the
-syscall payload), the anthropic-version header, and the error path."""
+syscall payload), the anthropic-version header, and the error path.
+"""
 
 import base64
 import json
@@ -35,7 +36,8 @@ def _kernel_effect(name, payload):
 
 class EffectError(Exception):
     """What the kernel raises for a failed effect: `<type>: <message>`
-    (runtime/guest/app.py) — bound as the guest global of that name."""
+    (runtime/guest/app.py) — bound as the guest global of that name.
+    """
 
 
 def load(effect=None):
@@ -866,7 +868,8 @@ READ_STALL = (f"{URL}: Network Error: Network Error: Error encountered in "
 class ScriptedHost(FakeHost):
     """A FakeHost whose http.post answers follow a script: an Exception
     is raised, a `(status, body)` / `(status, body, headers)` tuple is
-    returned. `sleep` effects are recorded, never slept."""
+    returned. `sleep` effects are recorded, never slept.
+    """
 
     def __init__(self, outcomes, prov=None):
         super().__init__(prov or {"provider": "anthropic", "model": "m",
@@ -1713,7 +1716,8 @@ QUESTIONS = {
 
 class JudgeHost(ScriptedHost):
     """`llm.tier.<judge>` answers from `rows` — an absent key raises the
-    broker's ConfigError, as `sys_config_get` does."""
+    broker's ConfigError, as `sys_config_get` does.
+    """
 
     def __init__(self, outcomes, rows):
         super().__init__(outcomes)

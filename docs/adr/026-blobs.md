@@ -93,10 +93,23 @@ instead of failing. Text spills stay queryable through
 queryable by design — they are the bytes the model fetched or built,
 the least query-worthy content there is.
 
-A blob write that fails never fails the run: the ref is recorded, the
+A **spill** that fails never fails the run: the ref is recorded, the
 failure is a warning naming the run and hash, and `trace show` renders
 the ref unresolved. The sink is not dropped; a refused text spill gets
 one more write at run end.
+
+Bytes the **guest gets back** are the other case: an `http.*` body and
+a `blob.put`. When they cannot be stored the effect fails with
+`blob_write_failed` and the cause; a ref that nothing can read is never
+returned. For `http.*` the message says that the request reached the
+server, so a write is not repeated. A read has two failures:
+`blob_missing` (no such file) and `blob_read_failed` (the file is there,
+the device cannot read it). The serve log has one line per blob stored,
+swept, missing or refused, with the directory path on a failure; the
+guest's message never carries the path. A run whose trace stream is
+refused keeps its blob directory: the records buffer, the blobs do not.
+(Amended 2026-12-15: a failed write used to return the ref, and the
+cause showed up later as `blob_missing`.)
 
 A record whose `input`/`output` carries raw refs anywhere — an http
 body, a File part's `data`, a request payload — lists their hashes in
@@ -231,9 +244,17 @@ c.attach_file(space, object_id, "rose.jpg", b)       # any@v1, §5
 The retention pass (serve's hourly ticker) gains one step after record
 expiry: collect the hashes every surviving record lists in `blobs`
 (one `$exists` query, the shape that already protects `trace_blobs`),
-list the directory, unlink every file whose hash is not referenced. Raw blobs
-follow their runs' retention class; nothing is kept past the last
-record that names it.
+list the directory, unlink every file whose hash is not referenced and
+that is older than 24 hours. Raw blobs follow their runs' retention
+class; a file outlives the last record that names it by less than the
+grace period plus one sweep that expires a run.
+
+The grace period protects a live run: its blob is on disk before the
+record that names it reaches the store (records are written in
+batches). Storing bytes that are already there renews the file's mtime,
+so the period counts from the last use. Temp files of a crashed write
+go by the same age. The sweep is the machine of ADR-023 §6. (Amended 2026-12-15: the sweep had no age check and
+could delete the blob of a run in progress.)
 
 ### 7. Tooling (amends ADR-020 §6, ADR-023 §7)
 

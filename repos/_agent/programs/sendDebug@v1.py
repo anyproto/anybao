@@ -53,7 +53,8 @@ def _spilled(rec):
 
 def _records(run_id, budget):
     """The run's records in seq order, spilled bodies re-hydrated while
-    `budget["left"]` lasts → (records, unresolved count)."""
+    `budget["left"]` lasts → (records, unresolved count).
+    """
     out, unresolved, after = [], 0, None
     while True:
         match = {"runId": run_id}
@@ -179,7 +180,8 @@ def send(spaceConfig, chat_id, run=None, note=None):
     `records.jsonl` (every trace record: prompts, replies, tool inputs
     and outputs), `summary.json` and `TIMELINE.md`. `sent: false` +
     `next` = the target is the chat you are answering in: link `file`
-    in your reply."""
+    in your reply.
+    """
     return _send(spaceConfig, chat_id, run, note)
 
 

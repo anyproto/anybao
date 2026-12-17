@@ -1,6 +1,7 @@
 """programs/autorecall@v1 (ADR-007 §5) — offline: fake recall/memory
 modules injected through the guest `use` seam, asserting framing,
-guards, caps, the accessCount bump, and the ROI log."""
+guards, caps, the accessCount bump, and the ROI log.
+"""
 
 from pathlib import Path
 from types import SimpleNamespace

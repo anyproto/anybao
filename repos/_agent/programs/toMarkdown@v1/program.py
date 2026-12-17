@@ -40,7 +40,8 @@ _BLOCKS = _BLOCK_WRAPPERS | {"blockquote", "ul", "ol", "li", "pre", "hr",
 
 def _sole_tag_child(tag, Tag, Comment):
     """The one element child of `tag` when every other child is
-    whitespace or a comment; None otherwise."""
+    whitespace or a comment; None otherwise.
+    """
     sole = None
     for c in tag.contents:
         if isinstance(c, Tag):
@@ -56,7 +57,8 @@ def _collapse_wrapper_chains(soup, Tag, Comment):
     """Unwrap a wrapper whose only child is a like wrapper — block in
     block (div>div>p), inline in inline (font>font>span). Lossless for
     markdown (markdownify passes span/font through; a block child keeps
-    the block break) and iterative: find_all snapshots, unwrap is O(k)."""
+    the block break) and iterative: find_all snapshots, unwrap is O(k).
+    """
     for tag in soup.find_all(list(_BLOCK_WRAPPERS | _INLINE_WRAPPERS)):
         child = _sole_tag_child(tag, Tag, Comment)
         if child is None:
@@ -69,7 +71,8 @@ def _collapse_wrapper_chains(soup, Tag, Comment):
 def _cap_quote_depth(soup, Tag, cap=_MAX_QUOTE_DEPTH):
     """A blockquote nested deeper than `cap` quote levels unwraps — its
     text stays, quoted at the cap. Collected on one explicit-stack walk,
-    unwrapped after (unwrap is local; the marks don't interact)."""
+    unwrapped after (unwrap is local; the marks don't interact).
+    """
     deep, stack = [], [(soup, 0)]
     while stack:
         node, q = stack.pop()
@@ -89,7 +92,8 @@ def _cap_depth(soup, Tag, cap=_MAX_DEPTH):
     leading text; from its first element child on, its content is
     lifted out as following siblings (document order preserved), so the
     lifted elements sit at the cap and are bounded in turn. Explicit
-    stack, every element visited once, O(n)."""
+    stack, every element visited once, O(n).
+    """
     stack = [(soup, 0)]
     while stack:
         node, d = stack.pop()
@@ -169,6 +173,7 @@ _BOLD = re.compile(r"bold|black|heavy|semibold|demi", re.I)
 _BULLET = re.compile(r"^\s*([•◦▪‣·∙\-–*]|\(?\d{1,3}[.)]|\(?[a-z][.)])\s+")
 _DIGITS = re.compile(r"\d+")
 _SPACES = re.compile(r"\s+")
+_PDF_DATE = re.compile(r"D:(\d{4})(\d\d)(\d\d)")
 
 
 class TooLarge(ValueError):
@@ -182,7 +187,8 @@ class PdfEncrypted(ValueError):
 def _page_lines(page):
     """A page's text as lines {text, size, bold, rot, y}, in content order,
     from pypdf's text visitor (fragments on one baseline join; a line's
-    size is the one most of its characters are set in)."""
+    size is the one most of its characters are set in).
+    """
     lines, cur = [], {"parts": [], "sizes": {}, "bold": True, "rot": False, "y": None}
 
     def flush():
@@ -226,7 +232,8 @@ def _page_lines(page):
 def _running_edges(per_page):
     """§3 pass 1: digit-normalized first/last-two lines recurring on at
     least half the pages (≥ 3 pages); one line per edge on a short page,
-    whose edges would otherwise be its body."""
+    whose edges would otherwise be its body.
+    """
     n = len(per_page)
     if n < 3:
         return set()
@@ -240,7 +247,8 @@ def _running_edges(per_page):
 
 def _heading_levels(lines, body):
     """§3 pass 2: heading candidates by size or bold; figure runs demoted;
-    levels ranked over the sizes that survive."""
+    levels ranked over the sizes that survive.
+    """
     for ln in lines:
         t = ln["text"]
         ok = (len(t) < _HEADING_MAX and not t.endswith((".", ",", ";", ":"))
@@ -318,12 +326,44 @@ def _blocks(per_page, drop):
     return out
 
 
+def _scalar(v):
+    """A PDF string / name / number as text; "" for null and for every
+    object whose str() is raw data (dictionaries, streams, bytes).
+    """
+    from pypdf.generic import NullObject
+
+    v = v.get_object() if hasattr(v, "get_object") else v
+    if v is None or isinstance(v, (NullObject, dict, list, bytes)):
+        return ""
+    return str(v).strip().lstrip("/")
+
+
+def _signature(sig):
+    """A signature dictionary as one line. Its /Contents is the signature
+    blob, tens of kB of bytes; nothing here checks it.
+    """
+    def part(key):
+        return _SPACES.sub(" ", _scalar(sig.get(key)))
+
+    when = _PDF_DATE.match(part("/M"))
+    bits = ["signed by " + part("/Name") if part("/Name") else "signed",
+            "-".join(when.groups()) if when else "",
+            "reason: " + part("/Reason") if part("/Reason") else ""]
+    return ", ".join(b for b in bits if b) + " (signature not verified)"
+
+
 def _fields(reader):
     """§3 pass 5: AcroForm fields that carry a value → [(name, value)]."""
     out = []
     for name, f in (reader.get_fields() or {}).items():
         v = f.get("/V") if hasattr(f, "get") else None
-        v = str(v).strip().lstrip("/") if v is not None else ""
+        v = v.get_object() if hasattr(v, "get_object") else v
+        if isinstance(v, dict) and f.get("/FT") == "/Sig":
+            v = _signature(v)
+        elif isinstance(v, list):   # a multi-select choice
+            v = ", ".join(filter(None, map(_scalar, v)))
+        else:
+            v = _scalar(v)
         if v and v not in ("Off",):
             out.append((name, v))
     return out

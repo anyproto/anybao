@@ -4,7 +4,8 @@ under the REAL guest kernel (kernelenv). Pinned: register+baseline
 before work, the (job, space)→process-id mapping, tick's fold +
 heartbeat + 404 self-heal, terminal done/failed frames (linger view,
 error cleared on reopen), notify nudges, and the silent no-op against
-a server without the facility (pre-#163)."""
+a server without the facility (pre-#163).
+"""
 
 from kernelenv import load_kernel
 
@@ -14,7 +15,8 @@ PID = "j1.id-space1"        # f"{job}.{sid}" — FakeAny maps sid = "id-"+space
 
 class WireError(Exception):
     """Raise-able with wire attrs; kernelenv relays status/code so the
-    guest's AnyError branches see the real values."""
+    guest's AnyError branches see the real values.
+    """
 
     def __init__(self, status, code, message=""):
         self.status = status
@@ -30,7 +32,8 @@ class FakeAny:
     total 0 → unknown) and resurrects a terminal row to running with
     the error cleared; finish stores the terminal state (rows linger
     in the view); missing rows 404 process.not_found. facility=False
-    models a pre-#163 server: every route 404s request.not_found."""
+    models a pre-#163 server: every route 404s request.not_found.
+    """
 
     def __init__(self, facility=True):
         self.facility = facility

@@ -2,7 +2,8 @@
 as a subprocess against a stdlib fake serving BOTH backends (any server
 + anthropic, the local store included — the trace lands there, ADR-023
 §1) on localhost. No project imports — the binary's CLI and
-the wire are the whole contract. Skips without the binary or kernel."""
+the wire are the whole contract. Skips without the binary or kernel.
+"""
 
 import json
 import subprocess
@@ -33,7 +34,8 @@ pytestmark = pytest.mark.skipif(
 
 class FakeBackends(BaseHTTPRequestHandler):
     """One localhost server answering /llm/* as anthropic and /v1/* as
-    the any server (state on the class: fresh per test via reset)."""
+    the any server (state on the class: fresh per test via reset).
+    """
 
     llm_replies: list = []
     llm_requests: list = []
@@ -120,7 +122,8 @@ class FakeBackends(BaseHTTPRequestHandler):
 
     def _local(self, body):
         """/v1/local/* — enough of the any local store (ADR-023 §2) for
-        a run to stream its trace and land its summary."""
+        a run to stream its trace and land its summary.
+        """
         cls = type(self)
         coll = cls.local.setdefault(body["coll"]["name"], {})
         op = self.path.rsplit("/", 1)[1]
@@ -158,7 +161,8 @@ class FakeBackends(BaseHTTPRequestHandler):
         """A scripted MCP server over streamable HTTP (ADR-032 §4): a
         bearer, a session issued by `initialize` and required after,
         one tool `echo`, JSON answers except `tools/call`, which answers
-        in SSE so the binary's stream fold is on the path."""
+        in SSE so the binary's stream fold is on the path.
+        """
         cls = type(self)
         cls.mcp_requests.append({"headers": {k.lower(): v for k, v in self.headers.items()},
                                  "body": body})
@@ -275,7 +279,8 @@ def _sse_events(*events):
 
 def _sse_of(reply):
     """A scripted (non-streaming) Anthropic reply as the SSE the
-    streamed wire carries: one text or tool_use block per event group."""
+    streamed wire carries: one text or tool_use block per event group.
+    """
     u = reply.get("usage", {})
     ev = [("message_start", {"type": "message_start", "message": {
         "id": "msg_fake", "type": "message", "role": "assistant", "model": "t",
@@ -316,7 +321,8 @@ def run_rt(base, spec, args, extra=(), cmd="run", tier=None, programs=None,
     """`anyrt run <spec> --args …` (or `anyrt replay <run_id>` with
     cmd="replay": `spec` is then the run id) against the fake. `tier`
     adds fields to both tier rows (e.g. a `timeout`); `config` adds
-    keys to the run's config, `secrets` lines to its secrets file."""
+    keys to the run's config, `secrets` lines to its secrets file.
+    """
     scratch = Path(tempfile.mkdtemp())
     row = {"provider": "anthropic", "model": "t", "base_url": f"{base}/llm",
            "api_key_ref": "llm.key", **(tier or {})}
@@ -401,7 +407,8 @@ def _run_records(run_id):
 def test_mock_and_replay_serve_recorded_effects(backends):
     """ADR-028 §4: `--mock <run>` serves every effect from the
     recording (the model is never called again), `replay <run>` walks
-    it strictly, `--mock-except` keeps a glob live."""
+    it strictly, `--mock-except` keeps a glob live.
+    """
     FakeBackends.reset(REPLIES_42)
     args = {"space": "s1", "chatId": "c1", "userText": "what is 40+2?"}
     proc, out, _ = run_rt(backends, "toolcaller@v1", args)
@@ -464,7 +471,8 @@ def test_mcp_call_through_the_binary_and_replays(backends):
     """ADR-032: `mcp@v1` against a scripted streamable-HTTP server —
     one `http.post` per JSON-RPC message, the bearer injected by the
     host and absent from the trace, an SSE answer folded into one
-    record, and a strict replay that touches the server no more."""
+    record, and a strict replay that touches the server no more.
+    """
     FakeBackends.reset([])
     mcp = {"mcp.server.test": {"transport": "http", "url": f"{backends}/mcp",
                                "api_key_ref": "mcp.key.test", "timeout": 20}}
@@ -677,10 +685,42 @@ def test_pdf_converts_in_the_wasm_kernel(backends):
         "    return use('toMarkdown@v1').pdf(base64.b64decode(args['pdf']))\n")
     doc = pdf([[("Report", 20, False, 720)]
                + body_lines(["Body text converted inside the kernel."], top=680)],
-              fields={"city": "Zürich – Привет"})
+              fields={"city": "Zürich – Привет",
+                      "sig": ("/Sig", "<< /Type /Sig /Contents <ABCD> >>")})
     proc, out, _ = run_rt(backends, "pdfcheck@v1",
                           {"pdf": base64.b64encode(doc).decode()}, programs=programs)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert out["status"] == "ok", out
     assert out["value"]["markdown"] == ("# Report\n\nBody text converted inside the kernel."
-                                        "\n\n## Fields\n\n- city: Zürich – Привет")
+                                        "\n\n## Fields\n\n- city: Zürich – Привет"
+                                        "\n- sig: signed (signature not verified)")
+
+
+def test_html_and_selectors_run_in_the_wasm_kernel(backends):
+    # ADR-012 §6 / ADR-031: bs4 imports soupsieve inside a try, so a
+    # soupsieve dependency missing from the wasm image (threading, copyreg
+    # in 4.x) would only show as select() failing — host tests can't see it
+    import shutil
+
+    FakeBackends.reset([])
+    programs = Path(tempfile.mkdtemp())
+    shutil.copytree(ROOT / "repos" / "_agent" / "programs" / "toMarkdown@v1",
+                    programs / "toMarkdown@v1")
+    (programs / "htmlcheck@v1.py").write_text(
+        "import bs4\n"
+        "def main(args):\n"
+        "    soup = bs4.BeautifulSoup(args['html'], 'html.parser')\n"
+        "    return {'md': use('toMarkdown@v1').html(args['html'])['markdown'],\n"
+        "            'links': [a['href'] for a in soup.select('div > a[href]')],\n"
+        "            'has': len(soup.select('div:has(> a)'))}\n")
+    page = ('<div><a href="https://ex.com/a">A</a></div>'
+            '<template><div><a href="https://ex.com/t">T</a></div></template>'
+            '<h2>Title</h2><p>body</p>')
+    proc, out, _ = run_rt(backends, "htmlcheck@v1", {"html": page}, programs=programs)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert out["status"] == "ok", out
+    md = out["value"]["md"]
+    assert md.startswith("[A](https://ex.com/a)") and md.endswith("## Title\n\nbody")
+    # soupsieve >= 4: <template> content is not part of the document
+    assert out["value"]["links"] == ["https://ex.com/a"]
+    assert out["value"]["has"] == 1

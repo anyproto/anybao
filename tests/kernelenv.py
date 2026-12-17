@@ -49,7 +49,8 @@ def __getattr__(name):   # flat module surface (ADR-010 §8)
     return _call
 '''
 
-# use("llm@v1") stand-in: chat crosses as test.llm.
+# use("llm@v1") stand-in: the real module with the model calls replaced
+# (appended, so they win) — chat crosses as test.llm, the pure parts stay.
 LLM_SHIM = '''
 class LlmError(Exception):
     pass
@@ -85,7 +86,8 @@ def judge(state, questions, tier="judge"):
 
 def local_source(spec, programs_dir=None):
     """programs/<spec>.py or programs/<spec>/program.py — the same
-    resolution order as the runtime's local_source_path."""
+    resolution order as the runtime's local_source_path.
+    """
     root = programs_dir or PROGRAMS_DIR
     p = root / f"{spec}.py"
     if not p.exists():
@@ -105,7 +107,8 @@ def load_kernel(effect=None, any_client=None, llm_chat=None, programs_dir=None,
     the guest probe cache — bump it to model an edited program,
     ADR-004 §4), or None to fall through to programs_dir.
     `on_span(name, payload)`, when given, sees
-    every span.begin / span.end (they are absorbed either way)."""
+    every span.begin / span.end (they are absorbed either way).
+    """
     def host_effect(name, payload_json):
         payload = json.loads(payload_json)
         try:
@@ -118,7 +121,7 @@ def load_kernel(effect=None, any_client=None, llm_chat=None, programs_dir=None,
                 if spec.split(":")[-1] == "any@v1" and any_client is not None:
                     src = ANY_SHIM
                 elif spec.split(":")[-1] == "llm@v1" and llm_chat is not None:
-                    src = LLM_SHIM
+                    src = local_source("llm@v1") + LLM_SHIM
                 else:
                     src = None
                     if module_source is not None:
@@ -181,7 +184,8 @@ def load_kernel(effect=None, any_client=None, llm_chat=None, programs_dir=None,
 def kernel_globals(now=0.0, offset_s=0):
     """The kernel's pure time globals (ADR-019 §1/§8) for harnesses
     that exec a program under a hand-made namespace: ts_s / instant /
-    fmt_ts / tz_offset / now, backed by a fixed clock."""
+    fmt_ts / tz_offset / now, backed by a fixed clock.
+    """
     app = load_kernel(effect=lambda n, p: {"epoch": now, "offset_s": offset_s})
     return {"ts_s": app.ts_s, "instant": app.instant, "fmt_ts": app.fmt_ts,
             "tz_offset": app.tz_offset, "now": app.now}

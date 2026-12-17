@@ -4,7 +4,8 @@ fake in-memory space store, and kernelenv's module_source hook serves
 that store to module.resolve — so the post-save use() probe, the
 marker-keyed edit liveness, and the kernel import allowlist are all
 exercised for real. The validation corpus is shared with deploy.rs
-(tests/fixtures/program_validation.jsonl, ADR-013 §3 O2)."""
+(tests/fixtures/program_validation.jsonl, ADR-013 §3 O2).
+"""
 
 import json
 from pathlib import Path
@@ -42,7 +43,8 @@ def main(args):
 
 class FakeAny:
     """The any@v1 surface programs@v1 touches, over an in-memory
-    program store: {sid: {oid: {"program": props, "code": str?}}}."""
+    program store: {sid: {oid: {"program": props, "code": str?}}}.
+    """
 
     def __init__(self, spaces=(SID,)):
         self.spaces = {s: {} for s in spaces}

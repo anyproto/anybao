@@ -7,7 +7,8 @@ Delegate when intermediate steps would only clutter your context (a
 survey, a batch transformation, a research errand). Write the task
 like a good ticket: goal, inputs (ids, names), what the report must
 contain — the child starts blank and knows nothing of this
-conversation. Blocking, sequential; don't nest beyond one level."""
+conversation. Blocking, sequential; don't nest beyond one level.
+"""
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
 
@@ -32,7 +33,8 @@ def delegate(space, task, opts=None):
     "tier"?, "agentName"? (default "bao-sub"), "chatId"?}. `report`
     is the child's final reply text; `stop` is "done" or "wrapup" (a
     ceiling hit — the report is then a progress summary, not a
-    completion)."""
+    completion).
+    """
     opts = opts or {}
     task = "" if task is None else str(task)
     if not task.strip():

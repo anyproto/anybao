@@ -97,7 +97,8 @@ class provider_failed(Exception):
 
 def chat_text(text):
     """A chat message as the user sees it: links reduced to their label, each
-    line's whitespace collapsed, empty lines dropped, MESSAGE_CHARS at most."""
+    line's whitespace collapsed, empty lines dropped, MESSAGE_CHARS at most.
+    """
     shown = _LINK.sub(lambda m: m.group(1), str(text or ""))
     lines = [" ".join(ln.split()) for ln in shown.splitlines()]
     return "\n".join(ln for ln in lines if ln)[:MESSAGE_CHARS]
@@ -105,7 +106,8 @@ def chat_text(text):
 
 def sentences(text):
     """The sentences of a shown message, verbatim: split at line ends and at
-    . ! ? followed by whitespace (a URL's dots stay put)."""
+    . ! ? followed by whitespace (a URL's dots stay put).
+    """
     out = []
     for line in str(text or "").splitlines():
         out += [s.strip() for s in _SENTENCE_END.split(line) if s.strip()]
@@ -114,7 +116,8 @@ def sentences(text):
 
 def ask_kind(sentence):
     """`request` for a sentence with a request phrase, `question` for one
-    ending in "?", else None."""
+    ending in "?", else None.
+    """
     if _REQUEST.search(sentence):
         return "request"
     if _QUESTION.search(sentence):
@@ -124,7 +127,8 @@ def ask_kind(sentence):
 
 def mentioned(message):
     """The identities a message mentions: the server's derived `mentions`
-    (text mentions and the replied-to author), else the text's any://u/ links."""
+    (text mentions and the replied-to author), else the text's any://u/ links.
+    """
     found = message.get("mentions")
     if isinstance(found, list):
         return [str(i) for i in found if i]
@@ -134,7 +138,8 @@ def mentioned(message):
 def addressed_to_me(message, me, space_is_one_to_one, my_message_ids=()):
     """True when a message is addressed to the user: a one-to-one space, a
     mention of the user (or a reply to them — the server folds the replied-to
-    author into `mentions`), or a reply to a message of theirs we read."""
+    author into `mentions`), or a reply to a message of theirs we read.
+    """
     if space_is_one_to_one:
         return True
     if me in mentioned(message):
@@ -233,7 +238,8 @@ def _merge_stats(space, hub, datasets, stats):
 
 def _write_new(space, hub, dataset, records, error):
     """Write the records the store lacks → how many landed. A deleted id is the
-    user's answer (upsert.record_deleted); any other refusal raises `error`."""
+    user's answer (upsert.record_deleted); any other refusal raises `error`.
+    """
     by_id = {}
     for r in records:
         by_id.setdefault(r["id"], r)
@@ -313,7 +319,8 @@ class _Run:
         FIRST_VISIT_DAYS ago, which `config/chatScan.floor` then keeps for
         the chat: later reads pass over anything created before it (a
         message synced in late), so a visit a stop cut short cannot read
-        past the window the first one set."""
+        past the window the first one set.
+        """
         last = self.cursor.get(chat)
         if last:
             rows = _any.query(sid, chat, "chat_messages", filter={"_ver.id": {"$gt": last}},
@@ -373,7 +380,8 @@ class _Run:
 
     def message(self, row, ctx):
         """Handle one message → "next", or "stop" to leave the rest of the chat
-        (and the cursor before this message) for the next run."""
+        (and the cursor before this message) for the next run.
+        """
         if is_passed_over(row):
             self.stats["passedOver"] += 1
             return "next"
@@ -438,7 +446,8 @@ class _Run:
     def asks_of(self, row, text, ctx):
         """One ask per sentence with a request phrase or a trailing "?". The
         stored `suggestedDeadline` is the rule table's for the run's day, so
-        it is never already past when it lands (write-once)."""
+        it is never already past when it lands (write-once).
+        """
         creator = row.get("creator") or ""
         at = ts_s(row.get("createdAt")) or self.today  # noqa: F821 - guest global
         link = record_link(ctx["sid"], ctx["chat"], "chat_messages", row["id"])
@@ -497,7 +506,8 @@ class _Run:
 
     def _checklist(self, sid, page, editor):
         """(the checklist asks a page's unchecked items make, the ids of its
-        checked blocks)."""
+        checked blocks).
+        """
         at = ts_s(page.get("modifiedAt")) or self.today  # noqa: F821 - guest global
         out, ticked = [], set()
         for block in _any.query(sid, page["id"], "editor_blocks",
@@ -520,7 +530,8 @@ class _Run:
 
     def _close_checked(self, checked):
         """Mark done the open checklist asks of the pages read whose block the
-        user has ticked since (ADR-033 §7.8) → how many."""
+        user has ticked since (ADR-033 §7.8) → how many.
+        """
         pages = sorted(p for p, blocks in checked.items() if blocks)
         if not pages:
             return 0
@@ -561,7 +572,8 @@ def _plural(n, word):
 def suggestion_card(space, hub, datasets, today):
     """The day's task_suggestion card when the hub keeps cards and the day has
     none → its id, or None (ADR-033 §7.7). The title counts every open
-    suggestion; the card carries the newest CARD_ITEMS of them."""
+    suggestion; the card carries the newest CARD_ITEMS of them.
+    """
     if not datasets.get("cards"):
         return None
     day = fmt_ts(today, "%Y-%m-%d", 0)[:10]  # noqa: F821 - guest global

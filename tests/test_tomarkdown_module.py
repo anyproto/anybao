@@ -5,7 +5,8 @@ markdownify under the kernel's 1000-frame limit, and a converter failure
 degrades to plain text — never an error. For pdf(), on generated PDFs
 (tests/pdfgen.py): the §3 passes, the page bound + `next`, scanned /
 encrypted / oversize refusals, Blob input. Pure compute: no effects
-beyond blob.read."""
+beyond blob.read.
+"""
 
 import pytest
 from kernelenv import load_kernel
@@ -170,6 +171,27 @@ def test_pdf_appends_filled_form_fields():
                                  fields={"name": "Ann Lee", "empty": ""}))
     assert out["markdown"].endswith("## Fields\n\n- name: Ann Lee")
     assert out["fields"] == 1
+
+
+def test_pdf_fields_never_carry_raw_objects():
+    blob = "<" + "AB" * 20_000 + ">"
+    out = _pdf_load()[1].pdf(pdf(
+        [body_lines(["A contract with two signatures on it."])],
+        fields={
+            "Sig1": ("/Sig", f"<< /Type /Sig /Name (Ann Lee) /M (D:20260526094336Z) "
+                             f"/Reason (I\nagree) /ByteRange [0 1 2 3] /Contents {blob} >>"),
+            "Sig2": ("/Sig", f"<< /Type /Sig /Contents {blob} >>"),
+            "colors": ("/Ch", "[(red) (blue)]"),
+            "odd": ("/Tx", "<< /Some /Dictionary >>"),
+            "none": ("/Tx", "null"),
+            "box": ("/Btn", "/Yes"),
+        }))
+    assert out["markdown"].split("## Fields\n\n")[1].splitlines() == [
+        "- Sig1: signed by Ann Lee, 2026-05-26, reason: I agree (signature not verified)",
+        "- Sig2: signed (signature not verified)",
+        "- colors: red, blue",
+        "- box: Yes"]
+    assert out["fields"] == 4
 
 
 def test_pdf_refuses_encrypted_files():

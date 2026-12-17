@@ -2,7 +2,8 @@
 in the text of a model call is a short handle on the wire, and every
 handle in the reply is a link again. The key rule, the link shapes and
 the kinds are asserted on the pure functions; the placement (handles in
-the `http.post` body, links in what `chat` returns) end to end."""
+the `http.post` body, links in what `chat` returns) end to end.
+"""
 
 import json
 
@@ -14,7 +15,8 @@ FILL = "abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwxyz"
 
 def oid(tail):
     """An object id (59 characters) whose text after the header starts
-    with `tail`."""
+    with `tail`.
+    """
     return HEAD + (tail + FILL)[:52]
 
 

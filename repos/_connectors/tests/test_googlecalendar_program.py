@@ -7,7 +7,8 @@ credential plumbing on every request, the typed not-connected
 EffectError mapping to googleAuth._friendly's connect() guidance, the
 syncToken-vs-window param exclusivity (a sync call must NOT send
 timeMin/timeMax/orderBy/q — Google rejects the mix), and upcoming()'s
-timeMin coming from the recorded time.now effect."""
+timeMin coming from the recorded time.now effect.
+"""
 
 import datetime
 import json
@@ -83,7 +84,8 @@ class FakeGoogle:
     """Serves http.get + sleep + time.now from ordered (url-substring
     → response) routes — first match wins. Asserts the managed
     credential ref on every http request; an Exception value is
-    raised host-side → guest EffectError."""
+    raised host-side → guest EffectError.
+    """
 
     def __init__(self, routes, epoch=EPOCH):
         self.routes = list(routes)
@@ -268,7 +270,8 @@ OWN_ID = "baodraft" + UUID.replace("-", "")
 
 class FakeCalendarRW:
     """Records every http effect as (verb, payload); answers each with
-    `reply` (an Exception raises host-side). uuid4 is fixed."""
+    `reply` (an Exception raises host-side). uuid4 is fixed.
+    """
 
     def __init__(self, reply):
         self.reply = reply

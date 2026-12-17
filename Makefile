@@ -1,12 +1,16 @@
-.PHONY: api-drift kernel runtime runtime-check test test-runtime test-integration lint licenses-check model-check test-model
+.PHONY: api-drift kernel runtime runtime-check test test-runtime test-integration lint licenses-check vendored-check schemas schemas-check model-check test-model
 
 # Componentized CPython guest (runtime/guest + runtime/wit -> bin/kernel.wasm).
 # ~1.4s build; the guest tests need it. Artifact is gitignored.
 kernel: bin/kernel.wasm
 
+# Every guest source, vendored packages included. Directories are listed
+# too: deleting a file changes only its directory's mtime.
+GUEST_SRC := $(shell find runtime/guest -name __pycache__ -prune -o \( -type d -o -name '*.py' \) -print)
+
 # compileall first: from a tree without .pyc files the pre-init snapshot
 # keeps the compiler's heap (+2 MB today, +25 MB with pypdf; ADR-031 §7)
-bin/kernel.wasm: runtime/guest/app.py runtime/wit/kernel.wit
+bin/kernel.wasm: $(GUEST_SRC) runtime/wit/kernel.wit uv.lock
 	mkdir -p bin
 	uv run python -m compileall -q runtime/guest
 	uv run componentize-py -d runtime/wit -w kernel componentize -p runtime/guest app -o bin/kernel.wasm
@@ -74,8 +78,22 @@ test: kernel
 test-integration: kernel
 	uv run pytest -m integration
 
-lint: runtime-check
+lint: runtime-check schemas-check
 	uv run ruff check .
+
+# The reply-item schemas (ADR-005 §1.8): schemas/<repo>/*.json ->
+# repos/<repo>/programs/schemas@v1.py, checked in because programs
+# deploy from the tree.
+schemas:        ## compile the JSON Schemas into the schemas@v1 programs
+	uv run --locked python tools/gen_schemas.py
+
+schemas-check:  ## fail when a generated schemas@v1 program is stale
+	uv run --locked python tools/gen_schemas.py --check
 
 licenses-check:
 	uv run --locked python tools/check_licenses.py
+
+# vendored guest packages vs their wheels, PyPI, OSV and their GitHub
+# advisories (network); CI runs it on pull requests and before a release
+vendored-check:
+	uv run --locked python tools/check_vendored.py

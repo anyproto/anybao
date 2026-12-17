@@ -1,6 +1,7 @@
 """programs/rollup@v1 — the hierarchical rollup trigger job (ADR-006
 §2), tested host-side by exec-ing the guest source with fake any@v1 /
-llm@v1 modules injected through the `use` seam."""
+llm@v1 modules injected through the `use` seam.
+"""
 
 from pathlib import Path
 from types import SimpleNamespace

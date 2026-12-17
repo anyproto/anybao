@@ -2,7 +2,8 @@
 is tier-1 importable, describe() renders docstring + typed signatures
 with span kind tags, help() prints through the cell's traced print.
 Runs the REAL kernel via kernelenv — the only fake is the effect
-boundary."""
+boundary.
+"""
 
 import inspect as host_inspect
 import types
@@ -46,7 +47,8 @@ def main(args):
 
 def guest_module(app, src=SRC, name="fake"):
     """A module exec'd exactly the way use() does it (ADR-004), minus
-    the resolve effect."""
+    the resolve effect.
+    """
     mod = types.ModuleType(name)
     mod.__dict__.update(app._fresh_ns())
     exec(compile(src, f"<{name}@v1>", "exec"), mod.__dict__)
@@ -123,7 +125,8 @@ def test_tool_docs_composes_from_real_programs():
     from REAL program sources through the real kernel: one line per tool
     (its docstring summary), help() serves the methods; any@v1 declares
     `__any_listing__ = "names"` and keeps a section with its method names
-    — listed ones only."""
+    — listed ones only.
+    """
     app = load_kernel(effect=lambda n, p: {})
     tc = app.use("toolcaller@v1")
 
@@ -190,7 +193,8 @@ def test_span_name_derives_from_module_and_def():
     """ADR-003 §4b (2026-08-14): span(name=None) records the anchor
     `<module>.<def>` read off the decorated function; an explicit name
     stays a deliberate display override; no module context (cell code)
-    falls back to the bare def name."""
+    falls back to the bare def name.
+    """
     app = load_kernel()
     recorded = []
     app._effect = lambda name, payload=None: recorded.append((name, payload)) or {}
@@ -228,7 +232,8 @@ def test_span_name_derives_from_module_and_def():
 
 def test_module_print_reaches_the_calling_cells_digest():
     """ADR-003 §3 (2026-09-09): a program module's print() is the
-    active cell's printer; outside a cell it is a no-op."""
+    active cell's printer; outside a cell it is a no-op.
+    """
     from kernelenv import load_kernel
     src = 'def hi():\n    print("from module")\n    return 1\n' \
           'print("at import")\n'
@@ -246,7 +251,8 @@ def test_help_on_http_verbs_and_env_teaches_credential_injection():
     """ADR-021 §8.7: `help(http.get)` names `credential=` and the
     `local.key.*` namespace, `help(env)` says it is never a secret —
     the anyscribe run (BOB-87) showed bao reaching for `env()` because
-    `help(http.get)` printed only the signature."""
+    `help(http.get)` printed only the signature.
+    """
     app = load_kernel()
     for verb in ("get", "post", "put", "patch", "delete", "head"):
         out = app.describe(getattr(app.http, verb))

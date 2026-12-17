@@ -2,19 +2,22 @@
 mechanisms that ship DISABLED. These tests are their offline evals: the
 mechanism gate each must hold before its trigger is ever enabled. Guest
 sources run with fake any@v1 / llm@v1 / memory@v1 / recall@v1 modules
-injected through the `use` seam."""
+injected through the `use` seam.
+"""
 
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from kernelenv import kernel_globals
+import pytest
+from kernelenv import kernel_globals, load_kernel
 
 PROGRAMS_DIR = Path(__file__).resolve().parents[1] / "repos" / "_agent" / "programs"
 
 DAY = 86400
 NOW = 1_700_000_000
 _K = kernel_globals(now=NOW)
+_MODULES = load_kernel().use   # the real programs, for their pure functions
 
 
 def at(seconds):
@@ -102,7 +105,9 @@ class FakeGuest:
         if spec == "any@v1":
             return self   # flat module surface (ADR-010 §8)
         if spec == "llm@v1":
-            return SimpleNamespace(chat=self.chat)
+            return SimpleNamespace(chat=self.chat, json_values=_MODULES("llm@v1").json_values)
+        if spec == "schemas@v1":
+            return _MODULES(spec)
         if spec == "memory@v1":
             return SimpleNamespace(memory=lambda client: self)
         if spec == "recall@v1":
@@ -182,6 +187,18 @@ def test_reflection_skips_small_clusters_and_recalled_items():
     out = run_main("reflection@v1.py", fake, ARGS)
     assert out == {"clusters": 1, "insights": 0, "contradictions": 0, "errors": 0}
     assert fake.llm_calls == []
+
+
+@pytest.mark.parametrize("reply, errors", [
+    ("null", 0),                                       # nothing to reflect
+    ('{"insight": null, "contradictions": []}', 0),
+    ("They do not add up.", 1),
+    ('{"insight": {"context": "a sum", "body": "cut', 1),  # its fragment is no verdict
+])
+def test_reflection_without_a_verdict_saves_nothing(reply, errors):
+    fake = FakeGuest(items=[stale(f"m{i}") for i in range(3)], llm_texts=[reply])
+    out = run_main("reflection@v1.py", fake, ARGS)
+    assert out["errors"] == errors and out["insights"] == 0 and fake.saves == []
 
 
 # --- evolution eval -----------------------------------------------------------
