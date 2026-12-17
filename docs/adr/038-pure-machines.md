@@ -1,10 +1,12 @@
 # ADR-038: Pure machines — where the order of steps is decided, and how it is tested
 
-Status: **Proposed** (2026-12-15, not accepted)
+Status: **Proposed** (2026-12-15, not accepted; amended 2026-12-17:
+§5.1 and open question 1, after the review of PR #212)
 Date: 2026-12-15
 Builds on: ADR-037 (the trigger state machine, its Quint model and the
 replay), ADR-023 §6 (the blob sweep)
-Amends when accepted: ADR-011 §6 (the OAuth grant, §5 below)
+Amends when accepted: ADR-011 (its §14, the provider machine, which
+corrects §6, §8 and §11 to §13; §5 below)
 
 ## Context
 
@@ -34,6 +36,14 @@ endpoint:
 (In order 1 the test did the store step of the consent flow directly,
 without the consent page. `refresh` and `disconnect` were the real
 functions.)
+
+**Amended 2026-12-17.** The small fix of open question 1 was written
+(PR #212: one lock of the process around the test and the write). Its
+review forced 24 orders of steps with tests and confirmed thirteen
+faults, five of them in the fix. Two changed copies of the fix, one
+with the lock broken, pass every test. ADR-011 §14.1 has the causes.
+The fix closed the two orders above. It did not make the code safe to
+change, and that is the case for the machine.
 
 Unit tests did not find these, and more of the same would not. A unit
 test calls one function, or calls several in the order its author had in
@@ -141,15 +151,24 @@ kept. A model without a replay is a drawing; it does not land.
 
 ### 5. What gets a machine, in this order
 
-1. **The OAuth grant** (`oauth.rs`). One machine for each stored grant.
-   Events: refresh asked, refresh answered, consent answered, disconnect.
-   The rule both orders above need: an answer counts only while the grant
-   still holds the token that the request was sent with. A late success
-   for a disconnected grant is not stored, and the token it carries is
-   revoked. Properties: after a disconnect no token of the grant is
-   stored; a late answer never removes a token it was not asked with; a
-   grant that nobody ended still refreshes. One device, so no Quint: the
-   tokens are device-local (ADR-011 §1). The change amends ADR-011 §6.
+1. **The OAuth provider** (`oauth.rs`). One machine for each
+   **provider**, not for each stored grant (amended 2026-12-17). A
+   revoke at Google ends every grant that the user gave the project,
+   one consent is pending for a provider, and the default account is a
+   row of the provider. A machine for one grant cannot decide any of
+   the three. ADR-011 §14 is the contract: the events and effects, the
+   seven rules, the revoke plan, the phases of the consent, the
+   properties, and the steps in which it lands. The rule both orders
+   above need is its rule 1: an answer counts only for the grant it
+   was asked for.
+
+   The tokens are **not** device-local: the token rows reach every
+   device of the account (ADR-011 §3, amended 2026-09-27; an earlier
+   text of this section said the opposite). By §1 that calls for a
+   Quint model. Decided 2026-12-17: not now. The machine gets a
+   property test on one device, and the case of two devices is a
+   written limit (ADR-011 §14.8) that a later design must remove. The
+   machine is a crate from the start, so a model can join it later.
 2. **The chat intake** (`serve.rs`: `watch_chat`, `start_or_inject`, the
    ticker's drain; `triggers::Watcher`). Messages, the stop button,
    messages deferred while the overlays sync, and the messages left in a
@@ -203,9 +222,10 @@ A change that §1 names answers three questions in its pull request:
 
 ## Open questions
 
-1. **Do the OAuth faults wait for the machine?** Proposed: no. A small
-   fix first (the late answer compares the token it was sent with), as an
-   ADR-011 amendment; the machine follows and keeps the two orders as
-   named tests.
+1. **Do the OAuth faults wait for the machine?** Answered 2026-12-17:
+   the small fix was tried, and its review is in the Context. Proposed
+   now: PR #212 lands reduced, as a bridge (ADR-011 §14.10), and every
+   other fault waits for the machine. A patch for each fault adds lock
+   sections that no test holds in place.
 2. **ADR-037 is still Proposed**, and this ADR builds on it. Accept it
    first, or both together?
