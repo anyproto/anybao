@@ -1280,8 +1280,13 @@ impl Broker {
                     .get("seconds")
                     .and_then(|s| s.as_f64())
                     .unwrap_or(0.0);
-                std::thread::sleep(std::time::Duration::from_secs_f64(secs.min(300.0)));
-                Ok(json!({"slept": payload.get("seconds").cloned().unwrap_or(Value::Null)}))
+                let wanted = std::time::Duration::from_secs_f64(secs.clamp(0.0, 300.0));
+                match self.sleep_within_run(wanted) {
+                    None => {
+                        Ok(json!({"slept": payload.get("seconds").cloned().unwrap_or(Value::Null)}))
+                    }
+                    Some(slept) => Ok(json!({"slept": slept.as_secs_f64(), "cut": true})),
+                }
             }
             "env.get" => {
                 let key = payload.get("name").and_then(|n| n.as_str()).unwrap_or("");
@@ -2397,6 +2402,35 @@ impl Broker {
         });
         self.resolve_cache.insert(spec.into(), out.clone());
         Ok(out)
+    }
+
+    /// Sleep `wanted`, but never past the run's wall deadline and never
+    /// through a raised interrupt flag (ADR-003 §2 amendment): the epoch
+    /// callback cannot reach a blocked host call, so a plain sleep held
+    /// an already ended run for up to 300 s. None = slept in full;
+    /// `Some(elapsed)` = cut short, and the guest traps at its next
+    /// epoch tick.
+    fn sleep_within_run(&self, wanted: std::time::Duration) -> Option<std::time::Duration> {
+        const STEP: std::time::Duration = std::time::Duration::from_millis(100);
+        let started = Instant::now();
+        loop {
+            let elapsed = started.elapsed();
+            if elapsed >= wanted {
+                return None;
+            }
+            if self.interrupt.load(std::sync::atomic::Ordering::Relaxed) {
+                return Some(elapsed);
+            }
+            let mut step = STEP.min(wanted - elapsed);
+            if let Some(deadline) = self.deadline {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Some(elapsed);
+                }
+                step = step.min(left);
+            }
+            std::thread::sleep(step);
+        }
     }
 
     /// `bao.status` (ADR-025 §3): store/clear bao's status line in the
@@ -6065,6 +6099,41 @@ mod tests {
         assert_eq!(err.type_, "URLError");
         assert!(err.message.contains("wall deadline"), "{}", err.message);
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn sleep_ends_at_the_run_deadline() {
+        let mut b = make_broker("run_sleep_wall");
+        b.deadline = Some(std::time::Instant::now() + std::time::Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        let out = b.call("sleep", json!({"seconds": 30})).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(out["cut"], true, "{out}");
+        assert!(out["slept"].as_f64().unwrap() < 2.0, "{out}");
+    }
+
+    #[test]
+    fn sleep_is_cut_by_the_interrupt_flag() {
+        let mut b = make_broker("run_sleep_break");
+        let flag = b.interrupt.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        let out = b.call("sleep", json!({"seconds": 30})).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(out["cut"], true, "{out}");
+    }
+
+    #[test]
+    fn sleep_inside_the_budget_runs_in_full() {
+        let mut b = make_broker("run_sleep_full");
+        b.deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+        let started = std::time::Instant::now();
+        let out = b.call("sleep", json!({"seconds": 0.25})).unwrap();
+        assert!(started.elapsed() >= std::time::Duration::from_millis(250));
+        assert_eq!(out, json!({"slept": 0.25}));
     }
 
     #[test]
