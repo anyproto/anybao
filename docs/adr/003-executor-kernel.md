@@ -364,6 +364,18 @@ Defaults config-injected (ADR-002 policy rule); every limit hit is
 recorded (a `cell.interrupted` marker in the trace via the cell's
 terminal record) and surfaces as `CellResult.interrupted` + `error`.
 
+**Limits are typed (amendment 2026-12-17, ADR-005 §3 run limits).**
+The epoch callback returns a `RunLimit` (`Timeout` / `Interrupted`)
+on the wasmtime error's chain, and the runner's `limit_error` names
+the limit on the cell's terminal record: `FuelExhausted` (out of
+fuel), `RunTimeout` (the run's wall budget, `RUN_TIMEOUT_S` = 1200 s
+in serve), `Interrupted` (the hard break). The first two messages
+teach the recovery: smaller chunks, or a fresh run that writes as it
+goes. Any other trap keeps its root cause as `message` and the wasm
+backtrace as `detail` — a backtrace names the instruction the trap
+landed on, never why the engine stopped (a timeout reads as
+`cabi_realloc` under a host effect).
+
 **Metrics are first-class (review 2026-07-07)** — sobek could measure
 none of this; wasmtime measures all of it for free, so every cell's
 terminal trace record (and thus the debug log) carries:
