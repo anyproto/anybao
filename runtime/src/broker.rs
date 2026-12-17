@@ -434,18 +434,45 @@ impl Broker {
     /// The bytes behind a raw ref (ADR-026 §3/§4) from this run's blob
     /// directory; a missing file is a typed failure.
     fn blob_bytes(&self, r: &Value) -> Result<Vec<u8>, EffectFailure> {
-        let hash = r["__blob"].as_str().unwrap_or("");
-        let missing = || EffectFailure {
-            type_: "blob_missing".into(),
-            message: format!("no blob {hash} in this bao's blob directory"),
+        self.read_blob_dir(r["__blob"].as_str().unwrap_or(""), |dir, hash| {
+            dir.read(hash)
+        })
+    }
+
+    /// One read of the blob directory. `blob_missing` says the file is
+    /// not there, `blob_read_failed` that it is and cannot be read; the
+    /// log line has the path, which the guest never sees.
+    fn read_blob_dir<T>(
+        &self,
+        hash: &str,
+        read: impl Fn(&crate::blob::BlobDir, &str) -> anyhow::Result<Option<T>>,
+    ) -> Result<T, EffectFailure> {
+        let run = self.writer.run_id();
+        let (place, found) = match &self.writer.blob_dir {
+            Some(dir) => (dir.dir().display().to_string(), read(dir, hash)),
+            None => ("this run has no blob directory".into(), Ok(None)),
         };
-        let dir = self.writer.blob_dir.as_ref().ok_or_else(missing)?;
-        dir.read(hash)
-            .map_err(|e| EffectFailure {
-                type_: "blob_missing".into(),
-                message: format!("blob {hash}: {e}"),
-            })?
-            .ok_or_else(missing)
+        match found {
+            Ok(Some(v)) => Ok(v),
+            Ok(None) => {
+                tracing::warn!("blob missing (run {run}, {hash}): {place}");
+                Err(EffectFailure {
+                    type_: "blob_missing".into(),
+                    message: format!(
+                        "no blob {hash} in this bao's blob directory. This is bao's own copy, \
+                         not the any server's: fetch the source again (any.file_content, \
+                         http.get); retry_file and pin_file do not restore it"
+                    ),
+                })
+            }
+            Err(e) => {
+                tracing::warn!("blob read failed (run {run}, {hash}): {place}: {e:#}");
+                Err(EffectFailure {
+                    type_: "blob_read_failed".into(),
+                    message: format!("blob {hash} is on this device and cannot be read: {e:#}"),
+                })
+            }
+        }
     }
 
     /// ADR-026 §3: a raw ref anywhere inside a `json` payload is sent
@@ -488,18 +515,7 @@ impl Broker {
             .get("length")
             .and_then(|l| l.as_u64())
             .unwrap_or(u64::MAX);
-        let missing = || EffectFailure {
-            type_: "blob_missing".into(),
-            message: format!("no blob {hash} in this bao's blob directory"),
-        };
-        let dir = self.writer.blob_dir.as_ref().ok_or_else(missing)?;
-        let bytes = dir
-            .read_range(hash, offset, length)
-            .map_err(|e| EffectFailure {
-                type_: "blob_missing".into(),
-                message: format!("blob {hash}: {e}"),
-            })?
-            .ok_or_else(missing)?;
+        let bytes = self.read_blob_dir(hash, |dir, hash| dir.read_range(hash, offset, length))?;
         use base64::Engine as _;
         Ok(json!({
             "data": base64::engine::general_purpose::STANDARD.encode(&bytes),
@@ -508,8 +524,12 @@ impl Broker {
     }
 
     /// `blob.put {data: base64, mime}` → the payload the record sees:
-    /// `{ref}` (ADR-026 §4).
-    fn materialize_put(&self, payload: &Value) -> Result<Value, EffectFailure> {
+    /// `{ref}` (ADR-026 §4), and the failure the effect records when the
+    /// write did not work.
+    fn materialize_put(
+        &self,
+        payload: &Value,
+    ) -> Result<(Value, Option<EffectFailure>), EffectFailure> {
         use base64::Engine as _;
         let data = payload.get("data").and_then(|d| d.as_str()).unwrap_or("");
         let bytes = base64::engine::general_purpose::STANDARD
@@ -522,7 +542,18 @@ impl Broker {
             .get("mime")
             .and_then(|m| m.as_str())
             .unwrap_or("application/octet-stream");
-        Ok(json!({"ref": self.writer.put_raw(&bytes, mime)}))
+        Ok(match self.writer.store_raw(&bytes, mime) {
+            Ok(r) => (json!({"ref": r}), None),
+            Err(e) => {
+                let hash = crate::blob::hash_of(&bytes);
+                let r = crate::blob::raw_ref(&hash, bytes.len(), mime);
+                let failure = EffectFailure {
+                    type_: "blob_write_failed".into(),
+                    message: format!("{} bytes not stored on this device: {e:#}", bytes.len()),
+                };
+                (json!({"ref": r}), Some(failure))
+            }
+        })
     }
 
     /// Record-mode permissive broker — the shape main.rs builds today.
@@ -986,10 +1017,10 @@ impl Broker {
         // ADR-026 §4: `blob.put`'s normaliser materialises — the bytes go
         // to the directory here, the recorded input is the ref (its key
         // is content-addressed; replay re-mints the same ref).
-        let payload = if name == "blob.put" {
+        let (payload, put_failure) = if name == "blob.put" {
             self.materialize_put(&payload)?
         } else {
-            payload
+            (payload, None)
         };
         let class = self.classify(name, &payload);
         let cap = self.cap_of(name, &payload);
@@ -1147,7 +1178,10 @@ impl Broker {
         let step = self.step_begin(name, class, &canonical, span.as_deref());
         let t0 = Instant::now();
         let outer_meta = self.effect_meta.take();
-        let result = self.execute(name, &payload);
+        let result = match put_failure {
+            Some(failure) => Err(failure),
+            None => self.execute(name, &payload),
+        };
         let own_meta = std::mem::replace(&mut self.effect_meta, outer_meta);
         let dur_ms = t0.elapsed().as_millis() as i64;
         let mut meta = own_meta.unwrap_or_default();
@@ -2106,6 +2140,20 @@ impl Broker {
         }
         let force_text = payload.get("response").and_then(|r| r.as_str()) == Some("text");
         let media = media_of(headers.get("content-type").and_then(|v| v.as_str()));
+        let store = |bytes: &[u8]| {
+            let mime = media.as_deref().unwrap_or("application/octet-stream");
+            self.writer
+                .store_raw(bytes, mime)
+                .map_err(|e| EffectFailure {
+                    type_: "blob_write_failed".into(),
+                    message: format!(
+                        "{final_url}: the server answered {status} with {} bytes, and this device \
+                         could not store them: {e:#}. The request reached the server: do not \
+                         repeat it if it writes",
+                        bytes.len()
+                    ),
+                })
+        };
         let declared_text = media.as_deref().is_some_and(is_text_media);
         let body = if force_text || media.as_deref().is_some_and(|m| m.starts_with("text/")) {
             // the move when valid (a streamed body is large), lossy only when not
@@ -2116,16 +2164,10 @@ impl Broker {
         } else if declared_text || media.is_none() {
             match String::from_utf8(bytes) {
                 Ok(text) => Value::String(text),
-                Err(e) => self.writer.put_raw(
-                    e.as_bytes(),
-                    media.as_deref().unwrap_or("application/octet-stream"),
-                ),
+                Err(e) => store(e.as_bytes())?,
             }
         } else {
-            self.writer.put_raw(
-                &bytes,
-                media.as_deref().unwrap_or("application/octet-stream"),
-            )
+            store(&bytes)?
         };
         let mut out = json!({"status": status, "headers": headers, "url": final_url});
         out["body"] = body;
@@ -5562,6 +5604,91 @@ mod tests {
             .call("http.get", json!({"url": format!("{base}/j")}))
             .unwrap();
         assert_eq!(out["body"], json!("{\"a\":1}"));
+    }
+
+    /// A blob directory that cannot exist: its parent is a file.
+    fn broken_blob_dir(root: &std::path::Path) -> crate::blob::BlobDir {
+        let file = root.join("not-a-directory");
+        std::fs::write(&file, b"x").unwrap();
+        crate::blob::BlobDir::new(&file)
+    }
+
+    /// ADR-026 §2: a body the device cannot store fails the effect with
+    /// the cause; the guest never holds a ref that nothing can read.
+    #[test]
+    fn unstored_bytes_fail_the_effect() {
+        let base = fake_server(2, |req| {
+            let _ = req.respond(
+                tiny_http::Response::from_data(vec![0xff, 0xd8, 0xff]).with_header(
+                    tiny_http::Header::from_bytes("Content-Type", "image/jpeg").unwrap(),
+                ),
+            );
+        });
+        let root = tempfile::tempdir().unwrap();
+        for dir in [Some(broken_blob_dir(root.path())), None] {
+            let mut b = make_broker("run_unstored");
+            b.writer.blob_dir = dir;
+            let e = b
+                .call("http.get", json!({"url": format!("{base}/f")}))
+                .unwrap_err();
+            assert_eq!(e.type_, "blob_write_failed", "{}", e.message);
+            assert!(e.message.contains("answered 200 with 3 bytes"));
+            let e = b
+                .call("blob.put", json!({"data": "eA==", "mime": "text/plain"}))
+                .unwrap_err();
+            assert_eq!(e.type_, "blob_write_failed", "{}", e.message);
+            // both failures are in the trace, the put as its ref
+            let recs = &b.writer.records;
+            let put = recs.last().unwrap();
+            assert_eq!(put["error"]["type"], "blob_write_failed");
+            assert!(crate::blob::is_raw_ref(&put["input"]["ref"]), "{put}");
+            assert_eq!(recs[recs.len() - 2]["error"]["type"], "blob_write_failed");
+        }
+    }
+
+    /// A download the server cuts (its source went away after the first
+    /// byte) is a transport error, never a shorter file.
+    #[test]
+    fn a_cut_download_is_an_error() {
+        use std::io::{Read as _, Write as _};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/f", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for head in [
+                "Content-Length: 100\r\n\r\nhalf",
+                "Transfer-Encoding: chunked\r\n\r\n64\r\nhalf",
+            ] {
+                let (mut sock, _) = l.accept().unwrap();
+                let _ = sock.read(&mut [0u8; 4096]);
+                let _ = write!(sock, "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n{head}");
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = make_broker("run_cut");
+        b.writer.blob_dir = Some(crate::blob::BlobDir::new(dir.path()));
+        for _ in 0..2 {
+            let e = b.call("http.get", json!({"url": url})).unwrap_err();
+            assert_ne!(e.type_, "blob_write_failed", "{}", e.message);
+        }
+        let dir = b.writer.blob_dir.as_ref().unwrap();
+        assert!(dir.list().unwrap().is_empty());
+    }
+
+    /// A file that is not there and a file that cannot be read are two
+    /// answers.
+    #[test]
+    fn blob_read_failures_are_typed() {
+        let root = tempfile::tempdir().unwrap();
+        let mut b = make_broker("run_read");
+        let dir = crate::blob::BlobDir::new(root.path());
+        let hash = crate::blob::hash_of(b"x");
+        b.writer.blob_dir = Some(dir.clone());
+        let e = b.call("blob.read", json!({"hash": hash})).unwrap_err();
+        assert_eq!(e.type_, "blob_missing");
+        // a directory in the file's place opens and does not read
+        std::fs::create_dir_all(dir.path_of(&hash).unwrap()).unwrap();
+        let e = b.call("blob.read", json!({"hash": hash})).unwrap_err();
+        assert_eq!(e.type_, "blob_read_failed", "{}", e.message);
     }
 
     /// ADR-026 §3: a raw ref inside `json` goes out as base64, a raw
