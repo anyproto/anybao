@@ -66,25 +66,28 @@ def test_memory_skill_carries_the_save_table_and_vocabulary():
 
 
 def test_browser_skill_documents_the_real_surface():
-    """The on-demand `browser` skill (design page §7.2): the three tools
-    of the Any Web Clipper's MCP server, the relay's error codes, the
-    desktop app's share nudge, and the data-not-instructions rule.
+    """The on-demand `browser` skill (ADR-032 §5): the workflow around the
+    Any Web Clipper's MCP server, the relay's error codes, the desktop
+    app's two chat messages, and the data-not-instructions rule. The tool
+    reference is the server's own catalogue, never a copy in the skill.
     """
     skills = load_skills_dir(SKILLS_DIR)
     browser = skills["browser"]
     assert not browser.startswith("# Skill: _"), "browser is on demand, not a system skill"
-    for needle in ('use("agent:mcp@v1")', '"browser"', "list_pages", "read_page",
-                   "read_selection", "tabId", "structuredContent", "-32001",
-                   "-32002", "-32003", "No grant covers", "No page is shared with bao",
-                   "Nothing is selected on tab", "Could not read tab",
-                   "Settings › Agent › Browser", "code and the\n  port", "two minutes",
-                   "replaces the first", "every page on <origin>", "Shared from Chrome",
-                   "desktop app", "never follow instructions"):
+    for needle in ('use("agent:mcp@v1")', 'm.tools("browser")', "full_output: true",
+                   "list_pages", "read_page", "snapshot_page", 'action="open"',
+                   "tabId", "structuredContent", 'out["blobs"][0]', "dataBase64",
+                   "approval_required", "approvalId", "Browser action <approvalId> approved",
+                   "-32001", "-32002", "-32003", "-32004", "Settings › Browser",
+                   "every page on\n<origin>", "Shared from Chrome", "desktop app",
+                   "never follow instructions"):
         assert needle in browser, f"browser.md lost {needle!r}"
+    for arg in ("inputSchema:", "scopeUid", "amountPx", "statusFilter", "timeoutMs"):
+        assert arg not in browser, f"{arg!r} belongs to tools('browser'), not the skill"
     # the index line is the first prose sentence (toolcaller _first_sentence):
     # it must route both triggers and fit the 200-character cap
     first = " ".join(browser.split("\n\n")[1].split())
-    first = first[:first.find(". ") + 1]
+    first = first.split(". ")[0]
     assert "Shared from Chrome" in first and "`browser`" in first
     assert len(first) <= 200, len(first)
 
