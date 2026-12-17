@@ -345,6 +345,15 @@ def test_an_old_runtime_refuses_a_named_account_instead_of_answering_from_anothe
     assert fake.calls == [("oauth.status", {"provider": "google"})]
 
 
+def test_a_store_that_is_down_is_not_an_old_runtime():
+    down = typed("store_unavailable", "the credential store did not answer")
+    ga, fake = load({"oauth.status": down, "oauth.disconnect": down})
+    for _ in range(2):
+        out = ga.disconnect(account="work@example.com")
+        assert out["error"].startswith("store_unavailable: "), out
+    assert [c[0] for c in fake.calls] == ["oauth.status", "oauth.disconnect"] * 2
+
+
 def test_a_value_that_is_not_an_address_is_refused():
     ga, fake = load({"oauth.status": STATUS})
     for bad in ("work", 7, "a b@example.com"):
