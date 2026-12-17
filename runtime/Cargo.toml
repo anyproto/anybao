@@ -15,14 +15,16 @@ path = "src/lib.rs"
 name = "anyrt"
 path = "src/main.rs"
 
-# The pure trigger core (ADR-037) is its own crate so it cannot grow an
+# The pure cores (triggers, ADR-037; OAuth, ADR-011 §14) are crates of
+# their own so they cannot grow an
 # I/O dependency; `model/` (the Quint replay) keeps its own lock, so
 # quint-connect never enters this one.
 [workspace]
-members = [".", "crates/triggers"]
+members = [".", "crates/oauth", "crates/triggers"]
 exclude = ["model"]
 
 [dependencies]
+anyrt-oauth = { path = "crates/oauth" }
 anyrt-triggers = { path = "crates/triggers" }
 # Upgrade Wasmtime and its WASI implementation together.
 wasmtime = { version = "51.0.1", features = ["component-model"] }
@@ -81,3 +83,14 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.wasmparser]
 opt-level = 3
+
+# The property test of the OAuth machine runs thousands of orders, and
+# every one hashes addresses (`slot_of`) and generates steps.
+[profile.dev.package.anyrt-oauth]
+opt-level = 2
+[profile.dev.package.sha2]
+opt-level = 2
+[profile.dev.package.proptest]
+opt-level = 2
+[profile.dev.package.serde_json]
+opt-level = 2

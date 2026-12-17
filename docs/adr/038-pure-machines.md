@@ -1,11 +1,11 @@
 # ADR-038: Pure machines — where the order of steps is decided, and how it is tested
 
-Status: **Proposed** (2026-12-15, not accepted; amended 2026-12-17:
-§5.1 and open question 1, after the review of PR #212)
+Status: **Accepted** (2026-12-17; proposed 2026-12-15, amended
+2026-12-17: §5.1 and open question 1, after the review of PR #212)
 Date: 2026-12-15
 Builds on: ADR-037 (the trigger state machine, its Quint model and the
 replay), ADR-023 §6 (the blob sweep)
-Amends when accepted: ADR-011 (its §14, the provider machine, which
+Amends: ADR-011 (its §14, the provider machine, which
 corrects §6, §8 and §11 to §13; §5 below)
 
 ## Context
@@ -17,7 +17,7 @@ had read. The fault was an order of steps that nobody had written down.
 |---|---|---|
 | A device does not answer the chat (ADR-037) | A's whole-record write lands beside B's takeover | fixed, modelled |
 | The blob sweep deletes the blob of a live run | the run stores the blob, the sweep reads the records and deletes, the run stores the record | fixed in PR #210 |
-| OAuth: a late refresh undoes the user's act | see below | **open** |
+| OAuth: a late refresh undoes the user's act | see below | fixed, a pure machine (ADR-011 §14) |
 
 The OAuth fault was found while this ADR was written. `refresh` reads the
 refresh token, waits for the provider, then writes. The single-flight
@@ -223,9 +223,7 @@ A change that §1 names answers three questions in its pull request:
 ## Open questions
 
 1. **Do the OAuth faults wait for the machine?** Answered 2026-12-17:
-   the small fix was tried, and its review is in the Context. Proposed
-   now: PR #212 lands reduced, as a bridge (ADR-011 §14.10), and every
-   other fault waits for the machine. A patch for each fault adds lock
-   sections that no test holds in place.
+   the small fix was tried, its review is in the Context, and PR #212
+   is closed. The machine landed with this ADR (ADR-011 §14.10).
 2. **ADR-037 is still Proposed**, and this ADR builds on it. Accept it
    first, or both together?

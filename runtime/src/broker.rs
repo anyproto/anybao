@@ -24,7 +24,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::admit::{CredGrant, RequestView};
 use crate::caps::GrantSet;
-use crate::oauth::{ConnectAsk, ConsentScopes, OauthState, OAUTH_REF_PREFIX};
+use crate::oauth::{Access, ConnectAsk, ConsentScopes, OauthClient, OauthState, OAUTH_REF_PREFIX};
 use crate::replay::{
     never_mockable, resolve_blobs, DivergenceError, MockIndex, MockSpec, ReplayCursor, Unmatched,
 };
@@ -364,6 +364,9 @@ pub struct Broker {
     /// Managed OAuth state (ADR-011) — process-shared; None = no oauth
     /// wiring (managed refs fail typed `not_configured`).
     pub oauth: Option<Arc<OauthState>>,
+    /// The access token of the last hosted `oauth.refresh`: it goes to
+    /// the request beside the record, never through it.
+    refreshed: Option<String>,
     /// The secrets store (ADR-021 §4); None = seeds only (`anyrt run`,
     /// or a server without the secrets object).
     pub secret_store: Option<Arc<dyn SecretSource>>,
@@ -593,6 +596,7 @@ impl Broker {
             grants: None,
             secrets_guard: None,
             oauth: None,
+            refreshed: None,
             secret_store: None,
             config_store: None,
             missing_secrets: Vec::new(),
@@ -1462,24 +1466,19 @@ impl Broker {
         let timeout = payload.get("timeout").and_then(|t| t.as_f64());
         // the space client (ADR-011 §13.1): a public client, not a
         // secret, recorded in the trace like the rest of the payload
-        let client = payload.get("client_id").and_then(|v| v.as_str()).map(|id| {
-            (
-                id.to_string(),
-                payload
-                    .get("client_secret")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-            )
+        let text = |k: &str| payload.get(k).and_then(|v| v.as_str());
+        let client = text("client_id").map(|id| OauthClient {
+            id: id.to_string(),
+            secret: text("client_secret").unwrap_or("").to_string(),
         });
         let ask = ConnectAsk {
             account: Self::account_of(payload).map(str::to_string),
             // the base grant has no part in its stored key
             grant: grant.filter(|_| at > 0).map(|g| g.name.clone()),
             scopes,
-            other_grants: self.grant_names(provider).into_iter().skip(1).collect(),
+            client,
         };
-        let mut out = state.connect(provider, ask, timeout, client)?;
+        let mut out = state.connect(provider, ask, timeout)?;
         if let Some(g) = grant {
             out["grant"] = json!(g.name);
         }
@@ -1538,12 +1537,7 @@ impl Broker {
         let grants = self.declared_grants(provider);
         let name = payload.get("grant").and_then(|g| g.as_str());
         let at = Self::named_grant(provider, grants.as_deref(), name)?;
-        state.disconnect(
-            provider,
-            Self::account_of(payload),
-            &self.grant_names(provider),
-            name.filter(|_| at > 0),
-        )
+        state.disconnect(provider, Self::account_of(payload), name.filter(|_| at > 0))
     }
 
     /// The refresh-token exchange as its own recorded effect (ADR-011
@@ -1569,8 +1563,10 @@ impl Broker {
         let grants = self.declared_grants(provider);
         let name = payload.get("grant").and_then(|g| g.as_str());
         let at = Self::named_grant(provider, grants.as_deref(), name)?;
-        let account = state.resolve_account(provider, Self::account_of(payload))?;
-        state.refresh(provider, &account, name.filter(|_| at > 0))
+        let account = Self::account_of(payload);
+        let (out, token) = state.refresh(provider, account, name.filter(|_| at > 0))?;
+        self.refreshed = Some(token);
+        Ok(out)
     }
 
     /// ADR-011 §6: managed-ref resolution at injection time — cached
@@ -1605,38 +1601,37 @@ impl Broker {
                 ),
             });
         }
-        let account = state.resolve_account(provider, account)?;
         let mut named = json!({"ref": r});
-        if let Some(address) = &account.address {
-            named["account"] = json!(address);
-        }
         if let Some((_, name)) = grant {
             named["grant"] = json!(name);
         }
-        self.effect_meta = Some(Map::from_iter([("credential".into(), named.clone())]));
+        if let Some(address) = account {
+            named["account"] = json!(address.to_lowercase());
+        }
+        let meta = |named: &Value| Some(Map::from_iter([("credential".into(), named.clone())]));
+        self.effect_meta = meta(&named);
         // the base grant has no part in its stored key (ADR-036 §4)
         let part = grant.filter(|(at, _)| *at > 0).map(|(_, name)| name);
-        let key = crate::oauth::grant_key(&account.handle, part);
-        if let Some(tok) = state.fresh_token(&key) {
-            return Ok(tok);
+        // a grant that is not there fails here: nothing happened, so
+        // there is no refresh record either
+        let found = state.access(provider, account, part)?;
+        let (Access::Fresh { account, .. } | Access::Stale { account }) = &found;
+        if let Some(address) = &account.address {
+            named["account"] = json!(address);
         }
-        let gate = state.flight_gate(&key);
-        let _flight = gate.lock().expect("oauth flight gate poisoned");
-        if let Some(tok) = state.fresh_token(&key) {
-            return Ok(tok); // refreshed while we waited on the gate
-        }
-        if state.secret(&format!("{key}.refresh")).is_none() {
-            // no grant, nothing happened — no refresh record either
-            return Err(OauthState::no_token(provider, &account, part));
+        self.effect_meta = meta(&named);
+        if let Access::Fresh { token, .. } = found {
+            return Ok(token);
         }
         // the refresh names the same account and grant as the request
         let mut refresh = named;
         refresh.as_object_mut().expect("an object").remove("ref");
         refresh["provider"] = json!(provider);
+        self.refreshed = None;
         self.call_hosted("oauth.refresh", refresh)?;
-        state.fresh_token(&key).ok_or_else(|| EffectFailure {
+        self.refreshed.take().ok_or_else(|| EffectFailure {
             type_: "RuntimeError".into(),
-            message: "oauth refresh reported ok but produced no cached token".into(),
+            message: "oauth refresh reported ok but gave no token".into(),
         })
     }
 
@@ -4270,7 +4265,7 @@ mod tests {
     fn seed_account(state: &OauthState, address: &str, grants: &[&str]) {
         let handle = format!(
             "connector.oauth.testprov:{}",
-            crate::oauth::slot_of(address)
+            anyrt_oauth::rows::slot_of(address)
         );
         let name = address.split('@').next().unwrap();
         let mut rows = BTreeMap::from([(format!("{handle}.refresh"), format!("refresh-{name}"))]);

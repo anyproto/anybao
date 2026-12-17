@@ -24,6 +24,8 @@ use crate::triggers::{
     CHAT_WATCH_ID,
 };
 use anyhow::{Context, Result};
+use anyrt_oauth::rows::{Change, Rows};
+use anyrt_oauth::Token;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1232,10 +1234,10 @@ fn upsert_secret_row(
     key: &str,
     patch: &Value,
 ) -> Result<()> {
-    let mut ops = vec![
-        json!({"type": "$set", "path": "key", "value": key}),
-        json!({"type": "$set", "path": "secret", "value": true}),
-    ];
+    let mut ops = vec![json!({"type": "$set", "path": "key", "value": key})];
+    if patch.get("secret").is_none() {
+        ops.push(json!({"type": "$set", "path": "secret", "value": true}));
+    }
     if let Some(p) = patch.as_object() {
         for (k, v) in p {
             if v.is_null() {
@@ -1673,36 +1675,59 @@ impl ServeSecretStore {
     }
 }
 
-impl crate::oauth::SecretPersist for ServeSecretStore {
-    fn persist_secret(&self, key: &str, value: &str) -> Result<()> {
-        persist_local_secret(
-            &self.client,
-            &self.space,
-            &self.obj,
-            &self.dataset,
-            SECRETS_FIELD,
-            key,
-            value,
-        )
+impl crate::oauth::OauthStore for ServeSecretStore {
+    fn read(&self, prefix: &str) -> Result<Rows, String> {
+        let stored = self
+            .client
+            .query(&self.space, &self.obj, &self.dataset, &json!({}))
+            .map_err(|e| e.to_string())?;
+        Ok(oauth_rows(&stored, prefix))
     }
 
-    fn persist_meta(&self, key: &str, value: &Value) -> Result<()> {
-        let mut ops = vec![
-            json!({"type": "$set", "path": "key", "value": key}),
-            json!({"type": "$set", "path": "secret", "value": false}),
-        ];
-        ops.push(if value.is_null() {
-            json!({"type": "$unset", "path": "meta"})
-        } else {
-            json!({"type": "$set", "path": "meta", "value": {"value": value}})
-        });
-        self.client.modify(
-            &self.space,
-            &json!({"objectId": self.obj, "dataset": self.dataset,
-                    "records": [{"id": key, "upsert": true, "ops": ops}]}),
-        )?;
-        Ok(())
+    fn write(&self, change: &Change) -> Result<(), String> {
+        let written = match change {
+            Change::Value(key, value) => persist_local_secret(
+                &self.client,
+                &self.space,
+                &self.obj,
+                &self.dataset,
+                SECRETS_FIELD,
+                key,
+                value.as_ref().map(|t| t.expose()).unwrap_or(""),
+            ),
+            // a non-secret synced record (ADR-011 §3); a null unsets it
+            Change::Meta(key, value) => {
+                let meta = value.as_ref().map(|v| json!({"value": v}));
+                upsert_secret_row(
+                    &self.client,
+                    &self.space,
+                    &self.obj,
+                    &self.dataset,
+                    key,
+                    &json!({"secret": false, "meta": meta}),
+                )
+            }
+        };
+        written.map_err(|e| e.to_string())
     }
+}
+
+/// The stored rows of one OAuth provider: a token in the value, the
+/// metadata in `meta.value`. Empty and null are deleted rows.
+fn oauth_rows(stored: &[Value], prefix: &str) -> Rows {
+    let mut rows = Rows::default();
+    for row in stored {
+        let Some(key) = row["key"].as_str().filter(|k| k.starts_with(prefix)) else {
+            continue;
+        };
+        if let Some(v) = row[SECRETS_FIELD].as_str().filter(|v| !v.is_empty()) {
+            rows.values.insert(key.to_string(), Token::new(v));
+        }
+        if let Some(v) = row["meta"].get("value").filter(|v| !v.is_null()) {
+            rows.meta.insert(key.to_string(), v.clone());
+        }
+    }
+    rows
 }
 
 struct Shared {
@@ -2805,20 +2830,13 @@ fn boot_on_space(
             &declared.snapshot(),
         );
     }
-    let persist: Option<Box<dyn crate::oauth::SecretPersist>> = secrets_obj.as_ref().map(|obj| {
-        Box::new(ServeSecretStore {
-            client: client.clone(),
-            space: space.clone(),
-            obj: obj.clone(),
-            dataset: stores.secrets_ds.clone(),
-        }) as Box<dyn crate::oauth::SecretPersist>
-    });
-    let mut oauth_state = crate::oauth::OauthState::new(crate::oauth::builtin_providers(), persist);
+    let oauth_store = secret_store
+        .clone()
+        .map(|s| s as Arc<dyn crate::oauth::OauthStore>);
+    let mut oauth_state =
+        crate::oauth::OauthState::new(crate::oauth::builtin_providers(), oauth_store);
     oauth_state.consent = cfg.consent_hook.clone();
     oauth_state.shutdown = shutdown.clone();
-    oauth_state.source = secret_store
-        .clone()
-        .map(|s| s as Arc<dyn crate::broker::SecretSource>);
     let oauth = Arc::new(oauth_state);
     oauth.seed(&mut cfg.secrets);
     // ADR-021 §4: with a store, the row is the credential and brokers
@@ -2830,33 +2848,6 @@ fn boot_on_space(
         // broker's fallback after a store miss
         cfg.secrets.retain(|k, _| unpersisted.contains(k));
     }
-    // grant metadata (.granted_scopes/.account — synced, non-secret)
-    // loads back so oauth.status survives a restart; best-effort
-    if let Some(sobj) = &secrets_obj {
-        if let Ok(rows) = client.query(&space, sobj, &stores.secrets_ds, &json!({})) {
-            for row in &rows {
-                let Some(k) = row.get("key").and_then(|v| v.as_str()) else {
-                    continue;
-                };
-                if k.starts_with(crate::oauth::OAUTH_REF_PREFIX)
-                    && (k.ends_with(".granted_scopes")
-                        || k.ends_with(".account")
-                        || k.ends_with(".default")
-                        || k.ends_with(".client_id")
-                        || k.ends_with(".client_secret"))
-                {
-                    if let Some(v) = row
-                        .get("meta")
-                        .and_then(|m| m.get("value"))
-                        .filter(|v| !v.is_null())
-                    {
-                        oauth.seed_meta(k, v.clone());
-                    }
-                }
-            }
-        }
-    }
-
     step("config + secrets seeded");
 
     // serve is space-only (ADR-009 §5): programs, skills, and the kernel
@@ -5836,6 +5827,43 @@ mod tests {
         assert_eq!(again.config, stores.config);
         assert_eq!(again.secrets_ds, stores.secrets_ds);
         assert_eq!(types_by_xkey(&c, "sp", "agent_trigger").len(), 1);
+    }
+
+    #[test]
+    fn the_oauth_rows_go_through_the_secrets_object() {
+        use crate::oauth::OauthStore;
+        let client = Arc::new(fake_client());
+        let stores = provision_agent_stores(&client, "sp").unwrap();
+        let store = ServeSecretStore {
+            client,
+            space: "sp".into(),
+            obj: stores.secrets.clone(),
+            dataset: stores.secrets_ds.clone(),
+        };
+        let key = |sub: &str| format!("connector.oauth.p{sub}");
+        let value = |k: String, v: Option<&str>| Change::Value(k, v.map(Token::new));
+        let meta = |k: String, v: Option<Value>| Change::Meta(k, v);
+        for change in [
+            value(key(".refresh"), Some("t")),
+            // one record can hold the seeded client and the account's
+            value(key(".client_id"), Some("seeded")),
+            meta(key(".client_id"), Some(json!("own"))),
+            meta(key(".account"), Some(json!("u@x"))),
+            value("connector.key.linear".into(), Some("k")),
+        ] {
+            store.write(&change).unwrap();
+        }
+        let rows = OauthStore::read(&store, "connector.oauth.p").unwrap();
+        assert_eq!(rows.values.len(), 2);
+        assert_eq!(rows.values[&key(".refresh")].expose(), "t");
+        assert_eq!(rows.values[&key(".client_id")].expose(), "seeded");
+        assert_eq!(rows.meta_str(&key(".client_id")), Some("own"));
+        // a deleted row reads as no row
+        store.write(&value(key(".refresh"), None)).unwrap();
+        store.write(&meta(key(".account"), None)).unwrap();
+        let rows = OauthStore::read(&store, "connector.oauth.p").unwrap();
+        assert_eq!(rows.values.len(), 1);
+        assert_eq!(rows.meta.len(), 1);
     }
 
     #[test]

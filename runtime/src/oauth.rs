@@ -1,156 +1,77 @@
-//! Managed OAuth credentials (ADR-011): provider descriptors and the
-//! host-held token lifecycle behind `connector.oauth.<provider>` refs.
+//! The shell of managed OAuth (ADR-011 §14.2): it performs the effects
+//! of the provider machines of `anyrt-oauth` and reports every answer as
+//! the next event. It decides nothing — which account, which token,
+//! what to write and when to revoke are all in the machine.
+//!
 //! Custody rule (ADR-011 §1): no token — access, refresh, or
 //! authorization code — is ever returned to guest code, written to a
-//! synced field, or recorded in a trace. The broker resolves managed
-//! refs through `OauthState` at injection time (ADR-011 §6); this
-//! module owns the state and the refresh-token exchange.
+//! synced field, or recorded in a trace.
 
 use crate::broker::EffectFailure;
-use serde_json::{json, Value};
+use anyrt_oauth::machine::{
+    Answer, Call, CallId, ConsentId, Effect, Event, Exchange, Granted, Provider, Redirect,
+    TokenAnswer, Wrote, CONSENT_WINDOW_S,
+};
+use anyrt_oauth::rows::{provider_handle, Account, Change, Rows, Write};
+use anyrt_oauth::{Failure, Token};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver as Replies, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Managed refs live under this namespace; the suffix is the provider
-/// handle, dotted sub-refs are its stored pieces (ADR-011 §3).
-pub const OAUTH_REF_PREFIX: &str = "connector.oauth.";
+pub use anyrt_oauth::machine::{ConnectAsk, ConsentScopes};
+pub use anyrt_oauth::{OauthClient, ProviderDescriptor, OAUTH_REF_PREFIX};
 
 /// Built-in provider table (ADR-011 §2) — host-only data, never merged
 /// into guest-readable config (the MODEL_PRICING route, not the
 /// config_defaults one).
 const PROVIDERS: &str = include_str!("oauth_providers.json");
 
-/// Inject the cached token only while it outlives this margin; below
-/// it, refresh first (ADR-011 §6).
-const EXPIRY_MARGIN_S: f64 = 120.0;
-
 const TOKEN_TIMEOUT_S: u64 = 30;
-
-/// The consent receiver's fixed lifetime (ADR-011 §5): it outlives a
-/// timed-out `connect` — slow consent is the common case — and dies at
-/// window end regardless.
-const CONSENT_WINDOW_S: f64 = 300.0;
 
 /// `oauth.connect`'s default blocking wait (ADR-011 §5, resolved Q3);
 /// afterwards the guest polls `oauth.status`.
 const CONNECT_TIMEOUT_S: f64 = 120.0;
 
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct ProviderDescriptor {
-    pub authorize_url: String,
-    pub token_url: String,
-    #[serde(default)]
-    pub revoke_url: String,
-    #[serde(default)]
-    pub auth_params: BTreeMap<String, String>,
-    #[serde(default)]
-    pub default_scopes: Vec<String>,
-    #[serde(default)]
-    pub rotates_refresh_token: bool,
-    #[serde(default = "client_auth_default")]
-    pub client_auth: String,
-    /// The scopes that make the provider name the account in the token
-    /// response. The host adds them to the scopes of a declared grant
-    /// (ADR-036 §4).
-    #[serde(default)]
-    pub identity_scopes: Vec<String>,
-    /// The authorize parameter that preselects an account. A consent
-    /// for a second grant sends the connected address in it.
-    #[serde(default)]
-    pub login_hint_param: String,
-    /// The revoke endpoint ends one token, not every grant the user gave
-    /// this client (ADR-036 §4). False: only a full disconnect revokes.
-    #[serde(default)]
-    pub revoke_is_per_token: bool,
-}
-
-/// The stored key of one grant (ADR-036 §4): the base grant keeps the
-/// handle (`connector.oauth.<provider>`, ADR-011 §3), so a runtime older
-/// than grants reads it and nothing else; another grant adds its name.
-/// The token cache and the refresh gate use the same key.
-pub fn grant_key(handle: &str, grant: Option<&str>) -> String {
-    match grant {
-        Some(g) => format!("{handle}.{g}"),
-        None => handle.to_string(),
-    }
-}
-
-/// One account of a provider (ADR-011 §11.2): where its rows live.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Account {
-    /// The handle its rows hang from: `connector.oauth.<provider>` for
-    /// the first slot (the rows from before §11, never moved), else
-    /// `connector.oauth.<provider>:<slot>`.
-    pub handle: String,
-    /// None: the first slot of a provider that named no address.
-    pub address: Option<String>,
-}
-
-/// The slot id of an address (ADR-011 §11.2): it derives from the
-/// address alone, so two devices that connect two accounts write
-/// different rows, and it fits a record id (an address does not).
-pub fn slot_of(address: &str) -> String {
-    hex::encode(Sha256::digest(address.to_lowercase().as_bytes()))[..16].to_string()
-}
-
-/// One OAuth client (ADR-011 §13.1). The id names it: the same id with
-/// another secret is the same client with a rotated secret. The secret
-/// of a public client proves nothing (§3).
-#[derive(Debug, Clone, PartialEq)]
-pub struct OauthClient {
-    pub id: String,
-    pub secret: String,
-}
-
-/// What one `oauth.connect` asks for.
-pub struct ConnectAsk {
-    /// The account the caller means: a hint to the provider. The
-    /// address in the token response decides where the grant is stored.
-    pub account: Option<String>,
-    /// None = the base grant.
-    pub grant: Option<String>,
-    pub scopes: ConsentScopes,
-    /// The declared grants that are not the base grant. A base consent
-    /// on another client ends the ones its account holds (ADR-011 §13.5).
-    pub other_grants: Vec<String>,
-}
-
-/// The scopes one consent asks for.
-pub enum ConsentScopes {
-    /// A ref with no declared grants: the guest's list, else the
-    /// descriptor's `default_scopes` (ADR-011 §5).
-    Undeclared(Option<Vec<String>>),
-    /// A declared grant: exactly its scopes, plus the descriptor's
-    /// identity scopes (ADR-036 §4).
-    Declared(Vec<String>),
-}
-
-fn client_auth_default() -> String {
-    "post_body".into()
-}
+/// How often a wait looks at the clock and at the shutdown flag.
+const POLL: Duration = Duration::from_millis(250);
 
 pub fn builtin_providers() -> BTreeMap<String, ProviderDescriptor> {
     serde_json::from_str(PROVIDERS).expect("oauth_providers.json is valid JSON")
 }
 
-/// Write path into the device-local secret store (ADR-006 §3). serve
-/// implements it over the any client + secrets object; `anyrt run` (and
-/// degraded no-store serve) has None — flows work in-memory only and
-/// nothing survives the process.
-pub trait SecretPersist: Send + Sync {
-    /// Device-local secret value; empty string deletes the stored value.
-    fn persist_secret(&self, key: &str, value: &str) -> anyhow::Result<()>;
-    /// Non-secret synced metadata record `{key, value}` (ADR-011 §3:
-    /// `.granted_scopes` / `.account`).
-    fn persist_meta(&self, key: &str, value: &Value) -> anyhow::Result<()>;
+/// Where the rows of the providers live (ADR-006 §3, ADR-021 §4). serve
+/// implements it over the secrets object; a runtime with no store uses
+/// `MemoryStore` behind the same interface (ADR-011 §14.3 rule 3).
+pub trait OauthStore: Send + Sync {
+    /// Every row whose key starts with `prefix`, from one query. Err =
+    /// the store did not answer, which is not the same as no rows.
+    fn read(&self, prefix: &str) -> Result<Rows, String>;
+    /// Write or delete one row.
+    fn write(&self, change: &Change) -> Result<(), String>;
 }
 
-struct CachedToken {
-    access: String,
-    expires_at: f64,
+/// The rows of a runtime with no secrets object: nothing survives the
+/// process.
+#[derive(Default)]
+pub struct MemoryStore(Mutex<Rows>);
+
+impl OauthStore for MemoryStore {
+    fn read(&self, _prefix: &str) -> Result<Rows, String> {
+        Ok(self.0.lock().expect("oauth rows lock poisoned").clone())
+    }
+
+    fn write(&self, change: &Change) -> Result<(), String> {
+        self.0
+            .lock()
+            .expect("oauth rows lock poisoned")
+            .apply(change);
+        Ok(())
+    }
 }
 
 /// What the host hands the human (ADR-011 §1 corollary: the guest
@@ -173,75 +94,46 @@ impl std::fmt::Debug for ConsentHook {
     }
 }
 
+/// What a request gets for its credential (ADR-011 §6).
+pub enum Access {
+    Fresh {
+        token: String,
+        account: Account,
+    },
+    /// The grant is there, and only the provider can give an access
+    /// token: call `refresh`.
+    Stale {
+        account: Account,
+    },
+}
+
+/// The receiver of one open consent: what the exchange of its code
+/// needs, made here and never leaving this process (ADR-011 §5.1).
 #[derive(Clone)]
-struct FlowOutcome {
-    granted_scopes: Vec<String>,
-    account: Option<String>,
-    /// The grants a reconnect on another client ended (ADR-011 §13.5).
-    ended: Vec<String>,
-}
-
-enum FlowState {
-    Pending,
-    Done(Result<FlowOutcome, (String, String)>),
-}
-
-/// One consent flow: the joinable wait handle `connect` blocks on.
-/// The receiver thread owns the listener; this is only the outcome.
-struct ConsentFlow {
-    state: Mutex<FlowState>,
-    cond: Condvar,
-    /// What the consent was opened for: the account hint (lowercase)
-    /// and the grant. Another `connect` joins only the same ask.
-    account: Option<String>,
-    grant: Option<String>,
-}
-
-/// What the receiver thread needs from its spawn site.
-struct FlowParams {
-    provider: String,
-    /// None = the base grant.
-    grant: Option<String>,
-    desc: ProviderDescriptor,
-    redirect_uri: String,
+struct Consent {
     verifier: String,
-    state_tok: String,
-    /// The client of this consent (ADR-011 §13.2): held here, used for
-    /// the exchange, and written to no row before the exchange succeeds.
-    client: OauthClient,
-    /// The client is not the seeded one: the exchange stores it in the
-    /// slot of the account (§13.3).
-    store_client: bool,
-    /// `ConnectAsk::other_grants`.
-    other_grants: Vec<String>,
+    redirect_uri: String,
+    /// Set when the consent is over: the receiver thread ends.
+    closed: Arc<AtomicBool>,
 }
+
+type Reply = Result<Answer, Failure>;
 
 /// One per process, shared across runs/threads: per-run broker
-/// snapshots never hold oauth material (`seed` drains it), and the
-/// access-token cache is process-wide (ADR-011 §3 — Google caps live
-/// tokens per client; a per-run cache would mint one per run).
+/// snapshots never hold oauth material (`seed` drains it).
 pub struct OauthState {
     pub providers: BTreeMap<String, ProviderDescriptor>,
-    /// `connector.oauth.*` sub-ref values — the authoritative live copy.
-    secrets: Mutex<BTreeMap<String, String>>,
-    /// The secrets store (ADR-021 §4): a sub-ref absent from the live
-    /// copy is read from the row — `.client_id`/`.client_secret`
-    /// entered through the UI are ordinary rows, no restart.
-    pub source: Option<Arc<dyn crate::broker::SecretSource>>,
-    /// Access tokens by grant key (`grant_key`; the base grant's is the
-    /// handle ref, `connector.oauth.google`).
-    tokens: Mutex<BTreeMap<String, CachedToken>>,
-    /// Single-flight refresh gate per grant key (ADR-011 §6).
-    flight: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
-    /// The pending consent flow of each provider (ADR-011 §5, §11.4):
-    /// a concurrent connect for the same account and grant JOINS the
-    /// flow here instead of spawning a second receiver; entries leave
-    /// on completion.
-    flows: Mutex<BTreeMap<String, Arc<ConsentFlow>>>,
-    /// Non-secret grant metadata by sub-ref (`.granted_scopes` /
-    /// `.account`) — mirrors the synced store records.
-    meta: Mutex<BTreeMap<String, Value>>,
-    pub persist: Option<Box<dyn SecretPersist>>,
+    /// One machine for each provider, made on first use. The lock is
+    /// held for a step, never during I/O.
+    machines: Mutex<BTreeMap<String, Arc<Mutex<Provider>>>>,
+    store: Arc<dyn OauthStore>,
+    /// The same store, when it is the one in memory: `seed` fills it.
+    memory: Option<Arc<MemoryStore>>,
+    /// The calls that wait for their reply.
+    callers: Mutex<BTreeMap<CallId, Sender<Reply>>>,
+    calls: AtomicU64,
+    /// The open consents, by provider and consent id.
+    consents: Mutex<BTreeMap<(String, ConsentId), Consent>>,
     /// Wiring sets these before the Arc: lib-mode consent delivery and
     /// the serve shutdown flag flow threads observe.
     pub consent: Option<ConsentHook>,
@@ -265,19 +157,24 @@ fn fail(type_: &str, message: String) -> EffectFailure {
 }
 
 impl OauthState {
+    /// `store`: None = a runtime with no secrets object.
     pub fn new(
         providers: BTreeMap<String, ProviderDescriptor>,
-        persist: Option<Box<dyn SecretPersist>>,
+        store: Option<Arc<dyn OauthStore>>,
     ) -> Self {
+        let memory = store.is_none().then(Arc::<MemoryStore>::default);
+        let store = match (store, &memory) {
+            (Some(s), _) => s,
+            (None, m) => m.clone().expect("made above"),
+        };
         OauthState {
             providers,
-            secrets: Mutex::new(BTreeMap::new()),
-            source: None,
-            tokens: Mutex::new(BTreeMap::new()),
-            flight: Mutex::new(BTreeMap::new()),
-            flows: Mutex::new(BTreeMap::new()),
-            meta: Mutex::new(BTreeMap::new()),
-            persist,
+            machines: Mutex::new(BTreeMap::new()),
+            store,
+            memory,
+            callers: Mutex::new(BTreeMap::new()),
+            calls: AtomicU64::new(0),
+            consents: Mutex::new(BTreeMap::new()),
             consent: None,
             shutdown: Arc::new(AtomicBool::new(false)),
             agent: crate::net::agent(
@@ -288,6 +185,301 @@ impl OauthState {
                     .build(),
             ),
         }
+    }
+
+    /// Drain every `connector.oauth.*` entry OUT of the map brokers are
+    /// cloned from (ADR-011 §4/§6): a per-run secret snapshot never
+    /// contains a refresh token, so the static injection path
+    /// structurally cannot leak one. With a store the rows are the
+    /// truth (ADR-021 §4) and the drained values are dropped.
+    pub fn seed(&self, secrets: &mut BTreeMap<String, String>) {
+        let own = |k: &String, _: &mut String| k.starts_with(OAUTH_REF_PREFIX);
+        for (key, value) in secrets.extract_if(.., own) {
+            if let Some(m) = self.memory.as_ref().filter(|_| !value.is_empty()) {
+                let _ = m.write(&Change::Value(key, Some(Token::new(value))));
+            }
+        }
+    }
+
+    // --- the calls ----------------------------------------------------------
+
+    /// The access token of a grant, if one is cached or on its way.
+    /// `account`: None = the default account (ADR-011 §11). `grant`:
+    /// None = the base grant.
+    pub fn access(
+        self: &Arc<Self>,
+        provider: &str,
+        account: Option<&str>,
+        grant: Option<&str>,
+    ) -> Result<Access, EffectFailure> {
+        let call = Call::Token {
+            account: account.map(str::to_string),
+            grant: grant.map(str::to_string),
+            exchange: false,
+        };
+        match self.call(provider, call)? {
+            Answer::Access { token, account, .. } => Ok(Access::Fresh {
+                token: token.expose().to_string(),
+                account,
+            }),
+            Answer::Stale { account } => Ok(Access::Stale { account }),
+            Answer::Out(_) => unreachable!("the answer of another call"),
+        }
+    }
+
+    /// The same, with the refresh-token exchange (ADR-011 §6). Returns
+    /// the effect output `{ok, expiresAt, scope, rotated}`, which has no
+    /// token material, and beside it the access token for the request.
+    pub fn refresh(
+        self: &Arc<Self>,
+        provider: &str,
+        account: Option<&str>,
+        grant: Option<&str>,
+    ) -> Result<(Value, String), EffectFailure> {
+        let call = Call::Token {
+            account: account.map(str::to_string),
+            grant: grant.map(str::to_string),
+            exchange: true,
+        };
+        match self.call(provider, call)? {
+            Answer::Access { token, out, .. } => Ok((out, token.expose().to_string())),
+            _ => unreachable!("the answer of another call"),
+        }
+    }
+
+    /// `oauth.connect` (ADR-011 §5): run consent, return no tokens.
+    /// Blocks up to `timeout_s` (default 120s, capped at the 5-minute
+    /// window); the receiver runs on to window end — a late completion
+    /// is observable via `oauth.status`.
+    pub fn connect(
+        self: &Arc<Self>,
+        provider: &str,
+        ask: ConnectAsk,
+        timeout_s: Option<f64>,
+    ) -> Result<Value, EffectFailure> {
+        let timeout = timeout_s
+            .unwrap_or(CONNECT_TIMEOUT_S)
+            .clamp(0.05, CONSENT_WINDOW_S);
+        let deadline = now_s() + timeout;
+        self.out(provider, Call::Connect { ask, deadline })
+    }
+
+    /// `oauth.status` (ADR-011 §5, §11.4): no network. `grants`: the
+    /// declared grant names, the base grant first (empty = none).
+    pub fn status(
+        self: &Arc<Self>,
+        provider: &str,
+        account: Option<&str>,
+        grants: &[String],
+    ) -> Result<Value, EffectFailure> {
+        let call = Call::Status {
+            account: account.map(str::to_string),
+            grants: grants.to_vec(),
+        };
+        self.out(provider, call)
+    }
+
+    /// `oauth.set_default` (ADR-011 §11.4): the account a request with
+    /// no `account` reads from here on.
+    pub fn set_default(
+        self: &Arc<Self>,
+        provider: &str,
+        account: &str,
+    ) -> Result<Value, EffectFailure> {
+        let account = account.to_string();
+        self.out(provider, Call::SetDefault { account })
+    }
+
+    /// `oauth.disconnect` (ADR-011 §8, §11.4, §14): delete the rows,
+    /// then revoke at the provider. `only`: one grant that is not the
+    /// base grant; None = the whole account.
+    pub fn disconnect(
+        self: &Arc<Self>,
+        provider: &str,
+        account: Option<&str>,
+        only: Option<&str>,
+    ) -> Result<Value, EffectFailure> {
+        let call = Call::Disconnect {
+            account: account.map(str::to_string),
+            only: only.map(str::to_string),
+        };
+        self.out(provider, call)
+    }
+
+    fn out(self: &Arc<Self>, provider: &str, call: Call) -> Result<Value, EffectFailure> {
+        match self.call(provider, call)? {
+            Answer::Out(v) => Ok(v),
+            _ => unreachable!("the answer of another call"),
+        }
+    }
+
+    // --- the loop: events in, effects out -----------------------------------
+
+    fn machine(&self, provider: &str) -> Option<Arc<Mutex<Provider>>> {
+        let desc = self.providers.get(provider)?;
+        let mut machines = self.machines.lock().expect("oauth machines lock poisoned");
+        let machine = machines
+            .entry(provider.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(Provider::new(provider, desc.clone()))));
+        Some(machine.clone())
+    }
+
+    fn call(self: &Arc<Self>, provider: &str, call: Call) -> Result<Answer, EffectFailure> {
+        let machine = self
+            .machine(provider)
+            .ok_or_else(|| fail("not_configured", format!("no oauth provider {provider:?}")))?;
+        let deadline = match &call {
+            Call::Connect { deadline, .. } => Some(*deadline),
+            _ => None,
+        };
+        let id = self.calls.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = channel();
+        self.callers
+            .lock()
+            .expect("oauth callers lock poisoned")
+            .insert(id, tx);
+        self.step(provider, Event::Call { id, call });
+        let reply = self.wait(provider, &machine, &rx, deadline);
+        self.callers
+            .lock()
+            .expect("oauth callers lock poisoned")
+            .remove(&id);
+        reply.map_err(|f| fail(&f.kind, f.message))
+    }
+
+    fn wait(
+        self: &Arc<Self>,
+        provider: &str,
+        machine: &Mutex<Provider>,
+        rx: &Replies<Reply>,
+        deadline: Option<f64>,
+    ) -> Reply {
+        loop {
+            let left = deadline.map_or(POLL, |d| {
+                Duration::from_secs_f64((d - now_s()).clamp(0.005, POLL.as_secs_f64()))
+            });
+            match rx.recv_timeout(left) {
+                Ok(reply) => return reply,
+                Err(RecvTimeoutError::Timeout) if !machine.is_poisoned() => {}
+                // a panic inside a step: nobody will reply
+                Err(_) => {
+                    return Err(Failure {
+                        kind: "RuntimeError".into(),
+                        message: format!("the oauth machine of {provider} stopped"),
+                    })
+                }
+            }
+            // only a consent waits for time (every other wait ends with
+            // the timeout of its own request)
+            if let Some(d) = deadline {
+                if self.shutdown.load(Ordering::Relaxed) {
+                    self.step(provider, Event::Shutdown);
+                } else if now_s() >= d {
+                    self.step(provider, Event::Tick);
+                }
+            }
+        }
+    }
+
+    /// One event into the machine, and its effects into the world. Each
+    /// slow effect has a thread of its own: the caller that made this
+    /// step may already have its reply, and the work may be for another.
+    fn step(self: &Arc<Self>, provider: &str, event: Event) {
+        let Some(machine) = self.machine(provider) else {
+            return;
+        };
+        let effects = match machine.lock() {
+            Ok(mut m) => m.step(now_s(), event),
+            Err(_) => return, // the callers see it (`wait`)
+        };
+        for effect in effects {
+            match effect {
+                Effect::Reply { call, result } => {
+                    let callers = self.callers.lock().expect("oauth callers lock poisoned");
+                    if let Some(tx) = callers.get(&call) {
+                        let _ = tx.send(result);
+                    }
+                }
+                Effect::Close { consent } => self.close(provider, consent),
+                slow => {
+                    let (state, name, work) = (self.clone(), provider.to_string(), slow.clone());
+                    let run = move || state.perform(&name, work);
+                    if std::thread::Builder::new()
+                        .name("oauth".into())
+                        .spawn(run)
+                        .is_err()
+                    {
+                        self.perform(provider, slow);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Perform one effect and report its answer. A panic in a store or
+    /// in the consent hook of an embedder is a failed effect: the
+    /// machine always gets an answer.
+    fn perform(self: &Arc<Self>, provider: &str, effect: Effect) {
+        fn guarded<T>(work: impl FnOnce() -> T, failed: impl FnOnce(String) -> T) -> T {
+            catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| failed("it panicked".into()))
+        }
+        let event = match effect {
+            Effect::Read => {
+                Event::Rows(guarded(|| self.store.read(&provider_handle(provider)), Err))
+            }
+            Effect::Write(w) => Event::Wrote(guarded(|| self.write(provider, &w), Wrote::Failed)),
+            Effect::Exchange { id, client, with } => Event::Token {
+                id,
+                answer: guarded(
+                    || self.exchange(provider, &client, with),
+                    TokenAnswer::Failed,
+                ),
+            },
+            Effect::Revoke { id, token } => Event::Revoked {
+                id,
+                ok: guarded(|| self.revoke(provider, &token), |_| false),
+            },
+            Effect::Open {
+                consent,
+                client_id,
+                scopes,
+                login_hint,
+            } => {
+                let open = || self.open(provider, consent, &client_id, &scopes, login_hint);
+                match guarded(open, Err) {
+                    Ok(()) => return,
+                    Err(e) => Event::Redirect {
+                        consent,
+                        redirect: Redirect::NotOpened(e),
+                    },
+                }
+            }
+            Effect::Reply { .. } | Effect::Close { .. } => unreachable!("performed in `step`"),
+        };
+        self.step(provider, event);
+    }
+
+    // --- the effects --------------------------------------------------------
+
+    /// The rows, in their order. The machine has one store operation in
+    /// flight, so nothing of this process comes between the guard and
+    /// the write.
+    fn write(&self, provider: &str, w: &Write) -> Wrote {
+        if let Some((row, token)) = &w.guard {
+            match self.store.read(&provider_handle(provider)) {
+                Err(e) => return Wrote::Unreadable(e),
+                Ok(rows) if rows.values.get(row) != Some(token) => return Wrote::Refused,
+                Ok(_) => {}
+            }
+        }
+        for change in &w.changes {
+            if let Err(e) = self.store.write(change) {
+                let (Change::Value(key, _) | Change::Meta(key, _)) = change;
+                tracing::warn!("oauth: could not write {key} ({e})");
+                return Wrote::Failed(e);
+            }
+        }
+        Wrote::Done
     }
 
     /// POST a form to a provider endpoint under `TOKEN_TIMEOUT_S`: the
@@ -307,910 +499,124 @@ impl OauthState {
         ))
     }
 
-    /// The seeded client (ADR-011 §13.1): the self-hosted override, in
-    /// the secret rows of the provider. `secret` asks the store first,
-    /// so a change in Credentials is read on the next use (ADR-021 §4).
-    fn seeded_client(&self, provider: &str) -> Option<OauthClient> {
-        let handle = format!("{OAUTH_REF_PREFIX}{provider}");
-        let id = self
-            .secret(&format!("{handle}.client_id"))
-            .filter(|s| !s.is_empty())?;
-        Some(OauthClient {
-            id,
-            secret: self
-                .secret(&format!("{handle}.client_secret"))
-                .unwrap_or_default(),
-        })
-    }
-
-    /// A metadata value as the store holds it now, else the copy this
-    /// runtime loaded at boot or wrote itself. The store answers first:
-    /// another device can reconnect an account on another client while
-    /// this one runs (ADR-011 §13.4).
-    fn stored_meta_str(&self, key: &str) -> Option<String> {
-        let stored = self
-            .source
-            .as_ref()
-            .and_then(|src| src.read_row(key).ok().flatten())
-            .and_then(|row| row["meta"]["value"].as_str().map(str::to_string));
-        stored
-            .or_else(|| self.meta_str(key))
-            .filter(|s| !s.is_empty())
-    }
-
-    /// The client of an account (ADR-011 §13.1): the pair in its slot,
-    /// else the seeded client. Every grant of the account refreshes
-    /// with it (§13.4).
-    fn account_client(&self, provider: &str, account: &Account) -> Option<OauthClient> {
-        match self.stored_meta_str(&format!("{}.client_id", account.handle)) {
-            Some(id) => Some(OauthClient {
-                id,
-                secret: self
-                    .stored_meta_str(&format!("{}.client_secret", account.handle))
-                    .unwrap_or_default(),
-            }),
-            None => self.seeded_client(provider),
-        }
-    }
-
-    /// Write the client a consent ran on into the slot of its account
-    /// (ADR-011 §13.3). `None`: the consent ran on the seeded client,
-    /// which is never copied — a pair from an earlier consent goes.
-    fn store_account_client(&self, handle: &str, client: Option<&OauthClient>) {
-        let pair = [
-            ("client_id", client.map(|c| &c.id)),
-            ("client_secret", client.map(|c| &c.secret)),
+    /// The token endpoint: a refresh token, or the code of a consent
+    /// with its verifier (ADR-011 §5, §6).
+    fn exchange(&self, provider: &str, client: &OauthClient, with: Exchange) -> TokenAnswer {
+        let own = [
+            ("client_id", client.id.as_str()),
+            ("client_secret", client.secret.as_str()),
         ];
-        for (sub, value) in pair {
-            let key = format!("{handle}.{sub}");
-            match value {
-                Some(v) => self.write_meta(&key, json!(v)),
-                None => self.clear_meta(&key),
+        let url = &self.providers[provider].token_url;
+        let resp = match &with {
+            Exchange::Refresh(token) => {
+                let form = [
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", token.expose()),
+                ];
+                self.post_form(url, &[&form[..], &own[..]].concat())
             }
-        }
-    }
-
-    /// Grant metadata loaded back from the store at boot (serve).
-    pub fn seed_meta(&self, key: &str, value: Value) {
-        self.meta
-            .lock()
-            .expect("oauth meta lock poisoned")
-            .insert(key.to_string(), value);
-    }
-
-    /// Drain every `connector.oauth.*` entry OUT of the map brokers are
-    /// cloned from (ADR-011 §4/§6): a per-run secret snapshot never
-    /// contains a refresh token, so the static injection path
-    /// structurally cannot leak one.
-    pub fn seed(&self, secrets: &mut BTreeMap<String, String>) {
-        let mut own = self.secrets.lock().expect("oauth secrets lock poisoned");
-        let keys: Vec<String> = secrets
-            .keys()
-            .filter(|k| k.starts_with(OAUTH_REF_PREFIX))
-            .cloned()
-            .collect();
-        for k in keys {
-            if let Some(v) = secrets.remove(&k) {
-                own.insert(k, v);
+            Exchange::Code { consent, code } => {
+                let Some(c) = self.take_consent(provider, *consent) else {
+                    return TokenAnswer::Failed("the consent is closed".into());
+                };
+                let form = [
+                    ("grant_type", "authorization_code"),
+                    ("code", code.expose()),
+                    ("redirect_uri", &c.redirect_uri),
+                    ("code_verifier", &c.verifier),
+                ];
+                self.post_form(url, &[&form[..], &own[..]].concat())
             }
-        }
-    }
-
-    /// The store is the truth when there is one (ADR-021 §4): a
-    /// `.client_id`/`.client_secret` rotated through the UI must not be
-    /// shadowed by the boot-loaded live copy. The live map answers only
-    /// without a store (no-store mode) or when the store is unreachable.
-    pub fn secret(&self, key: &str) -> Option<String> {
-        if let Some(src) = &self.source {
-            if let Ok(v) = src.read(key) {
-                return v;
-            }
-        }
-        self.secrets
-            .lock()
-            .expect("oauth secrets lock poisoned")
-            .get(key)
-            .cloned()
-    }
-
-    /// The cached access token under a grant key, if it outlives the
-    /// margin.
-    pub fn fresh_token(&self, key: &str) -> Option<String> {
-        let tokens = self.tokens.lock().expect("oauth tokens lock poisoned");
-        let tok = tokens.get(key)?;
-        (tok.expires_at - now_s() > EXPIRY_MARGIN_S).then(|| tok.access.clone())
-    }
-
-    pub fn flight_gate(&self, key: &str) -> Arc<Mutex<()>> {
-        self.flight
-            .lock()
-            .expect("oauth flight lock poisoned")
-            .entry(key.to_string())
-            .or_default()
-            .clone()
-    }
-
-    /// The typed miss of a grant with no token (ADR-036 §2).
-    pub fn no_token(provider: &str, account: &Account, grant: Option<&str>) -> EffectFailure {
-        let who = match &account.address {
-            Some(a) => format!("{provider} account {a}"),
-            None => provider.to_string(),
         };
-        match grant {
-            None => fail(
-                "not_connected",
-                format!("{who} is not connected — run the provider's connect first"),
-            ),
-            Some(g) => fail(
-                "grant_required",
-                format!(
-                    "the {g:?} grant of {who} is not enabled — ask the user, then run \
-                     the provider's connect with grant={g:?}"
-                ),
-            ),
+        match resp {
+            // only the provider's error CODE travels into messages —
+            // never the raw body (structural redaction, ADR-011 §9)
+            Ok((status, body)) if status >= 400 => TokenAnswer::Refused {
+                status,
+                code: body["error"].as_str().unwrap_or("").to_string(),
+            },
+            Ok((_, body)) => granted(&body),
+            Err(e) => TokenAnswer::Failed(format!("token endpoint unreachable: {e}")),
         }
     }
 
-    /// The typed refusal of ADR-011 §13.5: a grant that is not the base
-    /// grant never changes the client of its account.
-    fn client_changed(provider: &str, account: &Account, grant: &str) -> EffectFailure {
-        let who = account.address.as_deref().unwrap_or("this account");
-        fail(
-            "client_changed",
-            format!(
-                "{provider} account {who} is connected through an earlier OAuth client — \
-                 reconnect it first (the provider's connect with account={who:?} and no \
-                 grant), then run connect with grant={grant:?} again"
-            ),
+    fn revoke(&self, provider: &str, token: &Token) -> bool {
+        self.post_form(
+            &self.providers[provider].revoke_url,
+            &[("token", token.expose())],
         )
+        .is_ok_and(|(code, _)| code < 400)
     }
 
-    /// The account has a client, and it is not `client`.
-    fn on_another_client(&self, provider: &str, account: &Account, client: &OauthClient) -> bool {
-        self.account_client(provider, account)
-            .is_some_and(|own| own.id != client.id)
+    fn consents(&self) -> std::sync::MutexGuard<'_, BTreeMap<(String, ConsentId), Consent>> {
+        self.consents.lock().expect("oauth consents lock poisoned")
     }
 
-    fn meta_str(&self, key: &str) -> Option<String> {
-        self.meta
-            .lock()
-            .expect("oauth meta lock poisoned")
-            .get(key)
-            .and_then(|v| v.as_str().map(str::to_string))
+    fn take_consent(&self, provider: &str, id: ConsentId) -> Option<Consent> {
+        self.consents().remove(&(provider.to_string(), id))
     }
 
-    fn write_meta(&self, key: &str, value: Value) {
-        self.meta
-            .lock()
-            .expect("oauth meta lock poisoned")
-            .insert(key.to_string(), value.clone());
-        if let Some(p) = &self.persist {
-            if let Err(e) = p.persist_meta(key, &value) {
-                tracing::warn!("oauth: could not persist {key} ({e})");
-            }
-        }
-    }
-
-    /// The handle of the rows of `address` (ADR-011 §11.2): the first
-    /// slot when it is the account of the rows from before §11, else
-    /// the slot of the address.
-    fn handle_of(&self, provider: &str, address: &str) -> String {
-        let handle = format!("{OAUTH_REF_PREFIX}{provider}");
-        match self.meta_str(&format!("{handle}.account")) {
-            Some(first) if first.eq_ignore_ascii_case(address) => handle,
-            _ => format!("{handle}:{}", slot_of(address)),
-        }
-    }
-
-    /// The accounts this runtime knows of, the first slot first and the
-    /// rest by address: read
-    /// from the metadata rows, with no store read (a request resolves
-    /// its account on every call). An account connected on another
-    /// device after boot is not in it until a restart; a request that
-    /// names that account still reaches its rows.
-    pub fn accounts(&self, provider: &str) -> Vec<Account> {
-        let handle = format!("{OAUTH_REF_PREFIX}{provider}");
-        let meta = self.meta.lock().expect("oauth meta lock poisoned");
-        let mut out = Vec::new();
-        let first = meta
-            .get(&format!("{handle}.account"))
-            .and_then(|v| v.as_str().map(str::to_string));
-        if first.is_some() || meta.contains_key(&format!("{handle}.granted_scopes")) {
-            out.push(Account {
-                handle: handle.clone(),
-                address: first,
-            });
-        }
-        let prefix = format!("{handle}:");
-        let mut slots = Vec::new();
-        for (key, value) in meta.range(prefix.clone()..) {
-            let Some(rest) = key.strip_prefix(&prefix) else {
-                break;
-            };
-            // `<slot>.account`, not a row of one of the slot's grants
-            let slot = rest.strip_suffix(".account").filter(|s| !s.contains('.'));
-            if let (Some(slot), Some(address)) = (slot, value.as_str()) {
-                slots.push(Account {
-                    handle: format!("{prefix}{slot}"),
-                    address: Some(address.to_string()),
-                });
-            }
-        }
-        // by address: the order of the slot ids means nothing to a reader
-        slots.sort_by_key(|a| a.address.as_deref().map(str::to_lowercase));
-        out.extend(slots);
-        out
-    }
-
-    /// The account a request means (ADR-011 §11.1, §11.3). With an
-    /// address: its rows, connected or not — the miss is the caller's
-    /// typed `not_connected`. With none, the default account: the
-    /// default row, else the first slot, else the only account; more
-    /// than one and no default is typed `account_required`.
-    pub fn resolve_account(
-        &self,
-        provider: &str,
-        account: Option<&str>,
-    ) -> Result<Account, EffectFailure> {
-        let handle = format!("{OAUTH_REF_PREFIX}{provider}");
-        if let Some(address) = account.map(str::trim).filter(|a| !a.is_empty()) {
-            return Ok(Account {
-                handle: self.handle_of(provider, address),
-                address: Some(address.to_lowercase()),
-            });
-        }
-        let known = self.accounts(provider);
-        let named = |address: &str| {
-            known.iter().find(|k| {
-                k.address
-                    .as_deref()
-                    .is_some_and(|a| a.eq_ignore_ascii_case(address))
-            })
-        };
-        if let Some(found) = self
-            .meta_str(&format!("{handle}.default"))
-            .and_then(|d| named(&d))
-        {
-            return Ok(found.clone());
-        }
-        if let Some(first) = known.iter().find(|k| k.handle == handle) {
-            return Ok(first.clone());
-        }
-        match known.as_slice() {
-            // nothing is connected: the first slot, and its miss
-            [] => Ok(Account {
-                handle,
-                address: None,
-            }),
-            [only] => Ok(only.clone()),
-            many => Err(fail(
-                "account_required",
-                format!(
-                    "{provider} has more than one connected account and no default — \
-                     pass `account`: {}",
-                    Self::addresses(many)
-                ),
-            )),
-        }
-    }
-
-    fn addresses(accounts: &[Account]) -> String {
-        accounts
-            .iter()
-            .filter_map(|a| a.address.as_deref())
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-
-    /// `oauth.set_default` (ADR-011 §11.4): the account a request with
-    /// no `account` reads from here on.
-    pub fn set_default(&self, provider: &str, account: &str) -> Result<Value, EffectFailure> {
-        if !self.providers.contains_key(provider) {
-            return Err(fail(
-                "not_configured",
-                format!("no oauth provider {provider:?}"),
-            ));
-        }
-        let target = self.resolve_account(provider, Some(account))?;
-        if account.trim().is_empty() || self.secret(&format!("{}.refresh", target.handle)).is_none()
-        {
-            return Err(Self::no_token(provider, &target, None));
-        }
-        self.write_meta(
-            &format!("{OAUTH_REF_PREFIX}{provider}.default"),
-            json!(target.address),
-        );
-        Ok(json!({"ok": true, "provider": provider, "account": target.address}))
-    }
-
-    /// The refresh-token exchange (ADR-011 §6): rotation-safe persist
-    /// (new refresh token stored BEFORE the new access token is
-    /// published), `invalid_grant` handled as a lifecycle event.
-    /// Returns the effect output `{ok, expiresAt, scope, rotated}` —
-    /// no token material. `grant`: None = the base grant.
-    pub fn refresh(
-        &self,
-        provider: &str,
-        account: &Account,
-        grant: Option<&str>,
-    ) -> Result<Value, EffectFailure> {
-        let desc = self
-            .providers
-            .get(provider)
-            .ok_or_else(|| fail("not_configured", format!("no oauth provider {provider:?}")))?;
-        let key = grant_key(&account.handle, grant);
-        let refresh_ref = format!("{key}.refresh");
-        let refresh_token = self
-            .secret(&refresh_ref)
-            .ok_or_else(|| Self::no_token(provider, account, grant))?;
-        // the client that minted this token: the one of its account,
-        // read from the store on every refresh (ADR-011 §13.4). A
-        // Desktop-client secret is a public-client secret (§3): sent
-        // when present, proves nothing, never required.
-        let client = self.account_client(provider, account).ok_or_else(|| {
-            fail(
-                "not_configured",
-                format!(
-                    "no OAuth client for {provider} — the connector must pass client_id to connect()"
-                ),
-            )
-        })?;
-        if desc.client_auth != "post_body" {
-            return Err(fail(
-                "token_exchange_failed",
-                format!("unsupported client_auth {:?}", desc.client_auth),
-            ));
-        }
-
-        let resp = self.post_form(
-            &desc.token_url,
-            &[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", &refresh_token),
-                ("client_id", &client.id),
-                ("client_secret", &client.secret),
-            ],
-        );
-        let body: Value = match resp {
-            Ok((code, body)) if code < 400 => body,
-            Ok((code, body)) => {
-                // only the provider's error CODE travels into messages —
-                // never the raw body (structural redaction, ADR-011 §9)
-                let err_code = body["error"].as_str().unwrap_or("").to_string();
-                if err_code == "invalid_grant" {
-                    // lifecycle, not a bug (ADR-011 §6): revoked, expired,
-                    // 7-day Testing cap, ~6mo idle — drop it, ask to
-                    // re-consent. Only this grant dies (ADR-036 §4).
-                    if let Err(e) = self.drop_grant(account, grant) {
-                        // the dead token stays in the row; the next
-                        // refresh fails the same way — loud, not wrong
-                        tracing::warn!("oauth: could not delete dead {key} token ({e})");
-                    }
-                    let which = grant
-                        .map(|g| format!(" with grant={g:?}"))
-                        .unwrap_or_default();
-                    return Err(fail(
-                        "oauth_reconsent_required",
-                        format!(
-                            "{provider} refresh token is no longer valid \
-                             (invalid_grant) — re-run the provider's connect{which}"
-                        ),
-                    ));
-                }
-                return Err(fail(
-                    "token_exchange_failed",
-                    format!("token endpoint returned {code} ({err_code})"),
-                ));
-            }
-            Err(e) => {
-                return Err(fail(
-                    "token_exchange_failed",
-                    format!("token endpoint unreachable: {e}"),
-                ))
-            }
-        };
-
-        let access = body["access_token"].as_str().unwrap_or("").to_string();
-        if access.is_empty() {
-            return Err(fail(
-                "token_exchange_failed",
-                "token endpoint answered 2xx without an access_token".into(),
-            ));
-        }
-        let expires_in = body["expires_in"].as_f64().unwrap_or(3600.0);
-        let scope = body["scope"].as_str().unwrap_or("").to_string();
-        let rotated = body["refresh_token"].as_str().is_some();
-
-        if let Some(new_refresh) = body["refresh_token"].as_str() {
-            // rotation-safe order (ADR-011 §6): the old token is dead the
-            // moment the provider answered — persist the new one BEFORE
-            // publishing the access token, or a crash bricks the grant
-            if let Some(p) = &self.persist {
-                if let Err(e) = p.persist_secret(&refresh_ref, new_refresh) {
-                    tracing::warn!(
-                        "oauth: could not persist rotated {refresh_ref} ({e}); \
-                         the grant dies with this process"
-                    );
-                }
-            }
-            self.secrets
-                .lock()
-                .expect("oauth secrets lock poisoned")
-                .insert(refresh_ref, new_refresh.to_string());
-        }
-        let expires_at = now_s() + expires_in;
-        self.tokens
-            .lock()
-            .expect("oauth tokens lock poisoned")
-            .insert(key, CachedToken { access, expires_at });
-        Ok(json!({"ok": true, "expiresAt": expires_at, "scope": scope,
-                  "rotated": rotated}))
-    }
-
-    /// `oauth.connect` (ADR-011 §5): run consent, return no tokens.
-    /// Blocks up to `timeout_s` (default 120s, capped at the 5-minute
-    /// window); the receiver runs on to window end — a late completion
-    /// is observable via `oauth.status`. One consent is pending per
-    /// provider: a connect for the same account and grant joins it,
-    /// any other fails `consent_busy` (ADR-011 §11.4). The address in
-    /// the token response decides the account. A grant that is not the
-    /// base grant goes to an account that is already connected
-    /// (ADR-036 §4).
-    pub fn connect(
-        self: &Arc<Self>,
-        provider: &str,
-        ask: ConnectAsk,
-        timeout_s: Option<f64>,
-        // the space client (ADR-011 §13.1): the pair the connector read
-        // from its connectors space. None: the seeded client.
-        client: Option<(String, String)>,
-    ) -> Result<Value, EffectFailure> {
-        let desc = self
-            .providers
-            .get(provider)
-            .cloned()
-            .ok_or_else(|| fail("not_configured", format!("no oauth provider {provider:?}")))?;
-        let handle = format!("{OAUTH_REF_PREFIX}{provider}");
-        // The client of this consent (ADR-011 §13.1): the space client,
-        // else the seeded one. It stays in the memory of the flow: a
-        // consent that does not finish writes nothing (§13.2).
-        let seeded = self.seeded_client(provider);
-        let passed = client
-            .filter(|(id, _)| !id.is_empty())
-            .map(|(id, secret)| OauthClient { id, secret });
-        let store_client = match (&passed, &seeded) {
-            (Some(p), Some(s)) => p.id != s.id,
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-        let client = passed.or(seeded).ok_or_else(|| {
-            fail(
-                "not_configured",
-                format!(
-                    "no OAuth client for {provider} — the connector must pass \
-                     client_id (and client_secret) to connect(); a self-hosted \
-                     override can be entered in Credentials as {handle}.client_id"
-                ),
-            )
-        })?;
-        let hint = ask
-            .account
-            .as_deref()
-            .map(|a| a.trim().to_lowercase())
-            .filter(|a| !a.is_empty());
-        let grant = ask.grant.as_deref();
-        // the address the provider is asked to preselect
-        let login_hint = match grant {
-            None => hint.clone(),
-            Some(g) => {
-                let target = self.resolve_account(provider, hint.as_deref())?;
-                if self.secret(&format!("{}.refresh", target.handle)).is_none() {
-                    return Err(Self::no_token(provider, &target, None));
-                }
-                // refused before a consent opens (ADR-011 §13.5)
-                if self.on_another_client(provider, &target, &client) {
-                    return Err(Self::client_changed(provider, &target, g));
-                }
-                target.address
-            }
-        };
-        let scopes = match ask.scopes {
-            ConsentScopes::Undeclared(s) => s.unwrap_or_else(|| desc.default_scopes.clone()),
-            ConsentScopes::Declared(s) => {
-                let mut all = desc.identity_scopes.clone();
-                all.extend(s.into_iter().filter(|x| !desc.identity_scopes.contains(x)));
-                all
-            }
-        };
-        let flow = {
-            let mut flows = self.flows.lock().expect("oauth flows lock poisoned");
-            // an entry whose outcome is in is not pending: the receiver
-            // thread drops it a moment after it notifies
-            let pending = flows
-                .get(provider)
-                .filter(|f| {
-                    matches!(
-                        *f.state.lock().expect("oauth flow lock poisoned"),
-                        FlowState::Pending
-                    )
-                })
-                .cloned();
-            match pending {
-                // join (§5): the same grant, and the same account or none
-                Some(f) if f.grant.as_deref() == grant && (hint.is_none() || f.account == hint) => {
-                    f
-                }
-                // joining would return the result of another consent
-                Some(f) => {
-                    return Err(fail(
-                        "consent_busy",
-                        format!(
-                            "a consent for {provider}{}{} is pending — finish it, or wait \
-                             until its window closes (~5 minutes), then connect again",
-                            f.account
-                                .as_deref()
-                                .map(|a| format!(" account {a}"))
-                                .unwrap_or_default(),
-                            f.grant
-                                .as_deref()
-                                .map(|g| format!(", grant {g:?}"))
-                                .unwrap_or_default()
-                        ),
-                    ))
-                }
-                None => {
-                    let f = self.spawn_flow(
-                        provider,
-                        (hint.clone(), ask.grant.clone()),
-                        login_hint,
-                        &desc,
-                        (client, store_client),
-                        (scopes, ask.other_grants),
-                    )?;
-                    flows.insert(provider.to_string(), f.clone());
-                    f
-                }
-            }
-        };
-
-        let timeout = timeout_s
-            .unwrap_or(CONNECT_TIMEOUT_S)
-            .clamp(0.05, CONSENT_WINDOW_S);
-        let deadline = Instant::now() + Duration::from_secs_f64(timeout);
-        let mut st = flow.state.lock().expect("oauth flow lock poisoned");
-        loop {
-            match &*st {
-                FlowState::Done(Ok(o)) => {
-                    let mut out = json!({"ok": true, "provider": provider,
-                                         "grantedScopes": o.granted_scopes,
-                                         "account": o.account});
-                    // the user approved as another account than asked
-                    let got = o.account.as_deref().map(str::to_lowercase);
-                    if hint.is_some() && got != hint {
-                        out["requested"] = json!(hint);
-                    }
-                    // the grants the user must allow again (§13.5)
-                    if !o.ended.is_empty() {
-                        out["ended"] = json!(o.ended);
-                    }
-                    return Ok(out);
-                }
-                FlowState::Done(Err((t, m))) => return Err(fail(t, m.clone())),
-                FlowState::Pending => {}
-            }
-            if Instant::now() >= deadline || self.shutdown.load(Ordering::Relaxed) {
-                return Err(fail(
-                    "consent_timeout",
-                    format!(
-                        "consent for {provider} is still pending — the browser \
-                         window stays valid ~5 minutes; poll oauth.status"
-                    ),
-                ));
-            }
-            let (guard, _) = flow
-                .cond
-                .wait_timeout(st, Duration::from_millis(250))
-                .expect("oauth flow lock poisoned");
-            st = guard;
-        }
-    }
-
-    /// The grants of `account` that hold a token, as `{name, scopes}`.
-    /// `grants`: the declared names, the base grant first.
-    fn held_grants(&self, account: &Account, grants: &[String]) -> Vec<Value> {
-        let held: Vec<(&String, String)> = grants
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let grant = (i > 0).then_some(name.as_str());
-                (name, grant_key(&account.handle, grant))
-            })
-            .filter(|(_, key)| self.secret(&format!("{key}.refresh")).is_some())
-            .collect();
-        let meta = self.meta.lock().expect("oauth meta lock poisoned");
-        held.iter()
-            .map(|(name, key)| {
-                json!({"name": name, "scopes": meta.get(&format!("{key}.granted_scopes"))})
-            })
-            .collect()
-    }
-
-    fn is_connected(&self, account: &Account) -> bool {
-        self.secret(&format!("{}.refresh", account.handle))
-            .is_some()
-    }
-
-    /// `oauth.status` (ADR-011 §5, §11.4): state only, no network.
-    /// Today's fields for the account the request means, and `accounts`:
-    /// every connected account with its grants. `grants`: the declared
-    /// grant names, the base grant first (empty = the ref declares
-    /// none).
-    pub fn status(
-        &self,
-        provider: &str,
-        account: Option<&str>,
-        grants: &[String],
-    ) -> Result<Value, EffectFailure> {
-        if !self.providers.contains_key(provider) {
-            return Err(fail(
-                "not_configured",
-                format!("no oauth provider {provider:?}"),
-            ));
-        }
-        // pending = a flow entry whose outcome is not in yet. The receiver
-        // thread marks Done and notifies BEFORE it drops the map entry, so
-        // a status read right after connect() returns can still see the
-        // entry — that window is not "pending".
-        let pending = self
-            .flows
-            .lock()
-            .expect("oauth flows lock poisoned")
-            .get(provider)
-            .is_some_and(|f| {
-                matches!(
-                    *f.state.lock().expect("oauth flow lock poisoned"),
-                    FlowState::Pending
-                )
-            });
-        // no account resolves (several, no default): `connected: false`
-        let resolved = self.resolve_account(provider, account).ok();
-        let default = self.resolve_account(provider, None).ok();
-        let mut all = self.accounts(provider);
-        if let Some(r) = resolved.as_ref().filter(|r| !all.contains(r)) {
-            if !all.iter().any(|a| a.handle == r.handle) {
-                all.push(r.clone());
-            }
-        }
-        let scopes_of = |a: &Account| {
-            self.meta
-                .lock()
-                .expect("oauth meta lock poisoned")
-                .get(&format!("{}.granted_scopes", a.handle))
-                .cloned()
-                .unwrap_or(Value::Null)
-        };
-        let accounts: Vec<Value> = all
-            .iter()
-            .filter(|a| self.is_connected(a))
-            .map(|a| {
-                json!({"account": a.address, "scopes": scopes_of(a),
-                       "default": default.as_ref().is_some_and(|d| d.handle == a.handle),
-                       "grants": self.held_grants(a, grants),
-                       // the client id is public: every consent URL
-                       // carries it (ADR-011 §13.6)
-                       "client": self.account_client(provider, a).map(|c| c.id)})
-            })
-            .collect();
-        let mut out = json!({"connected": false, "pending": pending, "scopes": null,
-                             "account": null, "expiresAt": null, "grants": [],
-                             "accounts": accounts});
-        if let Some(a) = &resolved {
-            // the stored spelling of the address, when the account is known
-            let stored = all.iter().find(|k| k.handle == a.handle);
-            out["account"] = json!(stored
-                .and_then(|k| k.address.as_ref())
-                .or(a.address.as_ref()));
-            out["connected"] = json!(self.is_connected(a));
-            out["scopes"] = scopes_of(a);
-            out["grants"] = json!(self.held_grants(a, grants));
-            out["expiresAt"] = self
-                .tokens
-                .lock()
-                .expect("oauth tokens lock poisoned")
-                .get(&a.handle)
-                .map(|t| json!(t.expires_at))
-                .unwrap_or(Value::Null);
-        }
-        Ok(out)
-    }
-
-    /// End the provider's pending consent flow when `ends` says it is
-    /// one this disconnect covers: its waiters get `consent_denied`.
-    fn cancel_flow(&self, provider: &str, ends: impl Fn(&ConsentFlow) -> bool) {
-        let flow = {
-            let mut flows = self.flows.lock().expect("oauth flows lock poisoned");
-            if !flows.get(provider).is_some_and(|f| ends(f)) {
-                return;
-            }
-            flows.remove(provider)
-        };
-        let Some(flow) = flow else { return };
-        let mut st = flow.state.lock().expect("oauth flow lock poisoned");
-        if matches!(*st, FlowState::Pending) {
-            *st = FlowState::Done(Err((
-                "consent_denied".into(),
-                "disconnected while consent was pending".into(),
-            )));
-            flow.cond.notify_all();
-        }
-    }
-
-    fn revoke(&self, desc: &ProviderDescriptor, token: &str) -> bool {
-        !desc.revoke_url.is_empty()
-            && self
-                .post_form(&desc.revoke_url, &[("token", token)])
-                .is_ok_and(|(code, _)| code < 400)
-    }
-
-    fn clear_meta(&self, key: &str) {
-        if self
-            .meta
-            .lock()
-            .expect("oauth meta lock poisoned")
-            .remove(key)
-            .is_some()
-        {
-            if let Some(p) = &self.persist {
-                if let Err(e) = p.persist_meta(key, &Value::Null) {
-                    tracing::warn!("oauth: could not clear {key} ({e})");
-                }
-            }
-        }
-    }
-
-    /// `oauth.disconnect` (ADR-011 §8, §11.4, ADR-036 §4): provider-side
-    /// revoke (best-effort — the part that actually ends access) + local
-    /// delete, and cancel a pending flow for it. `account`: required
-    /// when more than one is connected — the host does not guess which
-    /// one to end. `grants`: the declared grant names, the base grant
-    /// first. `only`: one grant that is not the base grant — its token
-    /// goes and the rest stays; the provider is asked to revoke only
-    /// when its revoke ends one token.
-    pub fn disconnect(
-        &self,
-        provider: &str,
-        account: Option<&str>,
-        grants: &[String],
-        only: Option<&str>,
-    ) -> Result<Value, EffectFailure> {
-        let desc = self
-            .providers
-            .get(provider)
-            .ok_or_else(|| fail("not_configured", format!("no oauth provider {provider:?}")))?;
-        let handle = format!("{OAUTH_REF_PREFIX}{provider}");
-        let target = match account.map(str::trim).filter(|a| !a.is_empty()) {
-            Some(a) => self.resolve_account(provider, Some(a))?,
+    /// The effects of two steps can run in any order: a close that comes
+    /// before its open leaves a closed entry for it to find.
+    fn close(&self, provider: &str, id: ConsentId) {
+        let mut consents = self.consents();
+        match consents.remove(&(provider.to_string(), id)) {
+            Some(c) => c.closed.store(true, Ordering::Relaxed),
             None => {
-                let mut connected: Vec<Account> = self
-                    .accounts(provider)
-                    .into_iter()
-                    .filter(|a| self.is_connected(a))
-                    .collect();
-                if connected.len() > 1 {
-                    return Err(fail(
-                        "account_required",
-                        format!(
-                            "{provider} has more than one connected account — pass \
-                             `account`: {}",
-                            Self::addresses(&connected)
-                        ),
-                    ));
-                }
-                connected.pop().unwrap_or(Account {
-                    handle: handle.clone(),
-                    address: None,
-                })
-            }
-        };
-        let address = target.address.as_deref().map(str::to_lowercase);
-        self.cancel_flow(provider, |f| {
-            (f.account.is_none() || f.account == address)
-                && (only.is_none() || f.grant.as_deref() == only)
-        });
-        // the grants this call ends: one, or the base grant and every other
-        let ending: Vec<Option<&str>> = match only {
-            Some(g) => vec![Some(g)],
-            None => std::iter::once(None)
-                .chain(grants.iter().skip(1).map(|g| Some(g.as_str())))
-                .collect(),
-        };
-        let tokens: Vec<String> = ending
-            .iter()
-            .filter_map(|grant| {
-                self.secret(&format!("{}.refresh", grant_key(&target.handle, *grant)))
-            })
-            .collect();
-        let revoked = match only {
-            Some(_) if !desc.revoke_is_per_token => false,
-            // one revoke ends every grant of this client, else one each
-            _ if !desc.revoke_is_per_token => {
-                tokens.first().is_some_and(|tok| self.revoke(desc, tok))
-            }
-            _ => !tokens.is_empty() && tokens.iter().all(|tok| self.revoke(desc, tok)),
-        };
-        for grant in &ending {
-            if let Err(e) = self.drop_grant(&target, *grant) {
-                return Err(fail(
-                    "disconnect_failed",
-                    format!(
-                        "{provider}: provider revoke {} but the stored refresh token \
-                         could not be deleted ({e}) — retry disconnect",
-                        if revoked {
-                            "succeeded"
-                        } else {
-                            "was not confirmed"
-                        }
-                    ),
-                ));
-            }
-            let key = grant_key(&target.handle, *grant);
-            self.clear_meta(&format!("{key}.granted_scopes"));
-        }
-        let mut out = json!({"ok": true, "provider": provider, "revoked": revoked,
-                             "account": target.address});
-        match only {
-            Some(g) => out["grant"] = json!(g),
-            None => {
-                self.clear_meta(&format!("{}.account", target.handle));
-                // the pair goes with the account (ADR-011 §13.6)
-                self.store_account_client(&target.handle, None);
-                // a default that names an account that is gone resolves
-                // nothing: the next request falls to the rules of §11.3
-                let default_key = format!("{handle}.default");
-                if self.meta_str(&default_key).map(|d| d.to_lowercase()) == address {
-                    self.clear_meta(&default_key);
-                }
+                let closed = Consent {
+                    verifier: String::new(),
+                    redirect_uri: String::new(),
+                    closed: Arc::new(AtomicBool::new(true)),
+                };
+                consents.insert((provider.to_string(), id), closed);
             }
         }
-        Ok(out)
     }
 
     /// Bind the loopback receiver FIRST (a URL whose receiver isn't
     /// listening is a dead-end consent), build the consent URL (PKCE
-    /// S256 + state, generated here and never leaving this process —
-    /// ADR-011 §5.1), start the receiver thread, deliver the URL.
-    fn spawn_flow(
+    /// S256 + state, ADR-011 §5.1), start the receiver thread, deliver
+    /// the URL.
+    fn open(
         self: &Arc<Self>,
         provider: &str,
-        // the account hint and the grant the consent is opened for
-        (account, grant): (Option<String>, Option<String>),
+        id: ConsentId,
+        client_id: &str,
+        scopes: &[String],
         login_hint: Option<String>,
-        desc: &ProviderDescriptor,
-        // the client of the consent, and whether the exchange stores it
-        (client, store_client): (OauthClient, bool),
-        // the scopes to ask for, and `ConnectAsk::other_grants`
-        (scopes, other_grants): (Vec<String>, Vec<String>),
-    ) -> Result<Arc<ConsentFlow>, EffectFailure> {
-        let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| {
-            fail(
-                "RuntimeError",
-                format!("could not bind the oauth callback receiver: {e}"),
-            )
-        })?;
-        let port = server
-            .server_addr()
-            .to_ip()
-            .expect("loopback listener has an ip addr")
-            .port();
-        let redirect_uri = format!("http://127.0.0.1:{port}/oauth/callback");
+    ) -> Result<(), String> {
+        let desc = &self.providers[provider];
         let (verifier, challenge) = pkce_pair();
         let state_tok = rand_hex(32);
-        let scope_str = scopes.join(" ");
+        let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| e.to_string());
+        let port = server
+            .as_ref()
+            .ok()
+            .and_then(|s| s.server_addr().to_ip())
+            .map(|a| a.port())
+            .unwrap_or(0);
+        let redirect_uri = format!("http://127.0.0.1:{port}/oauth/callback");
+        let closed = Arc::new(AtomicBool::new(false));
+        let consent = Consent {
+            verifier,
+            redirect_uri: redirect_uri.clone(),
+            closed: closed.clone(),
+        };
+        {
+            let mut consents = self.consents();
+            let key = (provider.to_string(), id);
+            if consents.remove(&key).is_some() {
+                return Ok(()); // closed before it opened
+            }
+            consents.insert(key, consent);
+        }
+        let server = server?;
+
         let mut params: Vec<(String, String)> = vec![
             ("response_type".into(), "code".into()),
-            ("client_id".into(), client.id.clone()),
-            ("redirect_uri".into(), redirect_uri.clone()),
-            ("scope".into(), scope_str),
+            ("client_id".into(), client_id.to_string()),
+            ("redirect_uri".into(), redirect_uri),
+            ("scope".into(), scopes.join(" ")),
             ("state".into(), state_tok.clone()),
             ("code_challenge".into(), challenge),
             ("code_challenge_method".into(), "S256".into()),
@@ -1232,34 +638,16 @@ impl OauthState {
             })
             .collect();
         let url = format!("{}?{}", desc.authorize_url, query.join("&"));
-
-        let flow = Arc::new(ConsentFlow {
-            state: Mutex::new(FlowState::Pending),
-            cond: Condvar::new(),
-            account,
-            grant: grant.clone(),
-        });
-        {
-            let state = self.clone();
-            let flow = flow.clone();
-            let params = FlowParams {
-                provider: provider.to_string(),
-                grant,
-                desc: desc.clone(),
-                redirect_uri,
-                verifier,
-                state_tok,
-                client,
-                store_client,
-                other_grants,
-            };
-            std::thread::spawn(move || state.run_flow(server, flow, params));
-        }
+        let (state, name) = (self.clone(), provider.to_string());
+        std::thread::Builder::new()
+            .name("oauth-consent".into())
+            .spawn(move || state.receive(&name, id, server, &state_tok, &closed))
+            .map_err(|e| e.to_string())?;
         self.deliver_consent(ConsentRequest {
             provider: provider.to_string(),
             url,
         });
-        Ok(flow)
+        Ok(())
     }
 
     /// Hook → system browser → the URL on the host log (the honest CLI
@@ -1278,29 +666,27 @@ impl OauthState {
         );
     }
 
-    /// The receiver: single-use, bounded by the 5-minute window and the
-    /// shutdown flag; `state` mismatch tears it down (a forged or
-    /// replayed redirect gets no retries against a live verifier).
-    fn run_flow(self: Arc<Self>, server: tiny_http::Server, flow: Arc<ConsentFlow>, p: FlowParams) {
-        let (provider, state_tok) = (p.provider.clone(), p.state_tok.clone());
-        let deadline = Instant::now() + Duration::from_secs_f64(CONSENT_WINDOW_S);
-        let outcome: Result<FlowOutcome, (String, String)> = loop {
-            if Instant::now() >= deadline {
-                break Err((
-                    "consent_timeout".into(),
-                    "the consent window expired — re-run connect".into(),
-                ));
+    /// The receiver: single-use, it ends when its consent closes. A
+    /// `state` mismatch tears it down (a forged or replayed redirect
+    /// gets no retries against a live verifier).
+    fn receive(
+        self: &Arc<Self>,
+        provider: &str,
+        consent: ConsentId,
+        server: tiny_http::Server,
+        state_tok: &str,
+        closed: &AtomicBool,
+    ) {
+        let window = Instant::now() + Duration::from_secs_f64(CONSENT_WINDOW_S);
+        while !closed.load(Ordering::Relaxed) {
+            if self.shutdown.load(Ordering::Relaxed) {
+                return self.step(provider, Event::Shutdown);
             }
-            if self.shutdown.load(Ordering::Relaxed)
-                || !matches!(
-                    *flow.state.lock().expect("oauth flow lock poisoned"),
-                    FlowState::Pending
-                )
-            {
-                // shut down or cancelled (disconnect) — nothing to publish
-                break Err(("consent_timeout".into(), "cancelled".into()));
+            if Instant::now() >= window {
+                // the machine closes the consent by its own clock
+                self.step(provider, Event::Tick);
             }
-            let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(250)) else {
+            let Ok(Some(req)) = server.recv_timeout(POLL) else {
                 continue;
             };
             let url = req.url().to_string();
@@ -1310,269 +696,40 @@ impl OauthState {
                     .respond(tiny_http::Response::from_string("not found").with_status_code(404));
                 continue;
             }
-            let q = parse_query(query);
-            if q.get("state").map(String::as_str) != Some(state_tok.as_str()) {
-                let _ = req.respond(
-                    tiny_http::Response::from_string("state mismatch").with_status_code(400),
-                );
-                break Err((
-                    "state_mismatch".into(),
-                    "the authorization response carried a wrong state — re-run connect".into(),
-                ));
-            }
-            if let Some(e) = q.get("error") {
-                let _ = req.respond(tiny_http::Response::from_string(
-                    "authorization was denied — you can close this tab",
-                ));
-                break Err((
-                    "consent_denied".into(),
-                    format!("the provider reported {e:?}"),
-                ));
-            }
-            let Some(code) = q.get("code") else {
-                let _ = req.respond(
-                    tiny_http::Response::from_string("missing code").with_status_code(400),
-                );
-                break Err((
-                    "token_exchange_failed".into(),
-                    "the redirect carried neither code nor error".into(),
-                ));
-            };
-            let _ = req.respond(tiny_http::Response::from_string(
-                "authorized — you can close this tab",
-            ));
-            break self.exchange_code(&p, code);
-        };
-
-        {
-            let mut st = flow.state.lock().expect("oauth flow lock poisoned");
-            if matches!(*st, FlowState::Pending) {
-                *st = FlowState::Done(outcome);
-                flow.cond.notify_all();
-            }
-        }
-        let mut flows = self.flows.lock().expect("oauth flows lock poisoned");
-        if flows
-            .get(&provider)
-            .map(|f| Arc::ptr_eq(f, &flow))
-            .unwrap_or(false)
-        {
-            flows.remove(&provider);
-        }
-    }
-
-    /// The authorization-code exchange (ADR-011 §5): host-side over
-    /// TLS, refresh token straight into the device-local store — it
-    /// never crosses the boundary.
-    fn exchange_code(&self, p: &FlowParams, code: &str) -> Result<FlowOutcome, (String, String)> {
-        let (provider, grant, desc) = (p.provider.as_str(), p.grant.as_deref(), &p.desc);
-        let handle = format!("{OAUTH_REF_PREFIX}{provider}");
-        let resp = self.post_form(
-            &desc.token_url,
-            &[
-                ("grant_type", "authorization_code"),
-                ("code", code),
-                ("redirect_uri", &p.redirect_uri),
-                ("client_id", &p.client.id),
-                ("client_secret", &p.client.secret),
-                ("code_verifier", &p.verifier),
-            ],
-        );
-        let body: Value = match resp {
-            Ok((status, body)) if status < 400 => body,
-            Ok((code, body)) => {
-                let err_code = body["error"].as_str().unwrap_or("");
-                return Err((
-                    "token_exchange_failed".into(),
-                    format!("token endpoint returned {code} ({err_code})"),
-                ));
-            }
-            Err(e) => {
-                return Err((
-                    "token_exchange_failed".into(),
-                    format!("token endpoint unreachable: {e}"),
-                ))
-            }
-        };
-        let access = body["access_token"].as_str().unwrap_or("").to_string();
-        if access.is_empty() {
-            return Err((
-                "token_exchange_failed".into(),
-                "token endpoint answered 2xx without an access_token".into(),
-            ));
-        }
-        let Some(refresh) = body["refresh_token"].as_str() else {
-            // for Google this means access_type=offline/prompt=consent
-            // were lost — a descriptor bug worth naming loudly (§5)
-            return Err((
-                "no_refresh_token".into(),
-                "the provider returned no refresh token — for Google this means \
-                 access_type=offline/prompt=consent were lost from the request"
-                    .into(),
-            ));
-        };
-        // account = the id_token's email claim, decoded unverified: it
-        // arrived over TLS from the token endpoint WE chose (§5)
-        let account = body["id_token"].as_str().and_then(id_token_email);
-        // The address decides where the grant is stored, never the hint
-        // (ADR-011 §11.2): a token is not kept under another account's
-        // address. No address: the first slot, as before §11.
-        let target = Account {
-            handle: match &account {
-                Some(a) => self.handle_of(provider, a),
-                None => handle.clone(),
-            },
-            address: account.clone(),
-        };
-        // A grant that is not the base grant goes to a connected account
-        // (ADR-036 §4): alone it would be a token with no account row.
-        if grant.is_some() && !self.is_connected(&target) {
-            // the token is not kept, so it must not stay alive
-            self.revoke(desc, refresh);
-            return Err((
-                "account_mismatch".into(),
-                format!(
-                    "the consent came from {}, which is not a connected {provider} \
-                     account — approve as a connected account, or connect that one first",
-                    account.as_deref().unwrap_or("an unnamed account")
-                ),
-            ));
-        }
-        // The user approved as another connected account than the one
-        // `connect` checked, and that one has another client: the grant
-        // must not change it (ADR-011 §13.5).
-        if let (Some(g), true) = (grant, self.on_another_client(provider, &target, &p.client)) {
-            self.revoke(desc, refresh);
-            return Err((
-                "client_changed".into(),
-                Self::client_changed(provider, &target, g).message,
-            ));
-        }
-        // A base consent on another client than the account has replaces
-        // that client (§13.5): the tokens of the old one go, read here
-        // before the new token takes the row of the base grant.
-        let replaced: Vec<(Option<&str>, String)> =
-            if grant.is_none() && self.on_another_client(provider, &target, &p.client) {
-                std::iter::once(None)
-                    .chain(p.other_grants.iter().map(|g| Some(g.as_str())))
-                    .filter_map(|g| {
-                        self.secret(&format!("{}.refresh", grant_key(&target.handle, g)))
-                            .map(|tok| (g, tok))
-                    })
-                    .collect()
+            let mut q = parse_query(query);
+            let (redirect, status, text) = if q.get("state").map(String::as_str) != Some(state_tok)
+            {
+                (Redirect::WrongState, 400, "state mismatch")
+            } else if let Some(e) = q.remove("error") {
+                let text = "authorization was denied — you can close this tab";
+                (Redirect::Denied(e), 200, text)
+            } else if let Some(code) = q.remove("code") {
+                let text = "authorized — you can close this tab";
+                (Redirect::Code(Token::new(code)), 200, text)
             } else {
-                Vec::new()
+                (Redirect::NoCode, 400, "missing code")
             };
-        // the first account of an install becomes the default (§11.3)
-        let first_account = grant.is_none() && self.accounts(provider).is_empty();
-        let key = grant_key(&target.handle, grant);
-        let refresh_ref = format!("{key}.refresh");
-        // custody (§1): persist device-local FIRST, then publish
-        if let Some(p) = &self.persist {
-            if let Err(e) = p.persist_secret(&refresh_ref, refresh) {
-                tracing::warn!(
-                    "oauth: could not persist {refresh_ref} ({e}); \
-                     the grant lives only until this process exits"
-                );
-            }
+            let _ = req.respond(tiny_http::Response::from_string(text).with_status_code(status));
+            return self.step(provider, Event::Redirect { consent, redirect });
         }
-        self.secrets
-            .lock()
-            .expect("oauth secrets lock poisoned")
-            .insert(refresh_ref, refresh.to_string());
-        // the token is in: now its client, in the slot of the account
-        // (ADR-011 §13.3) — a refresh reads the pair from there
-        self.store_account_client(&target.handle, p.store_client.then_some(&p.client));
-        let ended = self.end_replaced(desc, &target, &replaced);
-
-        let granted_scopes: Vec<String> = body["scope"]
-            .as_str()
-            .unwrap_or("")
-            .split_whitespace()
-            .map(str::to_string)
-            .collect();
-        // the account row belongs to the base grant; every grant has its
-        // own scopes row
-        self.write_meta(&format!("{key}.granted_scopes"), json!(granted_scopes));
-        if let (None, Some(a)) = (grant, &account) {
-            self.write_meta(&format!("{}.account", target.handle), json!(a));
-            if first_account {
-                self.write_meta(&format!("{handle}.default"), json!(a));
-            }
-        }
-        let expires_at = now_s() + body["expires_in"].as_f64().unwrap_or(3600.0);
-        self.tokens
-            .lock()
-            .expect("oauth tokens lock poisoned")
-            .insert(key, CachedToken { access, expires_at });
-        Ok(FlowOutcome {
-            granted_scopes,
-            account,
-            ended,
-        })
     }
+}
 
-    /// End what a reconnect on another client replaced (ADR-011 §13.5):
-    /// revoke at the provider, best effort, and delete the token rows of
-    /// the other grants — they belong to the old client. The row of the
-    /// base grant already holds the new token. Returns the names of the
-    /// grants that ended.
-    fn end_replaced(
-        &self,
-        desc: &ProviderDescriptor,
-        account: &Account,
-        replaced: &[(Option<&str>, String)],
-    ) -> Vec<String> {
-        // one revoke ends every grant the user gave the old client, else
-        // one for each token
-        let revokes = if desc.revoke_is_per_token {
-            replaced.len()
-        } else {
-            1
-        };
-        for (_, token) in replaced.iter().take(revokes) {
-            self.revoke(desc, token);
-        }
-        let mut ended = Vec::new();
-        for (grant, _) in replaced {
-            let Some(g) = grant else { continue };
-            if let Err(e) = self.drop_grant(account, Some(g)) {
-                // the row keeps a token of the old client: its refresh
-                // fails, and the grant is still listed
-                tracing::warn!("oauth: could not delete the {g} token of the old client ({e})");
-                continue;
-            }
-            self.clear_meta(&format!(
-                "{}.granted_scopes",
-                grant_key(&account.handle, Some(g))
-            ));
-            ended.push(g.to_string());
-        }
-        ended
-    }
-
-    /// Forget a dead grant: cache + live copy + stored value (empty
-    /// value = the store's delete path).
-    /// Forget the grant. Err = the stored token could NOT be deleted:
-    /// with the store as the truth (`secret()`), the caller must not
-    /// report the grant gone while the row still holds it.
-    fn drop_grant(&self, account: &Account, grant: Option<&str>) -> Result<(), String> {
-        let key = grant_key(&account.handle, grant);
-        let refresh_ref = format!("{key}.refresh");
-        self.tokens
-            .lock()
-            .expect("oauth tokens lock poisoned")
-            .remove(&key);
-        self.secrets
-            .lock()
-            .expect("oauth secrets lock poisoned")
-            .remove(&refresh_ref);
-        if let Some(p) = &self.persist {
-            p.persist_secret(&refresh_ref, "")
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    }
+/// A 2xx body of the token endpoint.
+fn granted(body: &Value) -> TokenAnswer {
+    let token = |k: &str| body[k].as_str().filter(|t| !t.is_empty()).map(Token::new);
+    let Some(access) = token("access_token") else {
+        return TokenAnswer::Failed("token endpoint answered 2xx without an access_token".into());
+    };
+    TokenAnswer::Granted(Granted {
+        access,
+        expires_in: body["expires_in"].as_f64().unwrap_or(3600.0),
+        scope: body["scope"].as_str().unwrap_or("").to_string(),
+        refresh: token("refresh_token"),
+        // the id_token's email claim, decoded unverified: it arrived over
+        // TLS from the token endpoint WE chose (ADR-011 §5)
+        address: body["id_token"].as_str().and_then(id_token_email),
+    })
 }
 
 /// RFC 4648 §5 base64url, no padding — the PKCE challenge encoding.
@@ -1699,10 +856,54 @@ fn system_browser(url: &str) -> std::process::Command {
     command
 }
 
+/// What the tests of this module and of the broker look at.
+#[cfg(test)]
+impl OauthState {
+    fn rows(&self) -> Rows {
+        self.store.read(OAUTH_REF_PREFIX).unwrap()
+    }
+
+    pub fn secret(&self, key: &str) -> Option<String> {
+        let rows = self.rows();
+        rows.values.get(key).map(|t| t.expose().to_string())
+    }
+
+    pub fn meta_str(&self, key: &str) -> Option<String> {
+        self.rows().meta_str(key).map(str::to_string)
+    }
+
+    pub fn seed_meta(&self, key: &str, value: Value) {
+        self.store
+            .write(&Change::Meta(key.to_string(), Some(value)))
+            .unwrap();
+    }
+
+    /// The account a request means, or its typed miss.
+    fn account_of(
+        self: &Arc<Self>,
+        provider: &str,
+        account: Option<&str>,
+    ) -> Result<Account, EffectFailure> {
+        match self.access(provider, account, None)? {
+            Access::Fresh { account, .. } | Access::Stale { account } => Ok(account),
+        }
+    }
+
+    fn with_machine<T>(&self, f: impl FnOnce(&mut Provider) -> T) -> T {
+        f(&mut self.machine("testprov").unwrap().lock().unwrap())
+    }
+
+    fn fresh_token(&self, key: &str) -> Option<String> {
+        self.with_machine(|m| m.cached_token(key).map(|t| t.expose().to_string()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use anyrt_oauth::rows::slot_of;
+    use serde_json::json;
+    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn system_browser_passes_the_url_as_one_argument() {
@@ -1744,16 +945,62 @@ mod tests {
             account: account.map(str::to_string),
             grant: grant.map(str::to_string),
             scopes,
-            other_grants: vec!["drafts".into()],
+            client: None,
         }
     }
 
-    /// The first slot of the test provider: the rows from before §11.
-    fn first() -> Account {
-        Account {
-            handle: "connector.oauth.testprov".into(),
-            address: None,
+    /// `ask`, on the client of a space.
+    fn ask_on(
+        (id, secret): (&str, &str),
+        account: Option<&str>,
+        grant: Option<&str>,
+    ) -> ConnectAsk {
+        ConnectAsk {
+            client: Some(OauthClient {
+                id: id.into(),
+                secret: secret.into(),
+            }),
+            ..ask(account, grant, undeclared())
         }
+    }
+
+    /// A store with a log, whose writes fail when `broken`.
+    #[derive(Default)]
+    struct TestStore {
+        rows: MemoryStore,
+        log: Mutex<Vec<(String, String)>>,
+        broken: bool,
+    }
+    impl OauthStore for TestStore {
+        fn read(&self, prefix: &str) -> Result<Rows, String> {
+            self.rows.read(prefix)
+        }
+        fn write(&self, change: &Change) -> Result<(), String> {
+            if self.broken {
+                return Err("store write failed".into());
+            }
+            if let Change::Value(k, v) = change {
+                let v = v.as_ref().map_or("", |t| t.expose());
+                self.log.lock().unwrap().push((k.clone(), v.into()));
+            }
+            self.rows.write(change)
+        }
+    }
+
+    fn test_store(broken: bool) -> Arc<TestStore> {
+        let store = TestStore {
+            broken,
+            ..TestStore::default()
+        };
+        for (sub, v) in [("refresh", "refresh-secret"), ("client_id", "cid")] {
+            let key = format!("connector.oauth.testprov.{sub}");
+            let _ = store.rows.write(&Change::Value(key, Some(Token::new(v))));
+        }
+        Arc::new(store)
+    }
+
+    fn state_on(token_url: &str, store: Arc<TestStore>) -> Arc<OauthState> {
+        Arc::new(OauthState::new(test_provider(token_url), Some(store)))
     }
 
     /// The handle of the slot of `address` (ADR-011 §11.2).
@@ -1781,8 +1028,8 @@ mod tests {
         (format!("http://127.0.0.1:{port}/token"), hits)
     }
 
-    fn seeded_state(token_url: &str, persist: Option<Box<dyn SecretPersist>>) -> OauthState {
-        let state = OauthState::new(test_provider(token_url), persist);
+    fn seeded_state(token_url: &str) -> Arc<OauthState> {
+        let state = Arc::new(OauthState::new(test_provider(token_url), None));
         let mut seeds = BTreeMap::from([
             (
                 "connector.oauth.testprov.refresh".to_string(),
@@ -1807,26 +1054,14 @@ mod tests {
         state
     }
 
-    #[derive(Default)]
-    struct RecordingPersist(Mutex<Vec<(String, String)>>);
-    impl SecretPersist for Arc<RecordingPersist> {
-        fn persist_secret(&self, key: &str, value: &str) -> anyhow::Result<()> {
-            self.0.lock().unwrap().push((key.into(), value.into()));
-            Ok(())
-        }
-        fn persist_meta(&self, _key: &str, _value: &Value) -> anyhow::Result<()> {
-            Ok(())
-        }
-    }
-
     #[test]
     fn refresh_caches_and_reports_no_token_material() {
         let (url, hits) = fake_token_endpoint(vec![(
             200,
             json!({"access_token": "tok-access", "expires_in": 3600, "scope": "a b"}),
         )]);
-        let state = seeded_state(&url, None);
-        let out = state.refresh("testprov", &first(), None).unwrap();
+        let state = seeded_state(&url);
+        let (out, _) = state.refresh("testprov", None, None).unwrap();
         assert_eq!(out["ok"], json!(true));
         assert_eq!(out["scope"], json!("a b"));
         assert_eq!(out["rotated"], json!(false));
@@ -1845,12 +1080,12 @@ mod tests {
             json!({"access_token": "tok2", "expires_in": 3600,
                    "refresh_token": "refresh-rotated"}),
         )]);
-        let log = Arc::new(RecordingPersist::default());
-        let state = seeded_state(&url, Some(Box::new(log.clone())));
-        let out = state.refresh("testprov", &first(), None).unwrap();
+        let store = test_store(false);
+        let state = state_on(&url, store.clone());
+        let (out, _) = state.refresh("testprov", None, None).unwrap();
         assert_eq!(out["rotated"], json!(true));
         assert_eq!(
-            *log.0.lock().unwrap(),
+            *store.log.lock().unwrap(),
             vec![(
                 "connector.oauth.testprov.refresh".to_string(),
                 "refresh-rotated".to_string()
@@ -1865,42 +1100,40 @@ mod tests {
     #[test]
     fn invalid_grant_drops_the_grant() {
         let (url, _) = fake_token_endpoint(vec![(400, json!({"error": "invalid_grant"}))]);
-        let log = Arc::new(RecordingPersist::default());
-        let state = seeded_state(&url, Some(Box::new(log.clone())));
-        let err = state.refresh("testprov", &first(), None).unwrap_err();
+        let store = test_store(false);
+        let state = state_on(&url, store.clone());
+        let err = state.refresh("testprov", None, None).unwrap_err();
         assert_eq!(err.type_, "oauth_reconsent_required");
         assert!(state.secret("connector.oauth.testprov.refresh").is_none());
         // stored value deleted through the empty-value path
         assert_eq!(
-            *log.0.lock().unwrap(),
+            *store.log.lock().unwrap(),
             vec![(
                 "connector.oauth.testprov.refresh".to_string(),
                 String::new()
             )]
         );
         // and the next attempt is not_connected, not another exchange
-        let err = state.refresh("testprov", &first(), None).unwrap_err();
+        let err = state.refresh("testprov", None, None).unwrap_err();
         assert_eq!(err.type_, "not_connected");
     }
 
     #[test]
     fn missing_client_id_is_not_configured() {
         let (url, hits) = fake_token_endpoint(vec![]);
-        let state = OauthState::new(test_provider(&url), None);
+        let state = Arc::new(OauthState::new(test_provider(&url), None));
         let mut seeds = BTreeMap::from([(
             "connector.oauth.testprov.refresh".to_string(),
             "r".to_string(),
         )]);
         state.seed(&mut seeds);
-        let err = state.refresh("testprov", &first(), None).unwrap_err();
+        let err = state.refresh("testprov", None, None).unwrap_err();
         assert_eq!(err.type_, "not_configured");
         assert!(err.message.contains("client_id"));
         assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
 
     // --- the consent flow (ADR-011 §5, transport A) ---------------------
-
-    use std::time::{Duration, Instant};
 
     /// A token/revoke endpoint that captures every request body and
     /// answers with a fixed response.
@@ -1966,6 +1199,18 @@ mod tests {
         (state, url_slot, calls)
     }
 
+    /// The consent URL, once the host delivered it.
+    fn consent_url(url_slot: &Mutex<Option<String>>) -> String {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(u) = url_slot.lock().unwrap().clone() {
+                return u;
+            }
+            assert!(Instant::now() < deadline, "consent URL never delivered");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Play the human+browser: wait for the consent URL, then hit the
     /// loopback receiver. Returns the consent URL's query params.
     fn complete_consent(
@@ -1974,14 +1219,7 @@ mod tests {
         wrong_state: bool,
         error: Option<&str>,
     ) -> BTreeMap<String, String> {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let url = loop {
-            if let Some(u) = url_slot.lock().unwrap().clone() {
-                break u;
-            }
-            assert!(Instant::now() < deadline, "consent URL never delivered");
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        let url = consent_url(url_slot);
         let q = parse_query(url.split_once('?').expect("consent url has a query").1);
         let redirect = q["redirect_uri"].clone();
         let state_tok = if wrong_state { "WRONG" } else { &q["state"] };
@@ -2004,7 +1242,7 @@ mod tests {
         let slot = url_slot.clone();
         let clicker = std::thread::spawn(move || complete_consent(&slot, "authcode1", false, None));
         let out = state
-            .connect("testprov", ask(None, None, undeclared()), Some(5.0), None)
+            .connect("testprov", ask(None, None, undeclared()), Some(5.0))
             .unwrap();
         let q = clicker.join().unwrap();
 
@@ -2057,54 +1295,13 @@ mod tests {
     }
 
     #[test]
-    fn status_is_not_pending_once_the_flow_is_done() {
-        // the window the receiver thread leaves open: outcome stored and
-        // waiters notified, map entry not yet dropped (run_flow's order).
-        // connect() returns on the notify; a status read right after
-        // used to report pending: true from the lingering entry (CI
-        // flake in connect_full_flow, 2026-09-14).
-        let state = seeded_state("http://127.0.0.1:1/token", None);
-        state.flows.lock().unwrap().insert(
-            "testprov".into(),
-            Arc::new(ConsentFlow {
-                state: Mutex::new(FlowState::Done(Ok(FlowOutcome {
-                    granted_scopes: vec!["s1".into()],
-                    account: None,
-                    ended: vec![],
-                }))),
-                cond: Condvar::new(),
-                account: None,
-                grant: None,
-            }),
-        );
-        assert_eq!(
-            state.status("testprov", None, &[]).unwrap()["pending"],
-            json!(false)
-        );
-        // a flow still waiting on consent is the real pending
-        state.flows.lock().unwrap().insert(
-            "testprov".into(),
-            Arc::new(ConsentFlow {
-                state: Mutex::new(FlowState::Pending),
-                cond: Condvar::new(),
-                account: None,
-                grant: None,
-            }),
-        );
-        assert_eq!(
-            state.status("testprov", None, &[]).unwrap()["pending"],
-            json!(true)
-        );
-    }
-
-    #[test]
     fn connect_state_mismatch_tears_down() {
         let (token_url, bodies) = capturing_endpoint(full_token_response());
         let (state, url_slot, _) = connect_state(&token_url, "");
         let slot = url_slot.clone();
         let clicker = std::thread::spawn(move || complete_consent(&slot, "authcode1", true, None));
         let err = state
-            .connect("testprov", ask(None, None, undeclared()), Some(5.0), None)
+            .connect("testprov", ask(None, None, undeclared()), Some(5.0))
             .unwrap_err();
         clicker.join().unwrap();
         assert_eq!(err.type_, "state_mismatch");
@@ -2120,7 +1317,7 @@ mod tests {
         let clicker =
             std::thread::spawn(move || complete_consent(&slot, "", false, Some("access_denied")));
         let err = state
-            .connect("testprov", ask(None, None, undeclared()), Some(5.0), None)
+            .connect("testprov", ask(None, None, undeclared()), Some(5.0))
             .unwrap_err();
         clicker.join().unwrap();
         assert_eq!(err.type_, "consent_denied");
@@ -2131,7 +1328,7 @@ mod tests {
         let slot = url_slot.clone();
         let clicker = std::thread::spawn(move || complete_consent(&slot, "authcode2", false, None));
         let err = state
-            .connect("testprov", ask(None, None, undeclared()), Some(5.0), None)
+            .connect("testprov", ask(None, None, undeclared()), Some(5.0))
             .unwrap_err();
         clicker.join().unwrap();
         assert_eq!(err.type_, "no_refresh_token");
@@ -2143,7 +1340,7 @@ mod tests {
         let (state, url_slot, _) = connect_state(&token_url, "");
         // nobody clicks inside the connect timeout
         let err = state
-            .connect("testprov", ask(None, None, undeclared()), Some(0.2), None)
+            .connect("testprov", ask(None, None, undeclared()), Some(0.2))
             .unwrap_err();
         assert_eq!(err.type_, "consent_timeout");
         let st = state.status("testprov", None, &[]).unwrap();
@@ -2170,11 +1367,11 @@ mod tests {
         let (state, url_slot, calls) = connect_state(&token_url, "");
         let s2 = state.clone();
         let waiter = std::thread::spawn(move || {
-            s2.connect("testprov", ask(None, None, undeclared()), Some(5.0), None)
+            s2.connect("testprov", ask(None, None, undeclared()), Some(5.0))
         });
         // second connect while pending: joins — one receiver, one URL
         let err = state
-            .connect("testprov", ask(None, None, undeclared()), Some(0.2), None)
+            .connect("testprov", ask(None, None, undeclared()), Some(0.2))
             .unwrap_err();
         assert_eq!(err.type_, "consent_timeout");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -2183,64 +1380,35 @@ mod tests {
         assert_eq!(out["ok"], json!(true));
     }
 
-    /// ADR-021 §4: the store answers first — a `.client_id` rotated
-    /// through the UI is not shadowed by the boot-loaded live copy.
-    struct RowSource(BTreeMap<String, String>);
-    impl crate::broker::SecretSource for RowSource {
-        fn read(&self, key: &str) -> Result<Option<String>, String> {
-            Ok(self.0.get(key).cloned())
-        }
-        fn mark_missing(&self, _key: &str, _about: &Value, _run_id: &str) {}
-        fn mark_rejected(&self, _key: &str, _about: &Value, _run_id: &str, _status: u16) {}
-    }
-
+    /// ADR-021 §4: the rows are the truth — a seed neither shadows them
+    /// nor stands in for a row that is not there.
     #[test]
-    fn store_shadows_the_live_copy_for_sub_refs() {
-        let (token_url, _) = capturing_endpoint(full_token_response());
-        let mut state = seeded_state(&token_url, None);
-        assert_eq!(
-            state
-                .secret("connector.oauth.testprov.client_id")
-                .as_deref(),
-            Some("cid")
-        );
-        state.source = Some(Arc::new(RowSource(BTreeMap::from([(
-            "connector.oauth.testprov.client_id".to_string(),
-            "cid-rotated".to_string(),
-        )]))));
-        assert_eq!(
-            state
-                .secret("connector.oauth.testprov.client_id")
-                .as_deref(),
-            Some("cid-rotated")
-        );
-        // a ref the store lacks is a miss, not a stale live hit
-        assert!(state.secret("connector.oauth.testprov.refresh").is_none());
-    }
-
-    struct FailingPersist;
-    impl SecretPersist for FailingPersist {
-        fn persist_secret(&self, _key: &str, _value: &str) -> anyhow::Result<()> {
-            anyhow::bail!("store write failed")
-        }
-        fn persist_meta(&self, _key: &str, _value: &Value) -> anyhow::Result<()> {
-            Ok(())
-        }
+    fn a_seed_does_not_shadow_the_store() {
+        let (url, bodies) = capturing_endpoint(json!({"access_token": "tok", "expires_in": 3600}));
+        let state = state_on(&url, test_store(false));
+        state.seed(&mut BTreeMap::from([
+            (
+                "connector.oauth.testprov.client_id".to_string(),
+                "cid-seed".to_string(),
+            ),
+            (
+                "connector.oauth.testprov.drafts.refresh".to_string(),
+                "refresh-seed".to_string(),
+            ),
+        ]));
+        state.refresh("testprov", None, None).unwrap();
+        assert_eq!(parse_query(&bodies.lock().unwrap()[0])["client_id"], "cid");
+        let err = state.refresh("testprov", None, Some("drafts")).unwrap_err();
+        assert_eq!(err.type_, "grant_required");
     }
 
     #[test]
     fn disconnect_fails_loudly_when_the_stored_token_survives() {
         let (revoke_url, _) = capturing_endpoint(json!({}));
-        let (token_url, _) = capturing_endpoint(full_token_response());
-        let mut providers = test_provider(&token_url);
+        let mut providers = test_provider("http://127.0.0.1:1/token");
         providers.get_mut("testprov").unwrap().revoke_url = revoke_url;
-        let state = OauthState::new(providers, Some(Box::new(FailingPersist)));
-        let mut seeds = BTreeMap::from([(
-            "connector.oauth.testprov.refresh".to_string(),
-            "refresh-secret".to_string(),
-        )]);
-        state.seed(&mut seeds);
-        let err = state.disconnect("testprov", None, &[], None).unwrap_err();
+        let state = Arc::new(OauthState::new(providers, Some(test_store(true))));
+        let err = state.disconnect("testprov", None, None).unwrap_err();
         assert_eq!(err.type_, "disconnect_failed");
         assert!(err.message.contains("revoke succeeded"));
     }
@@ -2251,7 +1419,7 @@ mod tests {
         let (token_url, _) = capturing_endpoint(full_token_response());
         let mut providers = test_provider(&token_url);
         providers.get_mut("testprov").unwrap().revoke_url = revoke_url;
-        let state = OauthState::new(providers, None);
+        let state = Arc::new(OauthState::new(providers, None));
         let mut seeds = BTreeMap::from([
             (
                 "connector.oauth.testprov.refresh".to_string(),
@@ -2263,7 +1431,7 @@ mod tests {
             ),
         ]);
         state.seed(&mut seeds);
-        let out = state.disconnect("testprov", None, &[], None).unwrap();
+        let out = state.disconnect("testprov", None, None).unwrap();
         assert_eq!(out["ok"], json!(true));
         assert_eq!(out["revoked"], json!(true));
         // provider-side revoke saw the token; local copy is gone
@@ -2315,7 +1483,7 @@ mod tests {
         let slot = url_slot.clone();
         let clicker = std::thread::spawn(move || complete_consent(&slot, "code", false, None));
         let scopes = ConsentScopes::Declared(scopes.iter().map(|s| s.to_string()).collect());
-        let out = state.connect("testprov", ask(account, grant, scopes), Some(5.0), None);
+        let out = state.connect("testprov", ask(account, grant, scopes), Some(5.0));
         (out, clicker.join().unwrap())
     }
 
@@ -2399,7 +1567,6 @@ mod tests {
                     ConsentScopes::Declared(vec!["w1".into()]),
                 ),
                 Some(5.0),
-                None,
             )
             .unwrap_err();
         assert_eq!(err.type_, "not_connected");
@@ -2418,7 +1585,9 @@ mod tests {
             assert!(state.secret(&format!("{key}.refresh")).is_none());
             assert!(state.fresh_token(&key).is_none());
         }
-        assert!(revoked.lock().unwrap()[0].contains("token=refresh-other"));
+        // this provider's revoke would end every grant of the project: a
+        // token that was never stored is left alone (ADR-011 §14.4)
+        assert!(revoked.lock().unwrap().is_empty());
         let st = state
             .status("testprov", None, &["read".into(), "drafts".into()])
             .unwrap();
@@ -2427,12 +1596,12 @@ mod tests {
     }
 
     /// A state that holds the base grant and a `drafts` grant.
-    fn two_grants_state(token_url: &str, revoke_url: &str, per_token: bool) -> OauthState {
+    fn two_grants_state(token_url: &str, revoke_url: &str, per_token: bool) -> Arc<OauthState> {
         let mut providers = test_provider(token_url);
         let p = providers.get_mut("testprov").unwrap();
         p.revoke_url = revoke_url.into();
         p.revoke_is_per_token = per_token;
-        let state = OauthState::new(providers, None);
+        let state = Arc::new(OauthState::new(providers, None));
         let mut seeds: BTreeMap<String, String> = [
             ("refresh", "refresh-secret"),
             ("drafts.refresh", "refresh-drafts"),
@@ -2455,7 +1624,7 @@ mod tests {
         let (url, bodies) =
             capturing_endpoint(json!({"access_token": "tok-drafts", "expires_in": 3600}));
         let state = two_grants_state(&url, "", false);
-        state.refresh("testprov", &first(), Some("drafts")).unwrap();
+        state.refresh("testprov", None, Some("drafts")).unwrap();
         let body = parse_query(&bodies.lock().unwrap()[0]);
         assert_eq!(body["refresh_token"], "refresh-drafts");
         assert_eq!(
@@ -2472,9 +1641,7 @@ mod tests {
     fn invalid_grant_drops_only_that_grant() {
         let (url, _) = fake_token_endpoint(vec![(400, json!({"error": "invalid_grant"}))]);
         let state = two_grants_state(&url, "", false);
-        let err = state
-            .refresh("testprov", &first(), Some("drafts"))
-            .unwrap_err();
+        let err = state.refresh("testprov", None, Some("drafts")).unwrap_err();
         assert_eq!(err.type_, "oauth_reconsent_required");
         assert!(err.message.contains("grant=\"drafts\""));
         assert!(state
@@ -2485,9 +1652,7 @@ mod tests {
             Some("refresh-secret")
         );
         // the next attempt names the grant to enable, with no exchange
-        let err = state
-            .refresh("testprov", &first(), Some("drafts"))
-            .unwrap_err();
+        let err = state.refresh("testprov", None, Some("drafts")).unwrap_err();
         assert_eq!(err.type_, "grant_required");
         assert!(err.message.contains("drafts"));
     }
@@ -2497,9 +1662,7 @@ mod tests {
         let names = ["read".to_string(), "drafts".to_string()];
         let (revoke_url, revoke_bodies) = capturing_endpoint(json!({}));
         let state = two_grants_state("http://127.0.0.1:1/token", &revoke_url, false);
-        let out = state
-            .disconnect("testprov", None, &names, Some("drafts"))
-            .unwrap();
+        let out = state.disconnect("testprov", None, Some("drafts")).unwrap();
         // this provider's revoke would end every grant: it is not called
         assert_eq!(
             out,
@@ -2518,9 +1681,7 @@ mod tests {
         // a provider whose revoke ends one token is asked to end it
         let (revoke_url, revoke_bodies) = capturing_endpoint(json!({}));
         let state = two_grants_state("http://127.0.0.1:1/token", &revoke_url, true);
-        let out = state
-            .disconnect("testprov", None, &names, Some("drafts"))
-            .unwrap();
+        let out = state.disconnect("testprov", None, Some("drafts")).unwrap();
         assert_eq!(out["revoked"], json!(true));
         assert_eq!(
             *revoke_bodies.lock().unwrap(),
@@ -2533,7 +1694,7 @@ mod tests {
         let names = ["read".to_string(), "drafts".to_string()];
         let (revoke_url, revoke_bodies) = capturing_endpoint(json!({}));
         let state = two_grants_state("http://127.0.0.1:1/token", &revoke_url, false);
-        let out = state.disconnect("testprov", None, &names, None).unwrap();
+        let out = state.disconnect("testprov", None, None).unwrap();
         assert_eq!(
             out,
             json!({"ok": true, "provider": "testprov", "revoked": true,
@@ -2557,7 +1718,7 @@ mod tests {
     // --- several accounts per provider (ADR-011 §11) -----------------------
 
     /// One connected account in its slot, as a consent leaves it.
-    fn seed_account(state: &OauthState, address: &str, refresh: &str) {
+    fn seed_account(state: &Arc<OauthState>, address: &str, refresh: &str) {
         let handle = slot_handle(address);
         state.seed(&mut BTreeMap::from([(
             format!("{handle}.refresh"),
@@ -2567,8 +1728,8 @@ mod tests {
         state.seed_meta(&format!("{handle}.granted_scopes"), json!(["r1"]));
     }
 
-    fn handle_of_default(state: &OauthState) -> String {
-        state.resolve_account("testprov", None).unwrap().handle
+    fn handle_of_default(state: &Arc<OauthState>) -> String {
+        state.account_of("testprov", None).unwrap().handle
     }
 
     #[test]
@@ -2603,7 +1764,7 @@ mod tests {
         assert_eq!(handle_of_default(&state), home);
         // an address finds its rows in any case
         for given in ["work@example.com", " WORK@example.com "] {
-            let got = state.resolve_account("testprov", Some(given)).unwrap();
+            let got = state.account_of("testprov", Some(given)).unwrap();
             assert_eq!(got.handle, work);
             assert_eq!(got.address.as_deref(), Some("work@example.com"));
         }
@@ -2656,9 +1817,7 @@ mod tests {
         let first = "connector.oauth.testprov";
         assert_eq!(handle_of_default(&state), first);
         // its own address resolves to it, not to a slot
-        let named = state
-            .resolve_account("testprov", Some("u@example.com"))
-            .unwrap();
+        let named = state.account_of("testprov", Some("u@example.com")).unwrap();
         assert_eq!(named.handle, first);
 
         // a new consent of the same account writes the same rows, so a
@@ -2683,9 +1842,8 @@ mod tests {
         assert!(state.meta_str("connector.oauth.testprov.default").is_none());
 
         // after a disconnect the first slot is never filled again
-        let names = ["read".to_string()];
         state
-            .disconnect("testprov", Some("u@example.com"), &names, None)
+            .disconnect("testprov", Some("u@example.com"), None)
             .unwrap();
         assert!(state.secret("connector.oauth.testprov.refresh").is_none());
         assert_eq!(handle_of_default(&state), slot_handle("work@example.com"));
@@ -2701,10 +1859,13 @@ mod tests {
 
     #[test]
     fn several_accounts_and_no_default_need_a_name() {
-        let state = OauthState::new(test_provider("http://127.0.0.1:1/token"), None);
+        let state = Arc::new(OauthState::new(
+            test_provider("http://127.0.0.1:1/token"),
+            None,
+        ));
         seed_account(&state, "home@example.com", "refresh-home");
         seed_account(&state, "work@example.com", "refresh-work");
-        let err = state.resolve_account("testprov", None).unwrap_err();
+        let err = state.account_of("testprov", None).unwrap_err();
         assert_eq!(err.type_, "account_required");
         assert!(err.message.contains("home@example.com"));
         assert!(err.message.contains("work@example.com"));
@@ -2714,15 +1875,15 @@ mod tests {
         assert_eq!(st["account"], Value::Null);
         assert_eq!(st["accounts"].as_array().unwrap().len(), 2);
         // the host does not guess which account to end
-        let err = state.disconnect("testprov", None, &[], None).unwrap_err();
+        let err = state.disconnect("testprov", None, None).unwrap_err();
         assert_eq!(err.type_, "account_required");
         let out = state
-            .disconnect("testprov", Some("Home@example.com"), &[], None)
+            .disconnect("testprov", Some("Home@example.com"), None)
             .unwrap();
         assert_eq!(out["account"], json!("home@example.com"));
         // one account is left: it is the one a request means
         assert_eq!(handle_of_default(&state), slot_handle("work@example.com"));
-        let out = state.disconnect("testprov", None, &[], None).unwrap();
+        let out = state.disconnect("testprov", None, None).unwrap();
         assert_eq!(out["account"], json!("work@example.com"));
         assert_eq!(
             state.status("testprov", None, &[]).unwrap()["accounts"],
@@ -2732,12 +1893,15 @@ mod tests {
 
     #[test]
     fn disconnect_of_the_default_account_clears_the_default() {
-        let state = OauthState::new(test_provider("http://127.0.0.1:1/token"), None);
+        let state = Arc::new(OauthState::new(
+            test_provider("http://127.0.0.1:1/token"),
+            None,
+        ));
         seed_account(&state, "home@example.com", "refresh-home");
         seed_account(&state, "work@example.com", "refresh-work");
         state.set_default("testprov", "work@example.com").unwrap();
         state
-            .disconnect("testprov", Some("work@example.com"), &[], None)
+            .disconnect("testprov", Some("work@example.com"), None)
             .unwrap();
         assert!(state.meta_str("connector.oauth.testprov.default").is_none());
         assert_eq!(handle_of_default(&state), slot_handle("home@example.com"));
@@ -2753,7 +1917,7 @@ mod tests {
     #[test]
     fn refresh_and_invalid_grant_touch_one_account() {
         let (url, bodies) = capturing_endpoint(json!({"access_token": "tok", "expires_in": 3600}));
-        let state = OauthState::new(test_provider(&url), None);
+        let state = Arc::new(OauthState::new(test_provider(&url), None));
         state.seed(&mut BTreeMap::from([(
             "connector.oauth.testprov.client_id".to_string(),
             "cid".to_string(),
@@ -2761,9 +1925,11 @@ mod tests {
         seed_account(&state, "home@example.com", "refresh-home");
         seed_account(&state, "work@example.com", "refresh-work");
         let work = state
-            .resolve_account("testprov", Some("work@example.com"))
+            .account_of("testprov", Some("work@example.com"))
             .unwrap();
-        state.refresh("testprov", &work, None).unwrap();
+        state
+            .refresh("testprov", Some("work@example.com"), None)
+            .unwrap();
         let body = parse_query(&bodies.lock().unwrap()[0]);
         assert_eq!(body["refresh_token"], "refresh-work");
         assert!(state.fresh_token(&work.handle).is_some());
@@ -2772,21 +1938,25 @@ mod tests {
             .is_none());
 
         let (url, _) = fake_token_endpoint(vec![(400, json!({"error": "invalid_grant"}))]);
-        let state = OauthState::new(test_provider(&url), None);
+        let state = Arc::new(OauthState::new(test_provider(&url), None));
         state.seed(&mut BTreeMap::from([(
             "connector.oauth.testprov.client_id".to_string(),
             "cid".to_string(),
         )]));
         seed_account(&state, "home@example.com", "refresh-home");
         seed_account(&state, "work@example.com", "refresh-work");
-        let err = state.refresh("testprov", &work, None).unwrap_err();
+        let err = state
+            .refresh("testprov", Some("work@example.com"), None)
+            .unwrap_err();
         assert_eq!(err.type_, "oauth_reconsent_required");
         assert!(state.secret(&format!("{}.refresh", work.handle)).is_none());
         assert!(state
             .secret(&format!("{}.refresh", slot_handle("home@example.com")))
             .is_some());
         // the miss names the account
-        let err = state.refresh("testprov", &work, None).unwrap_err();
+        let err = state
+            .refresh("testprov", Some("work@example.com"), None)
+            .unwrap_err();
         assert_eq!(err.type_, "not_connected");
         assert!(err.message.contains("work@example.com"));
     }
@@ -2866,7 +2036,6 @@ mod tests {
                     ConsentScopes::Declared(vec!["w1".into()]),
                 ),
                 Some(1.0),
-                None,
             )
             .unwrap_err();
         assert_eq!(err.type_, "not_connected");
@@ -2879,12 +2048,7 @@ mod tests {
         let (state, _, calls) = connect_state(&token_url, "");
         let wait = |account: Option<&str>| {
             state
-                .connect(
-                    "testprov",
-                    ask(account, None, undeclared()),
-                    Some(0.2),
-                    None,
-                )
+                .connect("testprov", ask(account, None, undeclared()), Some(0.2))
                 .unwrap_err()
                 .type_
         };
@@ -2899,7 +2063,6 @@ mod tests {
                 "testprov",
                 ask(Some("b@example.com"), None, undeclared()),
                 Some(0.2),
-                None,
             )
             .unwrap_err();
         assert_eq!(err.type_, "consent_busy");
@@ -2947,10 +2110,6 @@ mod tests {
 
     // --- the client of an account (ADR-011 §13) ----------------------------
 
-    fn pair(id: &str, secret: &str) -> Option<(String, String)> {
-        Some((id.into(), secret.into()))
-    }
-
     /// A connectable state with no seeded client: the connector passes
     /// the client of its space.
     fn space_client_state(token_url: &str) -> (Arc<OauthState>, Arc<Mutex<Option<String>>>) {
@@ -2968,12 +2127,15 @@ mod tests {
         Arc<AtomicUsize>,
     ) {
         let (state, url_slot, calls) = connect_state(token_url, revoke_url);
-        state.secrets.lock().unwrap().clear();
+        for sub in ["client_id", "client_secret"] {
+            let key = format!("connector.oauth.testprov.{sub}");
+            state.store.write(&Change::Value(key, None)).unwrap();
+        }
         (state, url_slot, calls)
     }
 
     /// An account on client `id` that holds the base grant and `drafts`.
-    fn seed_two_grants(state: &OauthState, address: &str, id: &str) {
+    fn seed_two_grants(state: &Arc<OauthState>, address: &str, id: &str) {
         seed_account(state, address, "refresh-old");
         seed_client(state, address, id, "sec-old");
         let handle = slot_handle(address);
@@ -2985,19 +2147,19 @@ mod tests {
     }
 
     /// The pair a consent on client `id` left in the slot of `address`.
-    fn seed_client(state: &OauthState, address: &str, id: &str, secret: &str) {
+    fn seed_client(state: &Arc<OauthState>, address: &str, id: &str, secret: &str) {
         let handle = slot_handle(address);
         state.seed_meta(&format!("{handle}.client_id"), json!(id));
         state.seed_meta(&format!("{handle}.client_secret"), json!(secret));
     }
 
     fn refresh_body(
-        state: &OauthState,
+        state: &Arc<OauthState>,
         address: &str,
         bodies: &Mutex<Vec<String>>,
     ) -> BTreeMap<String, String> {
-        let account = state.resolve_account("testprov", Some(address)).unwrap();
-        state.refresh("testprov", &account, None).unwrap();
+        state.with_machine(Provider::expire_tokens);
+        state.refresh("testprov", Some(address), None).unwrap();
         parse_query(bodies.lock().unwrap().last().unwrap())
     }
 
@@ -3012,15 +2174,14 @@ mod tests {
         let err = state
             .connect(
                 "testprov",
-                ask(None, None, undeclared()),
+                ask_on(("cid-b", "sec-b"), None, None),
                 Some(0.05),
-                pair("cid-b", "sec-b"),
             )
             .unwrap_err();
         assert_eq!(err.type_, "consent_timeout");
-        state.shutdown.store(true, Ordering::SeqCst);
         // the consent itself ran on B
-        let url = url_slot.lock().unwrap().clone().unwrap();
+        let url = consent_url(&url_slot);
+        state.shutdown.store(true, Ordering::SeqCst);
         assert_eq!(
             parse_query(url.split_once('?').unwrap().1)["client_id"],
             "cid-b"
@@ -3048,9 +2209,8 @@ mod tests {
         state
             .connect(
                 "testprov",
-                ask(None, None, undeclared()),
+                ask_on(("cid-b", "sec-b"), None, None),
                 Some(5.0),
-                pair("cid-b", "sec-b"),
             )
             .unwrap();
         assert_eq!(clicker.join().unwrap()["client_id"], "cid-b");
@@ -3081,7 +2241,7 @@ mod tests {
     #[test]
     fn each_account_refreshes_with_its_own_client() {
         let (url, bodies) = capturing_endpoint(json!({"access_token": "tok", "expires_in": 3600}));
-        let state = OauthState::new(test_provider(&url), None);
+        let state = Arc::new(OauthState::new(test_provider(&url), None));
         state.seed(&mut BTreeMap::from([
             (
                 "connector.oauth.testprov.client_id".to_string(),
@@ -3115,7 +2275,7 @@ mod tests {
         let slot = url_slot.clone();
         let clicker = std::thread::spawn(move || complete_consent(&slot, "code", false, None));
         state
-            .connect("testprov", ask(None, None, undeclared()), Some(5.0), None)
+            .connect("testprov", ask(None, None, undeclared()), Some(5.0))
             .unwrap();
         clicker.join().unwrap();
         assert_eq!(parse_query(&bodies.lock().unwrap()[0])["client_id"], "cid");
@@ -3128,47 +2288,36 @@ mod tests {
         );
     }
 
-    /// A store that holds whole rows: the secret in `value`, a metadata
-    /// value in `meta.value`.
-    struct RowStore(BTreeMap<String, Value>);
-    impl crate::broker::SecretSource for RowStore {
-        fn read(&self, key: &str) -> Result<Option<String>, String> {
-            Ok(self
-                .0
-                .get(key)
-                .and_then(|row| row["value"].as_str().map(str::to_string)))
-        }
-        fn mark_missing(&self, _key: &str, _about: &Value, _run_id: &str) {}
-        fn mark_rejected(&self, _key: &str, _about: &Value, _run_id: &str, _status: u16) {}
-        fn read_row(&self, key: &str) -> Result<Option<Value>, String> {
-            Ok(self.0.get(key).cloned())
-        }
-    }
-
     #[test]
     fn the_store_answers_for_the_client_of_an_account() {
-        // another device reconnected the account on client B after this
-        // runtime loaded A at boot (ADR-011 §13.4)
+        // another device reconnects the account on client B while this
+        // runtime runs (ADR-011 §13.4)
         let (url, bodies) = capturing_endpoint(json!({"access_token": "tok", "expires_in": 3600}));
-        let mut state = OauthState::new(test_provider(&url), None);
-        seed_account(&state, "u@example.com", "refresh-a");
-        seed_client(&state, "u@example.com", "cid-a", "sec-a");
+        let store = test_store(false);
+        let state = state_on(&url, store.clone());
         let handle = slot_handle("u@example.com");
-        state.source = Some(Arc::new(RowStore(BTreeMap::from([
-            (format!("{handle}.refresh"), json!({"value": "refresh-b"})),
-            (
-                format!("{handle}.client_id"),
-                json!({"meta": {"value": "cid-b"}}),
-            ),
-            (
-                format!("{handle}.client_secret"),
-                json!({"meta": {"value": "sec-b"}}),
-            ),
-        ]))));
-        let body = refresh_body(&state, "u@example.com", &bodies);
-        assert_eq!(body["refresh_token"], "refresh-b");
-        assert_eq!(body["client_id"], "cid-b");
-        assert_eq!(body["client_secret"], "sec-b");
+        let connect = |n: &str| {
+            let meta =
+                |sub: &str, v: String| Change::Meta(format!("{handle}.{sub}"), Some(json!(v)));
+            for change in [
+                meta("account", "u@example.com".into()),
+                meta("client_id", format!("cid-{n}")),
+                meta("client_secret", format!("sec-{n}")),
+                Change::Value(
+                    format!("{handle}.refresh"),
+                    Some(Token::new(format!("refresh-{n}"))),
+                ),
+            ] {
+                store.rows.write(&change).unwrap();
+            }
+        };
+        for n in ["a", "b"] {
+            connect(n);
+            let body = refresh_body(&state, "u@example.com", &bodies);
+            assert_eq!(body["refresh_token"], format!("refresh-{n}"));
+            assert_eq!(body["client_id"], format!("cid-{n}"));
+            assert_eq!(body["client_secret"], format!("sec-{n}"));
+        }
     }
 
     #[test]
@@ -3180,9 +2329,8 @@ mod tests {
         let err = state
             .connect(
                 "testprov",
-                ask(None, Some("drafts"), undeclared()),
+                ask_on(("cid-b", "sec-b"), None, Some("drafts")),
                 Some(5.0),
-                pair("cid-b", "sec-b"),
             )
             .unwrap_err();
         assert_eq!(err.type_, "client_changed");
@@ -3201,9 +2349,8 @@ mod tests {
         let waiter = std::thread::spawn(move || {
             slot.connect(
                 "testprov",
-                ask(None, Some("drafts"), undeclared()),
+                ask_on(("cid-a", "sec-a2"), None, Some("drafts")),
                 Some(0.05),
-                pair("cid-a", "sec-a2"),
             )
         });
         assert_eq!(waiter.join().unwrap().unwrap_err().type_, "consent_timeout");
@@ -3211,7 +2358,7 @@ mod tests {
     }
 
     #[test]
-    fn a_grant_approved_as_an_account_on_another_client_is_revoked() {
+    fn a_grant_approved_as_an_account_on_another_client_is_not_kept() {
         // the consent names u@example.com; `connect` checked the hinted
         // account, which is on the client of the consent
         let (token_url, _) = capturing_endpoint(full_token_response());
@@ -3226,19 +2373,15 @@ mod tests {
         let err = state
             .connect(
                 "testprov",
-                ask(Some("hint@example.com"), Some("drafts"), undeclared()),
+                ask_on(("cid-b", "sec-b"), Some("hint@example.com"), Some("drafts")),
                 Some(5.0),
-                pair("cid-b", "sec-b"),
             )
             .unwrap_err();
         clicker.join().unwrap();
         assert_eq!(err.type_, "client_changed");
         assert!(err.message.contains("u@example.com"), "{}", err.message);
-        // the new token is not kept, so it does not stay alive
-        assert_eq!(
-            parse_query(&revoked.lock().unwrap()[0])["token"],
-            "refresh-new"
-        );
+        // and its revoke would end the accounts that stay (ADR-011 §14.4)
+        assert!(revoked.lock().unwrap().is_empty());
         for address in ["u@example.com", "hint@example.com"] {
             let key = format!("{}.drafts.refresh", slot_handle(address));
             assert!(state.secret(&key).is_none(), "{key}");
@@ -3262,9 +2405,8 @@ mod tests {
         let out = state
             .connect(
                 "testprov",
-                ask(None, None, undeclared()),
+                ask_on(("cid-b", "sec-b"), None, None),
                 Some(5.0),
-                pair("cid-b", "sec-b"),
             )
             .unwrap();
         clicker.join().unwrap();
@@ -3284,10 +2426,9 @@ mod tests {
         assert!(state
             .meta_str(&format!("{handle}.drafts.granted_scopes"))
             .is_none());
-        // one revoke ends every grant of the old client
-        let revoked = revoked.lock().unwrap();
-        assert_eq!(revoked.len(), 1);
-        assert_eq!(parse_query(&revoked[0])["token"], "refresh-old");
+        // a revoke of the old token would reach the project, and the new
+        // token with it (ADR-011 §14.4)
+        assert!(revoked.lock().unwrap().is_empty());
         let st = state
             .status("testprov", None, &["read".into(), "drafts".into()])
             .unwrap();
@@ -3306,9 +2447,8 @@ mod tests {
         let out = state
             .connect(
                 "testprov",
-                ask(None, None, undeclared()),
+                ask_on(("cid-a", "sec-rotated"), None, None),
                 Some(5.0),
-                pair("cid-a", "sec-rotated"),
             )
             .unwrap();
         clicker.join().unwrap();
@@ -3330,7 +2470,10 @@ mod tests {
 
     #[test]
     fn disconnect_deletes_the_pair_of_the_account() {
-        let state = OauthState::new(test_provider("http://127.0.0.1:1/token"), None);
+        let state = Arc::new(OauthState::new(
+            test_provider("http://127.0.0.1:1/token"),
+            None,
+        ));
         seed_account(&state, "home@example.com", "refresh-home");
         seed_client(&state, "home@example.com", "cid-a", "sec-a");
         seed_account(&state, "work@example.com", "refresh-work");
@@ -3341,7 +2484,7 @@ mod tests {
         assert_eq!(st["accounts"][0]["client"], json!("cid-a"));
         assert_eq!(st["accounts"][1]["client"], json!("cid-b"));
         state
-            .disconnect("testprov", Some("home@example.com"), &[], None)
+            .disconnect("testprov", Some("home@example.com"), None)
             .unwrap();
         let home = slot_handle("home@example.com");
         assert!(state.meta_str(&format!("{home}.client_id")).is_none());
@@ -3353,5 +2496,78 @@ mod tests {
                 .as_deref(),
             Some("cid-b")
         );
+    }
+
+    // --- the shell (ADR-011 §14.2) ------------------------------------------
+
+    /// A store that does not answer, or that panics.
+    struct DeadStore(bool);
+    impl OauthStore for DeadStore {
+        fn read(&self, _prefix: &str) -> Result<Rows, String> {
+            assert!(!self.0, "a bug in the store");
+            Err("connection refused".into())
+        }
+        fn write(&self, _change: &Change) -> Result<(), String> {
+            unreachable!("nothing is written without a read")
+        }
+    }
+
+    #[test]
+    fn every_call_gets_a_typed_reply_when_the_store_does_not_answer() {
+        for panics in [false, true] {
+            let providers = test_provider("http://127.0.0.1:1/token");
+            let state = Arc::new(OauthState::new(
+                providers,
+                Some(Arc::new(DeadStore(panics))),
+            ));
+            let errors = [
+                state.status("testprov", None, &[]).unwrap_err(),
+                state.disconnect("testprov", None, None).unwrap_err(),
+                state.set_default("testprov", "u@example.com").unwrap_err(),
+                state.access("testprov", None, None).err().unwrap(),
+                state
+                    .connect("testprov", ask(None, None, undeclared()), Some(1.0))
+                    .unwrap_err(),
+            ];
+            for e in errors {
+                assert_eq!(e.type_, "store_unavailable", "{}", e.message);
+            }
+        }
+    }
+
+    #[test]
+    fn a_consent_closed_before_it_opens_shows_no_url() {
+        let (state, url_slot, _) = connect_state("http://127.0.0.1:1/token", "");
+        // the effects of two steps can run in any order
+        state.close("testprov", 7);
+        state.open("testprov", 7, "cid", &[], None).unwrap();
+        assert!(url_slot.lock().unwrap().is_none());
+        assert!(state.consents().is_empty());
+    }
+
+    #[test]
+    fn a_disconnect_stops_the_receiver_of_a_pending_consent() {
+        let (state, url_slot, _) = connect_state("http://127.0.0.1:1/token", "");
+        let waiting = state.clone();
+        let waiter = std::thread::spawn(move || {
+            waiting.connect("testprov", ask(None, None, undeclared()), Some(5.0))
+        });
+        consent_url(&url_slot);
+        state.disconnect("testprov", None, None).unwrap();
+        let err = waiter.join().unwrap().unwrap_err();
+        assert_eq!(err.type_, "consent_denied");
+        assert!(state.consents().is_empty());
+    }
+
+    #[test]
+    fn shutdown_ends_a_wait_for_a_consent() {
+        let (state, _, _) = connect_state("http://127.0.0.1:1/token", "");
+        state.shutdown.store(true, Ordering::Relaxed);
+        let begin = Instant::now();
+        let err = state
+            .connect("testprov", ask(None, None, undeclared()), Some(60.0))
+            .unwrap_err();
+        assert_eq!(err.type_, "consent_timeout");
+        assert!(begin.elapsed() < Duration::from_secs(5));
     }
 }

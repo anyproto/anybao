@@ -1,7 +1,8 @@
 # ADR-011: OAuth credentials — host-held tokens, `oauth.*` effects, provider descriptors
 
 Status: **Accepted** (2026-07-31; amended in review — open questions
-resolved, §4 host binding deferred)
+resolved, §4 host binding deferred). §14 (accepted 2026-12-17) corrects
+§6, §8 and §11 to §13: read its table in §14.9 beside them
 Date: 2026-07-30
 Builds on: ADR-002 (effect boundary — credential injection is a
 boundary fact, §Design rationale "Secrets"), ADR-006 §3 (secrets on the derived object —
@@ -1203,11 +1204,10 @@ finished consent, on either runtime, repairs the account.
   not `invalid_grant`, such an account fails every refresh and stays
   listed as connected until the user reconnects.
 
-### 14. The provider machine (proposed 2026-12-17, not accepted)
+### 14. The provider machine (accepted 2026-12-17)
 
-Status: **Proposed**, with ADR-038 §5.1. Nothing in this section is
-implemented. Until it is accepted, §6, §8 and §11 to §13 stand as
-written.
+Status: **Accepted** (2026-12-17) and implemented, with ADR-038 §5.1.
+PR #212 is closed: this section replaces it.
 
 #### 14.1 Why
 
@@ -1290,6 +1290,14 @@ accounts of one provider.
 The access tokens and the single flight of §6 are state of the machine.
 They are not effects, and the shell keeps no copy.
 
+One store operation of a provider is in flight at a time. A call that
+needs the rows waits for its turn. A decision that writes is the last
+one that uses its read: the calls behind it read again. So no decision
+uses rows from before a write of this process.
+
+Each slow effect has a thread of its own. A caller waits for its reply
+only, never for work that its step started for another call.
+
 One request that needs a refresh, with a disconnect in between:
 
 ```
@@ -1302,13 +1310,14 @@ One request that needs a refresh, with a disconnect in between:
     |                 |------------------------------------------> provider
     |                 |                   |      (the provider waits)
  user: disconnect --->|-- Call ---------->|   the grant ends; its token
-    |                 |<-- Write, Revoke -|   rows go first, then one
-    |                 |                   |   revoke; the refresh in
-    |                 |                   |   flight is now late
+    |                 |<-- Write ---------|   rows go first; the refresh
+    |                 |-- Wrote --------->|   in flight is now late
+    |                 |<-- Revoke, Read --|
+    |                 |-- Rows ---------->|   the request looks again:
+    |<- not_connected-|<-- Reply ---------|   no token
     |                 |<----------------------------------------- answer
     |                 |-- Token(ok) ----->|   late: nothing is stored,
-    |                 |<-- Reply ---------|   nothing is cached
-    |<- not_connected-|
+    |                 |                   |   nothing is cached
 ```
 
 #### 14.3 The rules
@@ -1319,18 +1328,22 @@ Each rule removes one cause of §14.1.
    of this process that changes a grant (a stored consent, a
    disconnect, a dropped token) makes the requests in flight for that
    grant late. The machine knows this from its own state. A late answer
-   stores nothing, caches nothing and deletes nothing. After a late
-   answer the machine looks at the grant as it is now: it replies with
-   the cached access token when a reconnect left one, it fails
-   `not_connected` or `grant_required` when the grant is gone, else it
-   asks the provider once more with the stored token.
+   stores nothing, caches nothing and deletes nothing. A request that
+   waits for it does not wait any longer: the machine looks at the grant
+   as it is now. It replies with the cached access token when a
+   reconnect left one, it fails `not_connected` or `grant_required` when
+   the grant is gone, else it asks the provider again with the stored
+   token, after the late answer is in (one exchange for one grant).
 2. **A write after a wait carries its condition.** The delete of a
    dead token says "only while the row holds this token". The shell
    reads and writes in one step. The machine never has two writes of
-   one account in flight, so the shell needs no lock of its own.
+   one account in flight, so the shell needs no lock of its own. A
+   rotated refresh token that the store does not take is used from
+   memory while the row still holds the token it replaced, and the next
+   refresh stores it.
 3. **Unreadable is not absent.** When the store does not answer, the
    call fails typed `store_unavailable`. The host deletes nothing and
-   revokes nothing. A cached access token is still used. The copy of
+   revokes no stored token. A cached access token is still used. The copy of
    the tokens in memory that answered for a store that was down goes.
    A runtime with no store (`anyrt run`) uses a store in memory behind
    the same interface: one path, not two.
@@ -1347,11 +1360,16 @@ state:
 
 | Act | Order | A failure in between leaves |
 |---|---|---|
-| A consent is stored | the client pair, the scopes, the account row, the default row, **the token row last** | a known account that is not connected |
-| A disconnect | **the token rows first**, then the scopes, the account row, the pair, the default row | a known account that is not connected; a second disconnect removes the rest |
+| A consent is stored | the client pair, the scopes, the account row, the default row, **the token row last** | a known account that is not connected; on a reconnect, the old connection |
+| A consent that replaces the client (§13.5) | **the token rows of the old client first**, then as above | a known account that is not connected: no old token stands beside the new pair |
+| A disconnect | **the token rows first**, then the scopes, the pair, the default row, **the account row last** | a known account that is not connected; a second disconnect finds it and removes the rest |
 
 A disconnect deletes the rows **before** it waits for the revoke. So
-no delete happens after a wait (corrects §8).
+no delete happens after a wait (corrects §8). The revoke is sent also
+when a delete failed: it is the part that ends the access.
+
+With Google, the exchange of a code waits while a revoke is in flight.
+The revoke would end the token that the provider mints in that moment.
 
 #### 14.4 The revoke plan
 
@@ -1384,8 +1402,8 @@ disconnects the account.
 - §11.3 reads "connected" in each of its rules, as its rule 1 already
   says. A default row that names an account with no token resolves
   nothing, and neither does a first slot with no token.
-- `oauth.connect` writes the default row when no **connected** account
-  resolves before it.
+- `oauth.connect` writes the default row when no account is
+  **connected** before it.
 - `oauth.disconnect` with no `account` ends the only account that
   holds a token of any grant. With none, it removes the rows that are
   left of the only known account. With more than one, it fails
@@ -1409,10 +1427,14 @@ that the consent turns out to be for.
 | names account X | of X, or with no `account` | Cancelled at once: `consent_denied`. |
 | names no account | with no `account` | Cancelled at once. |
 | names no account | of X | The consent goes on. When the token answer names X, the token is not stored and `connect` fails `consent_denied`. When it names another account, it is stored. |
-| names account X | of Y | No effect. |
+| names account X | of Y | The consent goes on. It is not stored when the user approves it as Y. |
 | any, in the phase **storing** | any that covers it | The disconnect waits for the write, then ends what was stored. |
 
 A disconnect of one grant covers only a consent for that grant.
+
+"Is this account X" compares the address, not only the slot: after a
+disconnect, the account of the first slot gets the slot of its address
+(§11.2). The property test found this.
 
 A consent that was cancelled while it exchanged its code ends when the
 answer comes. Its token was never stored (§14.4). It does not hold the
@@ -1421,7 +1443,10 @@ at once.
 
 #### 14.7 Tests
 
-ADR-038 §3 applies. The world of the property test:
+ADR-038 §3 applies. The tests are in `runtime/crates/oauth/src/world.rs`:
+`every_order_keeps_the_rules` (the property test; `PROPTEST_CASES` sets
+the number of orders), `a_machine_without_one_of_the_rules_fails`, and
+the named orders. The world of the property test:
 
 - the store: reads that fail, writes that fail, and a write that
   another device made;
@@ -1435,13 +1460,14 @@ Safety:
 
 1. After `disconnect` said ok for an account, no row holds a token of
    that account, until a consent that the user approved **after** the
-   disconnect is stored.
-2. A stored token is deleted only by a disconnect that began after it
-   was stored, or by `invalid_grant` for that same token.
+   disconnect is stored. A request that starts after that ok gets no
+   access token of the ended grant.
+2. A good stored token is deleted only by a disconnect, or by a consent
+   that replaces its client.
 3. When `connect` says ok, the row holds its token, and no act of the
    host has ended that token at the provider.
-4. While the store is unreadable, no row changes and no revoke is
-   sent.
+4. While the store is unreadable, every call that needs it fails
+   `store_unavailable`, and no stored token is revoked.
 5. A request with no `account` never resolves an account with no token
    while exactly one other account holds one.
 6. At most one exchange is in flight for one grant.
@@ -1452,9 +1478,13 @@ Progress:
 8. A grant that nobody ended, with a store and a provider that answer,
    gives an access token.
 
-A faulty design must fail (ADR-038 §3.3): the search runs once without
-each rule of §14.3 and must find a fault. The 24 orders of the review
-become named tests.
+A faulty design must fail (ADR-038 §3.3). The search runs on eight
+machines, each without one rule: a late answer counts; a write has no
+guard; unreadable is empty; a failed write is ok; the default ignores
+tokens; every ended token is revoked; a cancel works only before the
+code; a code is exchanged during a revoke. Each one fails, and with the
+message of its own rule. The orders of
+the review are named tests, with their review numbers (RV).
 
 A token has a type of its own, and its debug form prints no value. The
 output of a failed property test is then safe to keep (§9).
@@ -1467,8 +1497,15 @@ output of a failed property test is then safe to keep (§9).
   (no Quint model, ADR-038 §4). A later design must remove the case,
   not test it. The machine is a crate with one event for each action,
   so that design does not need a rewrite.
+- **Two devices can write one account at the same moment.** The
+  property test shows two results: one address in two slots (the first
+  slot and its own), and the token of one device beside the client pair
+  of the other. An address in two slots means the connected one; a
+  disconnect ends one slot, and a second one ends the other.
 - **The rows are not one transaction.** §14.3 orders the writes; it
   does not make them atomic.
+- **A revoke that times out** can still reach the provider later. The
+  host does not wait longer than its own timeout (30 s).
 - **The reach of Google's revoke** is taken from Google's text (§12.3).
   It was not tested on a Google project.
 
@@ -1484,43 +1521,40 @@ output of a failed property test is then safe to keep (§9).
 | §12.2, §13.5 | a token that is not kept is revoked | not with Google (§14.4) |
 | §13.5, step 2 | best-effort revoke of the old base token | no revoke with Google (§14.4) |
 | §13.7, last row | "nothing is lost" | true on one device; §14.8 for two |
+| §5 (the rule was in the code only) | a token that the store refuses lives until the process ends | the consent fails `store_unavailable` (§14.3) |
+| §5, `oauth.status` | state only | one read of the store; it can fail `store_unavailable` |
 | the broker | a refresh that said ok, then no cached token: `RuntimeError` | the reply of the machine carries the access token to the broker |
 
-#### 14.10 Phasing
+#### 14.10 What landed
 
-One pull request for each step. The 43 tests of today pass at each
-step: they call the public functions, so they test the shell.
+One pull request (#218), in place of the five steps that were proposed:
+the old `oauth.rs` had no seam at which half a machine could run.
 
-1. The crate `runtime/crates/oauth` (`anyrt-oauth`) with the pure
-   functions: accounts, default, revoke plan, cancel rule. The shell
-   calls them. No change to the order of steps yet.
-2. The refresh through the machine, and the property test with its
-   world.
-3. The disconnect.
-4. The consent.
-5. The locks (`commit`, `flight`) and the copy of the tokens in memory
-   leave `OauthState`.
-
-PR #212 is the bridge until step 2: reduced to the two tests of the
-stored token in the refresh, with a failed read treated as "not
-changed", the cached access token used after a late answer, and no
-revoke of a cancelled consent.
+- `runtime/crates/oauth` (`anyrt-oauth`): `rows` (the accounts, the
+  default, the clients), `revoke_plan`, `machine::Provider::step`, and
+  the world of the tests. No I/O dependency may enter it.
+- `runtime/src/oauth.rs`: the shell. `OauthStore` replaces
+  `SecretPersist` and the read through `SecretSource`; `MemoryStore` is
+  the one of a runtime with no store. The copy of the tokens in memory,
+  the flight gates and the boot load of the metadata are gone.
+- The shell tests of before pass, with two kinds of changes. Where the
+  revoke plan (§14.4) says "none", they assert that nothing is revoked.
+  Where they looked into the old state, they look at the store.
 
 #### 14.11 Decided and open
 
 - **Decided 2026-12-17 — no Quint model now** (§14.8).
 - **Open — a revoke when a reconnect replaces the client.** §14.4 says
-  none. The old token was stored, so it is not "held by nobody" as
-  surely as a token that never was. The alternative: revoke it when
+  none, and that is what runs. The old token was stored, so it is not
+  "held by nobody" as surely as a token that never was. The alternative: revoke it when
   the two clients are in different Cloud projects. That needs the
   project of a client id (with Google, the number before the first
   `-`), and a check that Google keeps that format.
 - **Open — Google's revoke on a real project.** Two clients in one
   project, two tokens, one revoke: does the other token die? §12.3 and
   §14.4 assume yes.
-- **Open — `oauth.status` and the read.** `status` is "state only, no
-  network" (§5). A `Read` is a call to the local server, not to the
-  network. Proposed: `status` reads.
+- **Decided 2026-12-17 — `oauth.status` reads the store.** A `Read` is
+  a call to the local server, not to the network.
 
 ## Consequences
 

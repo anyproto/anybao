@@ -6150,6 +6150,7 @@ SOFTWARE.
 Applies to:
 - anyrt 0.15.0
 - anyrt 0.15.0
+- anyrt-oauth 0.1.0
 - anyrt-triggers 0.1.0
 
 ```text
