@@ -120,6 +120,13 @@ carries `PR_SET_PDEATHSIG` for a serve that dies without `stop()`.
 The setters (stop words in the chat, the control API's `POST
 /break/<chat>`, the soft-break grace escalation) are ADR-005 §3's.
 
+**`sleep` ends with the run (amendment 2026-12-17).** The `sleep`
+effect is a blocking host call too: it watches the run's wall deadline
+and the interrupt flag, and returns early on either. A cut sleep
+records `{slept: <elapsed seconds>, cut: true}`, and the guest traps
+at its next epoch tick. A sleep that runs in full keeps the shape
+`{slept: <requested>}`. The cap of 300 s per call stays.
+
 ### 3. Kernel semantics: the persistent namespace
 
 - Top-level assignments, `def`/`class`, and imports **persist across
