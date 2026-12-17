@@ -18,7 +18,8 @@ from kernelenv import load_kernel
 _use = load_kernel().use
 json_values, NoValues = _use("llm@v1").json_values, _use("llm@v1").NoValues
 Rejected = _use("rejected@v1").Rejected
-extraction_item = _use("schemas@v1").extraction_item
+schemas = _use("schemas@v1")
+extraction_item = schemas.extraction_item
 
 
 # --- the oracle ----------------------------------------------------------------
@@ -208,3 +209,27 @@ def test_extraction_item_takes(item):
 def test_extraction_item_refuses(item, why):
     with pytest.raises(Rejected, match=why):
         extraction_item(item)
+
+
+@pytest.mark.parametrize("name, takes, refuses", [
+    ("linkgen_link", {"to": "n1", "type": "part_of"}, {"to": "n1"}),
+    ("reflection_verdict",
+     {"insight": None, "contradictions": [{"a": "m1", "b": "m2"}]}, {"a": "m1", "b": "m2"}),
+    ("reflection_verdict", {"insight": {"context": "c"}}, {"context": "c", "body": "b"}),
+    ("evolution_update", {"context": "c", "tags": "a, b"}, {"context": ["c"]}),
+    ("memory_verdict", {"action": "create", "mergedInto": None}, {"mergedInto": "m1"}),
+    ("enrich_unit", {"statement": "s", "entities": None}, {"statement": "s", "sourceBlocks": [1]}),
+    ("enrich_action", {"unitId": "u1", "outcome": "new", "update": {"value": 5}},
+     {"kind": None, "field": None, "value": ""}),
+    ("research_plan", {"followUps": ["q", 2]}, {"followUps": "q"}),
+])
+def test_each_schema_takes_an_item_and_refuses_a_fragment(name, takes, refuses):
+    accept = getattr(schemas, name)
+    assert accept(takes) is takes
+    with pytest.raises(Rejected):
+        accept(refuses)
+
+
+def test_a_refused_list_item_is_named_by_its_index():
+    with pytest.raises(Rejected, match=r"data\.entities\[1\] must be string"):
+        schemas.enrich_unit({"statement": "s", "entities": ["a", 2]})

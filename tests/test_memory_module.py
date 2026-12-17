@@ -10,16 +10,19 @@ import json
 from pathlib import Path
 
 import pytest
+from kernelenv import load_kernel
 
 PROGRAMS_DIR = Path(__file__).resolve().parents[1] / "repos" / "_agent" / "programs"
 SRC = (PROGRAMS_DIR / "memory@v1" / "program.py").read_text()
+
+_MODULES = load_kernel().use   # the real llm@v1 and schemas@v1; the chat is a fake
 
 
 def load(use=None):
     g = {
         "effect": lambda name, payload: pytest.fail(f"unexpected effect {name!r}"),
         "span": lambda name=None, kind=None, label=None: (lambda f: f),
-        "use": use or (lambda spec: pytest.fail(f"unexpected use({spec!r})")),
+        "use": use or _MODULES,
     }
     exec(compile(SRC, "memory@v1.py", "exec"), g)
     return g
@@ -71,7 +74,7 @@ class FakeRecall:
 
 def verdict_chat(verdict):
     """llm chat returning the judge verdict wrapped in prose (so the
-    `_first_json` extraction is exercised), recording what it was asked.
+    reading of it is exercised), recording what it was asked.
     """
     calls = []
 
@@ -140,17 +143,18 @@ def test_default_llm_chat_comes_from_llm_module():
     seen = []
 
     class FakeLlmModule:
+        json_values = staticmethod(_MODULES("llm@v1").json_values)
+
         @staticmethod
         def chat(messages, system="", tier="codegen", tools=None):
             seen.append(tier)
             return {"parts": [{"type": "text", "text": '{"action": "create"}'}],
                     "stop": "done", "usage": {}}
 
-    used = []
-    g = load(use=lambda spec: used.append(spec) or FakeLlmModule())
+    g = load(use=lambda spec: FakeLlmModule() if spec == "llm@v1" else _MODULES(spec))
     mem = g["memory"](FakeClient())
     mem.save_with_dedup(CANDIDATE, FakeRecall())
-    assert used == ["llm@v1"] and seen == ["classify"]
+    assert seen == ["classify"]
 
 
 # --- save_with_dedup ----------------------------------------------------------
@@ -219,11 +223,12 @@ def test_dedup_unknown_action_raises():
             .save_with_dedup(CANDIDATE, FakeRecall())
 
 
-def test_dedup_judge_reply_without_json_raises():
+@pytest.mark.parametrize("text", ["merge them I guess", "null", "NONE", '{"verdict": "merge"}'])
+def test_dedup_judge_reply_without_a_verdict_raises(text):
     def chat(messages, system="", tier="codegen", tools=None):
-        return {"parts": [{"type": "text", "text": "merge them I guess"}],
+        return {"parts": [{"type": "text", "text": text}],
                 "stop": "done", "usage": {}}
-    with pytest.raises(ValueError, match="no JSON object"):
+    with pytest.raises(ValueError, match="no usable item"):
         memory(FakeClient(), chat).save_with_dedup(CANDIDATE, FakeRecall())
 
 

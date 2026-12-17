@@ -160,18 +160,15 @@ def _decompose(llm, question, answer):
     )
     reply = llm.chat([{"role": "user", "parts": [{"type": "text", "text": prompt}]}],
                      tier="classify", tools=[])
-    text = " ".join(p["text"] for p in reply["parts"] if p["type"] == "text").strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[-1].rsplit("```", 1)[0]
+    text = " ".join(p["text"] for p in reply["parts"] if p["type"] == "text")
     try:
-        parsed = json.loads(text)
-    except ValueError:
+        plans, _ = llm.json_values(text, use("schemas@v1").research_plan)  # noqa: F821
+    except llm.NoValues:
         return None
-    ups = parsed.get("followUps")
-    if not isinstance(ups, list) or not ups:
+    if not plans or not plans[0]["followUps"]:
         return None
-    return {"followUps": [str(u) for u in ups[:_MAX_FOLLOW_UPS]],
-            "collectionName": parsed.get("collectionName")
+    return {"followUps": [str(u) for u in plans[0]["followUps"][:_MAX_FOLLOW_UPS]],
+            "collectionName": plans[0].get("collectionName")
             or "Research: " + question[:40]}
 
 

@@ -49,7 +49,8 @@ def __getattr__(name):   # flat module surface (ADR-010 §8)
     return _call
 '''
 
-# use("llm@v1") stand-in: chat crosses as test.llm.
+# use("llm@v1") stand-in: the real module with the model calls replaced
+# (appended, so they win) — chat crosses as test.llm, the pure parts stay.
 LLM_SHIM = '''
 class LlmError(Exception):
     pass
@@ -120,7 +121,7 @@ def load_kernel(effect=None, any_client=None, llm_chat=None, programs_dir=None,
                 if spec.split(":")[-1] == "any@v1" and any_client is not None:
                     src = ANY_SHIM
                 elif spec.split(":")[-1] == "llm@v1" and llm_chat is not None:
-                    src = LLM_SHIM
+                    src = local_source("llm@v1") + LLM_SHIM
                 else:
                     src = None
                     if module_source is not None:

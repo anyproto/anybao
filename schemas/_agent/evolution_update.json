@@ -1,0 +1,9 @@
+{
+  "description": "The refreshed fields evolution@v1 asks for per item. Tags that are no list are ignored by the program.",
+  "type": "object",
+  "required": ["context"],
+  "properties": {
+    "context": {"type": ["string", "null"]},
+    "tags": {}
+  }
+}

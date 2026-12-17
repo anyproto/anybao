@@ -292,23 +292,36 @@ def test_analyze_raw_transcript_skips_block_validation():
     assert out["units"][0]["sourceBlocks"] == ["b1", "bogus"]
 
 
-def test_parse_tolerates_fences_prose_and_bad_escapes():
-    parse = load(happy_fake())._parse
-    assert parse('```json\n[{"a": 1}]\n```') == [{"a": 1}]
-    assert parse('Here you go: {"a": 1} hope that helps') == {"a": 1}
-    assert parse('["snake\\_case"]') == ["snake_case"]  # illegal \_ repaired
-    assert parse("no json") is None and parse("") is None
+def test_extract_reads_a_fenced_reply_with_prose_and_bad_escapes():
+    fake = happy_fake()
+    fake.llm_texts = [
+        'Units [3]:\n```json\n[{"id": "u1", "statement": "snake\\_case"}]\n```\nDone.',
+        '[{"unitId": "u1", "outcome": "new"}]']
+    out = load(fake).analyze("s1", {"transcriptId": "tr1"})
+    assert [u["statement"] for u in out["units"]] == ["snake_case"]   # illegal \\_ repaired
+    assert out["rejected"] == 0 and len(fake.llm_calls) == 2
 
 
-def test_parse_salvages_a_length_truncated_array():
-    """A stop="length" reply cuts the unit array mid-element (the live
-    daily-standup failure); the parser drops the incomplete tail
-    instead of failing closed. Truncated non-arrays still return None.
+def test_a_length_truncated_reply_keeps_the_whole_items_and_says_so():
+    """A stop="length" reply cuts the array mid-element (the live
+    daily-standup failure): the cut element is dropped and counted.
     """
-    parse = load(happy_fake())._parse
-    cut = '```json\n[{"id":"u1","statement":"done"},{"id":"u2","state'
-    assert parse(cut) == [{"id": "u1", "statement": "done"}]
-    assert parse('{"actions": [{"unitId": "u1"') is None
+    fake = happy_fake()
+    fake.llm_texts = [
+        '```json\n[{"id":"u1","statement":"done"},{"id":"u2","state',
+        '[{"unitId": "u1", "outcome": "new"}, {"unitId": "u2", "update": {"kind": null}, "out']
+    out = load(fake).analyze("s1", {"transcriptId": "tr1"})
+    assert [u["id"] for u in out["units"]] == ["u1"]
+    assert [a["unitId"] for a in out["actions"]] == ["u1"]
+    assert out["rejected"] == 3     # the cut unit, the cut action and its fragment
+
+
+def test_an_unreadable_reconcile_reply_is_an_error_not_an_empty_draft():
+    fake = happy_fake()
+    fake.llm_texts = [json.dumps(EXTRACT), "Everything is already known."]
+    out = load(fake).propose("s1", "tr1")
+    assert out["ok"] is False and "no usable item" in out["error"]
+    assert not fake.created and not fake.modifies
 
 
 def test_missing_inputs_error_without_side_effects():

@@ -114,7 +114,13 @@ created since the last run — review 2026-07-07; budgeted):
 1. **Link generation**: seed-search neighbors of the new item (scopes
    agent+history+basic) → LLM proposes typed links → written as
    properties. Generalizes beyond memory: the same job can propose
-   links for new docs/chunks.
+   links for new docs/chunks. It never proposes `supersedes`
+   (amendment 2026-12-16): two texts do not tell which one is newer,
+   and the model marked each of two contradicting facts as replacing the
+   other. The dedup judge (§2) writes that edge when it saves. The
+   direction of `caused_by` is not reliable: about 3 in 10 point the wrong
+   way among many similar items (claude-haiku-5-5, staging). No program
+   reads these edges yet; measure this before one does.
 2. **Evolution** (neighbor context/keyword refresh), **reflection**
    (synthesize unaccessed clusters into insights, detect
    contradictions → lower confidence + `contradicts` edge), and

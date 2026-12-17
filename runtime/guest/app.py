@@ -1063,12 +1063,12 @@ _SAFE_NAMES = [
     "bytearray", "complex", "isinstance", "issubclass", "repr", "format",
     "hash", "type", "getattr", "setattr", "hasattr", "iter", "next",
     "slice", "map", "filter", "any", "all", "chr", "ord", "hex", "oct",
-    "bin", "dir", "callable", "object", "super", "staticmethod",
+    "bin", "dir", "locals", "vars", "callable", "object", "super", "staticmethod",
     "classmethod", "property", "memoryview", "None", "True", "False",
     "NotImplemented", "Ellipsis", "__build_class__", "__name__",
 ]
 # excluded on purpose: open, input, eval, exec, compile, breakpoint,
-# globals, locals, vars, raw __import__ (replaced by _guest_import),
+# globals, raw __import__ (replaced by _guest_import),
 # pydoc's help (replaced by the curated _help, ADR-010 §2)
 
 

@@ -1,6 +1,6 @@
 # ADR-002: Effect boundary & isolation
 
-Status: **Accepted** (2026-07-07)
+Status: **Accepted** (2026-07-07); §3 amended 2026-12-16 (`locals`, `vars`)
 Date: 2026-07-07
 Builds on: ADR-001 (trace format v2 — accepted)
 
@@ -155,8 +155,10 @@ Cells execute in a constructed namespace containing **only**:
 - **curated builtins**: the pure computation subset (`len`, `range`,
   `enumerate`, `zip`, `sorted`, `min/max/sum`, `dict/list/set/tuple`,
   `str/int/float/bool`, `isinstance`, `repr`, comprehension machinery,
-  exceptions). Excluded: `open`, `input`, `eval`, `exec`, `compile`,
-  `breakpoint`, `globals`, `vars`, raw `__import__` (replaced by our
+  exceptions), and `locals` / `vars` (amendment 2026-12-16: they read a
+  frame or an object that the code already holds, and generated code
+  needs them — ADR-005 §1.8). Excluded: `open`, `input`, `eval`, `exec`,
+  `compile`, `breakpoint`, `globals`, raw `__import__` (replaced by our
   hook), `memoryview`/`bytearray` stay (pure), `object.__subclasses__`
   escape hatches are *not* chased in-process — see §5.
 - **the import hook** (§4) as the only `__import__`.

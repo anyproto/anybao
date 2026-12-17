@@ -1,0 +1,9 @@
+{
+  "description": "The follow-up plan of deepResearch@v1.",
+  "type": "object",
+  "required": ["followUps"],
+  "properties": {
+    "followUps": {"type": "array"},
+    "collectionName": {"type": ["string", "null"]}
+  }
+}

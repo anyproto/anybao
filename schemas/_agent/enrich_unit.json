@@ -1,0 +1,11 @@
+{
+  "description": "One knowledge unit of the extract pass of enrich@v1. The program drops the block ids it does not know.",
+  "type": "object",
+  "required": ["statement"],
+  "properties": {
+    "id": {"type": ["string", "number", "null"]},
+    "statement": {"type": "string"},
+    "entities": {"type": ["array", "null"], "items": {"type": "string"}},
+    "sourceBlocks": {"type": ["array", "null"], "items": {"type": "string"}}
+  }
+}

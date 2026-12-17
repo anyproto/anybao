@@ -1,0 +1,9 @@
+{
+  "description": "The dedup judge's verdict (ADR-007 §2). The program checks the action and that mergedInto is there.",
+  "type": "object",
+  "required": ["action"],
+  "properties": {
+    "action": {"type": "string"},
+    "mergedInto": {"type": ["string", "null"]}
+  }
+}
