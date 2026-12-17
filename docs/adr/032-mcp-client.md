@@ -253,7 +253,10 @@ headers=..., stream=True, timeout=..., credential=...)`:
   opening Bao-owned `"Bao"` tab-group workspaces via `navigate(open)`
   alongside user-granted tabs, page content quoted and cited and never
   followed, two-phase `approvalId` replay for gated actions, and
-  checking post-action state. Any other server the user adds
+  checking post-action state. A skill holds the workflow only: tool
+  names, arguments and modes stay in the server's catalogue, which the
+  skill tells the model to read with `tools(id)`, so the two cannot
+  drift. Any other server the user adds
   gets a skill only if its use needs one.
 
 ### 6. Tests
