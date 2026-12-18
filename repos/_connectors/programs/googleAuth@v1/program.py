@@ -269,6 +269,10 @@ def _accounts_known():
     """
     if _ACCOUNTS_KNOWN[0] is None:
         st = _call("oauth.status", {"provider": _PROVIDER})
+        # only a runtime with accounts has this failure (ADR-011 §14.3):
+        # go on, and the call itself says that the store is down
+        if str(st.get("error", "")).startswith("store_unavailable"):
+            return True
         _ACCOUNTS_KNOWN[0] = "accounts" in st
     return _ACCOUNTS_KNOWN[0]
 

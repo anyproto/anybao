@@ -51,6 +51,10 @@ line a future reader would "fix" (e.g. the NUL separator note).
 | 035 | Semantic refs — names for the ids a conversation touched, derived from the trace at run start; short handles on the wire to the model | Accepted |
 | 036 | Credential grants and `admit` rules — a managed credential declares what its tokens may do | Accepted |
 | 037 | The trigger state machine — a pure crate (`anyrt-triggers`), a Quint model, and a replay that binds them | Proposed |
+| 038 | Pure machines — where the order of steps is decided, and how it is tested | Accepted |
+
+Accepted 2026-12-17: ADR-038 (pure machines), and ADR-011 §14 (the
+provider machine: one pure machine for each OAuth provider).
 
 Accepted 2026-12-09: ADR-011 §11 (several accounts per provider),
 ADR-011 §12 (the Google `drafts` grant, on ADR-036), ADR-011 §13 (the

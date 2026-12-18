@@ -85,6 +85,19 @@ fail. The workflow `model-nightly` replays 40 random batches every
 night. When one fails it opens a pull request that adds the seed to
 `seeds.txt` — keep that line after the fix, it is the regression case.
 
+**The OAuth machine (ADR-011 §14, ADR-038).** Every decision about an
+OAuth grant (which account, what to write, when to revoke, what a late
+answer does) lives in the pure crate `runtime/crates/oauth`
+(`anyrt-oauth`, `machine::Provider::step`) — no I/O dependency may enter
+it. `runtime/src/oauth.rs` performs the effects and decides nothing. A
+new rule needs a property in `crates/oauth/src/world.rs` and a `Fault`
+that switches the rule off, which the search must find.
+
+```
+cargo test --manifest-path runtime/Cargo.toml -p anyrt-oauth
+PROPTEST_CASES=500000 cargo test --manifest-path runtime/Cargo.toml -p anyrt-oauth every_order
+```
+
 Gotcha: `tests/fixtures/*.jsonl` are JSONL — one record per line is the
 parse contract. View pretty with `jq . <file>`; never reformat the
 buffer (a saved pretty-print breaks the parse).
