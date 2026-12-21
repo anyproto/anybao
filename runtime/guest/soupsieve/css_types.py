@@ -3,7 +3,6 @@ from __future__ import annotations
 from enum import Enum
 import copyreg
 from .pretty import pretty
-from . import util
 from typing import Any, Iterator, Pattern, Iterable, Mapping, TypeVar, overload
 
 __all__ = (
@@ -32,6 +31,7 @@ SEL_DEFINED = 0x200
 SEL_PLACEHOLDER_SHOWN = 0x400
 SEL_EDITABLE = 0x800
 SEL_CHECKED = 0x1000
+SEL_DISABLED = 0x2000
 
 
 def _repr_expand(value: Any) -> bool:  # pragma: no cover
@@ -398,7 +398,18 @@ class ImmutableDict(Mapping[KT, VT]):
         """Initialize."""
 
         self._d = dict(arg)
-        self._hash = hash(tuple([(type(x), x, type(y), y) for x, y in sorted(self._d.items())]))
+        self._rehash()
+
+    def _rehash(self) -> None:
+        """Hash just the items compared by Mapping, independent of insertion order."""
+
+        self._hash = hash(frozenset(self._d.items()))
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Rebuild the cached hash with the receiving interpreter's hash seed."""
+
+        self.__dict__.update(state)
+        self._rehash()
 
     @overload
     def get(self, key: KT, /) -> VT | None:
@@ -464,33 +475,55 @@ class Namespaces(ImmutableDict[str, str]):
 class CustomSelectors(ImmutableDict[str, SelectorList]):
     """Custom selectors."""
 
-    def __init__(self, arg: Mapping[str, str | SelectorList], max_selectors: int | None = None) -> None:
-        """Initialize."""
+    def __init__(
+        self,
+        arg: Mapping[str, str | SelectorList],
+        max_selectors: int | None = None,
+        *,
+        ignore: Iterable[str] | None = None,
+        flags: int = 0
+    ) -> None:
+        """
+        Initialize.
+
+        The options only apply to the selectors compiled here. Values that are already compiled are used as they are.
+        """
 
         from . import css_parser as cp
 
         if max_selectors is None:
             max_selectors = cp.SELECTOR_LIMIT
 
+        # Every selector needs the names, but an iterator can only be read once.
+        if ignore is not None:
+            ignore = tuple(ignore)
+
         self._d = {}
         for k, v in arg.items():
             if not isinstance(k, str):
                 raise TypeError(f'{self.__class__.__name__} keys must be strings')
-            # Validate key
-            k = util.ascii_lower(cp.css_unescape(k))
-            if k in self._d:
-                raise KeyError(f'Custom selector {k} was defined twice')
+            # Validate key before resolving escapes, matching how custom selectors are parsed.
+            k = k.replace('\x00', '\ufffd')
             if cp.RE_CUSTOM.match(k) is None:
                 raise cp.SelectorSyntaxError(f"The name '{k}' is not a valid custom pseudo-class name")
+            k = cp.normalize_name(k)
+            if k in self._d:
+                raise KeyError(f'Custom selector {k} was defined twice')
             # Compile value
             if isinstance(v, str):
-                v = cp.CSSParser(v, max_selectors=max_selectors, custom=self._d).process_selectors(flags=cp.FLG_PSEUDO)
+                v = cp.CSSParser(
+                    v,
+                    custom=self._d,
+                    ignore=ignore,
+                    flags=flags,
+                    max_selectors=max_selectors
+                ).process_selectors(flags=cp.FLG_PSEUDO)
             elif not isinstance(v, SelectorList):
                 raise TypeError(f"Custom selector values must be either 'str' or 'SelectorList', not {type(v)}")
             # Monitor count
             max_selectors -= v.count
             self._d[k] = v
-        self._hash = hash(tuple([(x, y) for x, y in sorted(self._d.items())] + [max_selectors]))
+        self._rehash()
 
 
 def _pickle(p: Immutable) -> Any:

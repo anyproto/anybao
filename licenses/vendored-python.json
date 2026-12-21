@@ -16,13 +16,13 @@
   },
   {
     "name": "soupsieve",
-    "version": "4.1.5",
-    "upstream": "https://pypi.org/pypi/soupsieve/4.1.5/json",
+    "version": "4.1.6",
+    "upstream": "https://pypi.org/pypi/soupsieve/4.1.6/json",
     "github": "facelessuser/soupsieve",
     "artifact": {
-      "filename": "soupsieve-4.1.5-py3-none-any.whl",
-      "url": "https://files.pythonhosted.org/packages/c5/3b/91a60d8304276888a5f4cbf0430de9d8fe68e5ac15e0721f858d368c4011/soupsieve-4.1.5-py3-none-any.whl",
-      "sha256": "dc826c879da19a5f4bac5bc326dbf02972eaae9fb63da33737ffa176112e073e"
+      "filename": "soupsieve-4.1.6-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/68/61/738a07f9d9db838bb0b81d3c99f3e0c812cbff141863174fcd6d5dea5517/soupsieve-4.1.6-py3-none-any.whl",
+      "sha256": "85558f511c7d71e6695637939f3ff5997d54100abeca44df0d02903fe9368808"
     },
     "notices": [
       "runtime/guest/licenses/soupsieve-LICENSE.md"
@@ -58,13 +58,13 @@
   },
   {
     "name": "pypdf",
-    "version": "7.4.1",
-    "upstream": "https://pypi.org/pypi/pypdf/7.4.1/json",
+    "version": "7.4.2",
+    "upstream": "https://pypi.org/pypi/pypdf/7.4.2/json",
     "github": "py-pdf/pypdf",
     "artifact": {
-      "filename": "pypdf-7.4.1-py3-none-any.whl",
-      "url": "https://files.pythonhosted.org/packages/98/7f/2652eb83be862f3486bbebd884f1a5418ee3cc8f771247348b3874548811/pypdf-7.4.1-py3-none-any.whl",
-      "sha256": "0704ea479dc0c794e559dfc90fa0855abf13b92dc3a8c67ceef09b77b822391a"
+      "filename": "pypdf-7.4.2-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/22/9e/d1dfa9f3fe72390050fff365c34137aab93f9d46771046fdd33ba0281ada/pypdf-7.4.2-py3-none-any.whl",
+      "sha256": "50c057d2928b337757944aff50d9da4f72666381f9f94f3684f490f1380bd3f7"
     },
     "notices": [
       "runtime/guest/licenses/pypdf-LICENSE"

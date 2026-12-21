@@ -148,8 +148,8 @@ COMMENTS = r'(?:/\*(?:[^*]|\*(?!/))*+\*/)'
 WSC = fr'(?:{WS}|{COMMENTS})'
 # CSS escapes. A backslash is only an escape at the end of the selector, so the end is matched with `\Z`
 # and not `$`, which Python also matches right before a newline that ends the selector.
-CSS_ESCAPES = fr'(?:\\(?:[a-f0-9]{{1,6}}+{WS}?+|[^\r\n\f]|\Z))'
-CSS_STRING_ESCAPES = fr'(?:\\(?:[a-f0-9]{{1,6}}+{WS}?+|{NEWLINE}|[^\r\n\f]))'
+CSS_ESCAPES = fr'(?:\\(?:[a-fA-F0-9]{{1,6}}+{WS}?+|[^\r\n\f]|\Z))'
+CSS_STRING_ESCAPES = fr'(?:\\(?:[a-fA-F0-9]{{1,6}}+{WS}?+|{NEWLINE}|[^\r\n\f]))'
 # CSS identifier code points (browsers treat all non-ASCII code points as identifier code points)
 IDENT_START = r'[A-Za-z_\x80-\U0010ffff]'
 IDENT_CHAR = r'[-0-9A-Za-z_\x80-\U0010ffff]'
@@ -158,8 +158,13 @@ IDENTIFIER = fr'''
 (?:(?:--|-?+(?:{IDENT_START}|{CSS_ESCAPES}))
 (?:{IDENT_CHAR}|{CSS_ESCAPES})*+)
 '''
+# A dash, literal or escaped. A hex escape shorter than six digits can't be followed by another hex digit,
+# as that digit would be part of the escape.
+DASH = fr'(?:-|\\(?:-|(?:00002[dD]|0{{0,3}}2[dD](?![a-fA-F0-9])){WS}?+))'
 # `nth` content
-NTH = fr'[-+]?+(?:[0-9]++n?+|n)(?:(?<=n){WSC}*+[-+]{WSC}*+[0-9]++)?+'
+NTH = fr'[-+]?+(?:[0-9]++[nN]?+|[nN])(?:(?<=[nN]){WSC}*+[-+]{WSC}*+[0-9]++)?+'
+# `nth` keywords: `even` and `odd`
+NTH_KEYWORD = r'(?:[eE][vV][eE][nN]|[oO][dD][dD])'
 # Value: quoted string or identifier
 VALUE = fr'''
 (?:"(?:{CSS_STRING_ESCAPES}|[^\\"\r\n\f])*+"|
@@ -167,7 +172,7 @@ VALUE = fr'''
 {IDENTIFIER})
 '''
 # Attribute value comparison. `!=` is handled special as it is non-standard.
-ATTR = fr'(?:{WSC}*+(?P<cmp>[!~^|*$]?+=){WSC}*+(?P<value>{VALUE})(?:{WSC}*+(?P<case>[is]))?+)?+'
+ATTR = fr'(?:{WSC}*+(?P<cmp>[!~^|*$]?+=){WSC}*+(?P<value>{VALUE})(?:{WSC}*+(?P<case>[isIS]))?+)?+'
 
 # Selector patterns
 # IDs (`#id`)
@@ -182,8 +187,9 @@ PAT_ATTR = fr'\[{WSC}*+(?P<attr_ns>(?:{IDENTIFIER}|\*)?+\|(?!=))?+(?P<attr_name>
 PAT_PSEUDO_CLASS = fr'(?P<name>:{IDENTIFIER})(?P<open>\({WSC}*+)?+'
 # Pseudo class special patterns. Matches `:pseudo-class(` for special case pseudo classes.
 PAT_PSEUDO_CLASS_SPECIAL = fr'(?P<name>:{IDENTIFIER})(?P<open>\({WSC}*+)'
-# Custom pseudo class (`:--custom-pseudo`)
-PAT_PSEUDO_CLASS_CUSTOM = fr'(?P<name>:(?=--){IDENTIFIER})'
+# Custom pseudo class (`:--custom-pseudo`). The name is any identifier that starts with two dashes, escaped or not.
+# https://drafts.csswg.org/css-extensions-1/#typedef-extension-name
+PAT_PSEUDO_CLASS_CUSTOM = fr'(?P<name>:(?={DASH}{{2}}){IDENTIFIER})'
 # Nesting ampersand selector. Matches `&`
 PAT_AMP = r'&'
 # Closing pseudo group (`)`)
@@ -191,16 +197,16 @@ PAT_PSEUDO_CLOSE = fr'{WSC}*+\)'
 # Pseudo element (`::pseudo-element`)
 PAT_PSEUDO_ELEMENT = fr':{PAT_PSEUDO_CLASS}'
 # At rule (`@page`, etc.) (not supported)
-PAT_AT_RULE = fr'@P{IDENTIFIER}'
+PAT_AT_RULE = fr'@{IDENTIFIER}'
 # Pseudo class `nth-child` (`:nth-child(an+b [of S]?)`, `:first-child`, etc.)
 PAT_PSEUDO_NTH_CHILD = fr'''
 (?P<pseudo_nth_child>{PAT_PSEUDO_CLASS_SPECIAL}
-(?P<nth_child>{NTH}|even|odd))(?:{WSC}*+\)|(?P<of>{WSC}++of(?!{IDENT_CHAR}|\\){WSC}*+))
+(?P<nth_child>{NTH}|{NTH_KEYWORD}))(?:{WSC}*+\)|(?P<of>{WSC}++[oO][fF](?!{IDENT_CHAR}|\\){WSC}*+))
 '''
 # Pseudo class `nth-of-type` (`:nth-of-type(an+b)`, `:first-of-type`, etc.)
 PAT_PSEUDO_NTH_TYPE = fr'''
 (?P<pseudo_nth_type>{PAT_PSEUDO_CLASS_SPECIAL}
-(?P<nth_type>{NTH}|even|odd)){WSC}*+\)
+(?P<nth_type>{NTH}|{NTH_KEYWORD})){WSC}*+\)
 '''
 # Pseudo class language (`:lang("*-de", en)`)
 PAT_PSEUDO_LANG = fr'{PAT_PSEUDO_CLASS_SPECIAL}(?P<values>{VALUE}(?:{WSC}*+,{WSC}*+{VALUE})*+){WSC}*+\)'
@@ -217,17 +223,18 @@ PAT_PSEUDO_CONTAINS = fr'{PAT_PSEUDO_CLASS_SPECIAL}(?P<values>{VALUE}(?:{WSC}*+,
 
 # Regular expressions
 # CSS escape pattern
-RE_CSS_ESC = re.compile(fr'(?:(\\[a-f0-9]{{1,6}}+{WSC}?+)|(\\[^\r\n\f])|(\\\Z))', re.I)
-RE_CSS_STR_ESC = re.compile(fr'(?:(\\[a-f0-9]{{1,6}}+{WS}?+)|(\\[^\r\n\f])|(\\\Z)|(\\{NEWLINE}))', re.I)
+RE_CSS_ESC = re.compile(fr'(?:(\\[a-fA-F0-9]{{1,6}}+{WS}?+)|(\\[^\r\n\f])|(\\\Z))')
+RE_CSS_STR_ESC = re.compile(fr'(?:(\\[a-fA-F0-9]{{1,6}}+{WS}?+)|(\\[^\r\n\f])|(\\\Z)|(\\{NEWLINE}))')
 # Pattern to break up `nth` specifiers
-RE_NTH = re.compile(fr'(?P<s1>[-+])?+(?P<a>[0-9]++n?+|n)(?:(?<=n){WSC}*+(?P<s2>[-+]){WSC}*+(?P<b>[0-9]++))?+', re.I)
+RE_NTH = re.compile(fr'(?P<s1>[-+])?+(?P<a>[0-9]++[nN]?+|[nN])(?:(?<=[nN]){WSC}*+(?P<s2>[-+]){WSC}*+(?P<b>[0-9]++))?+')
 # Pattern to iterate multiple values.
-RE_VALUES = re.compile(fr'(?:(?P<value>{VALUE})|(?P<split>{WSC}*+,{WSC}*+))', re.I | re.X)
+RE_VALUES = re.compile(fr'(?:(?P<value>{VALUE})|(?P<split>{WSC}*+,{WSC}*+))', re.X)
 # Whitespace checks
 RE_WS = re.compile(WS)
 RE_CUSTOM = re.compile(fr'^{PAT_PSEUDO_CLASS_CUSTOM}\Z', re.X)
-RE_PSEUDO_CLASS_SPECIAL = re.compile(PAT_PSEUDO_CLASS_SPECIAL, re.I | re.X | re.U)
-RE_PSEUDO_IGNORE = re.compile(PAT_PSEUDO_CLASS, re.X | re.I | re.U)
+RE_PSEUDO_CLASS_SPECIAL = re.compile(PAT_PSEUDO_CLASS_SPECIAL, re.X)
+RE_PSEUDO_IGNORE = re.compile(PAT_PSEUDO_CLASS, re.X)
+RE_PSEUDO_NAME = re.compile(fr'^:{IDENTIFIER}\Z', re.X)
 
 QUOTED = ("'", '"')
 
@@ -251,6 +258,7 @@ FLG_PLACEHOLDER_SHOWN = 0x200
 FLG_FORGIVE = 0x400
 FLG_EDITABLE = 0x800
 FLG_CHECKED = 0x1000
+FLG_DISABLED = 0x2000
 
 # Maximum cached patterns to store
 _MAXCACHE = 500
@@ -324,6 +332,40 @@ def css_unescape(content: str) -> str:
     )
 
 
+def normalize_name(name: str) -> str:
+    r"""
+    Normalize a name the way the parser compares it.
+
+    A null becomes `U+FFFD`, CSS escapes are resolved, and only ASCII letters are lowered. This is the only place
+    this is done, so pseudo-class names in a selector, custom selector names and `ignore` names always agree.
+    It must be applied exactly once to a name, as resolving escapes again can change it: `\5c 61` is `\61`
+    once resolved, and `a` if resolved again.
+    """
+
+    # Most names have neither an escape nor a null, so skip resolving them.
+    if '\\' in name or '\x00' in name:
+        name = css_unescape(name.replace('\x00', '\ufffd'))
+    return util.ascii_lower(name)
+
+
+def normalize_pseudo_names(names: Iterable[str]) -> frozenset[str]:
+    """
+    Normalize the pseudo-class names given to `ignore`.
+
+    A name that is not a pseudo-class name, such as `has` or `:has()`, could never match, so it would silently
+    ignore nothing. As `ignore` is meant to guard against untrusted selectors, raise instead.
+    """
+
+    normalized = set()
+    for name in names:
+        if not isinstance(name, str):
+            raise TypeError(f"'ignore' names must be strings, not {type(name)}")
+        if RE_PSEUDO_NAME.match(name.replace('\x00', '\ufffd')) is None:
+            raise ValueError(f"'{name}' is not a pseudo-class name, such as ':has'")
+        normalized.add(normalize_name(name))
+    return frozenset(normalized)
+
+
 def escape(ident: str) -> str:
     """Escape identifier."""
 
@@ -375,7 +417,7 @@ class SelectorPattern:
 
         with RE_LOCK:
             if self._re_pattern is None:
-                self._re_pattern = re.compile(self.pattern, re.I | re.X | re.U)
+                self._re_pattern = re.compile(self.pattern, re.X)
         return self._re_pattern
 
     def match(self, selector: str, index: int, flags: int) -> tuple[str | None, Match[str]] | None:
@@ -429,7 +471,7 @@ class SpecialPseudoPattern(SelectorPattern):
 
         m = RE_PSEUDO_CLASS_SPECIAL.match(selector, index)
         if m:
-            pattern = self.patterns.get(util.ascii_lower(css_unescape(m.group('name'))))
+            pattern = self.patterns.get(normalize_name(m.group('name')))
             if pattern:
                 return pattern.match(selector, index, flags)
         return None
@@ -475,7 +517,8 @@ class _Selector:
                 tuple(self.selectors),
                 relation,
                 self.rel_type,
-                tuple(self.contains),
+                # Check own text, which is cheap, before text that needs the descendants.
+                tuple(sorted(self.contains, key=lambda c: not c.own)),
                 tuple(self.lang),
                 self.flags
             )
@@ -557,6 +600,7 @@ class _SelectorContext:
         self.is_forgive = bool(flags & FLG_FORGIVE)
         self.is_editable = bool(flags & FLG_EDITABLE)
         self.is_checked = bool(flags & FLG_CHECKED)
+        self.is_disabled = bool(flags & FLG_DISABLED)
 
         # The algorithm for relative selectors require an initial selector in the selector list
         if self.is_relative:
@@ -567,7 +611,8 @@ class _SelectorContext:
 
         for name in (
             'is_pseudo', 'is_open', 'is_relative', 'is_not', 'is_html', 'is_default', 'is_indeterminate',
-            'is_in_range', 'is_out_of_range', 'is_placeholder_shown', 'is_forgive', 'is_editable', 'is_checked'
+            'is_in_range', 'is_out_of_range', 'is_placeholder_shown', 'is_forgive', 'is_editable', 'is_checked',
+            'is_disabled'
         ):
             if getattr(self, name):
                 print(f'    {name}: True')
@@ -601,35 +646,46 @@ class PseudoSelectorMap(UserDict[str, CSSPattern | ct.SelectorList]):
         return value
 
 
+# `type` is an enumerated attribute, so its keywords are matched without case sensitivity in XHTML too, where attribute
+# values are otherwise case sensitive. The patterns below compare it with the `i` flag for that reason:
+# https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#enumerated-attribute
+#
 # An `input` is in the Text state when its `type` is missing, `text`, or not one of
 # the other keywords, so an invalid value like `type="foo"` is a text input:
 # https://html.spec.whatwg.org/multipage/input.html#attr-input-type
 INPUT_TEXT_STATE = (
-    ':not([type=hidden], [type=search], [type=tel], [type=url], [type=email], [type=password], '
-    '[type=date], [type=month], [type=week], [type=time], [type=datetime-local], [type=number], '
-    '[type=range], [type=color], [type=checkbox], [type=radio], [type=file], [type=submit], '
-    '[type=image], [type=reset], [type=button])'
+    ':not([type=hidden i], [type=search i], [type=tel i], [type=url i], [type=email i], [type=password i], '
+    '[type=date i], [type=month i], [type=week i], [type=time i], [type=datetime-local i], [type=number i], '
+    '[type=range i], [type=color i], [type=checkbox i], [type=radio i], [type=file i], [type=submit i], '
+    '[type=image i], [type=reset i], [type=button i])'
 )
 
-# CSS pattern for `:link` and `:any-link`
-CSS_LINK = CSSPattern('html|*:is(a, area)[href]', FLG_PSEUDO | FLG_HTML)
+# CSS pattern for `:link` and `:any-link`.
+# An SVG `a` is a hyperlink too, and SVG 2 still accepts the older `xlink:href` on it.
+CSS_LINK = CSSPattern(
+    '''
+    html|*:is(a, area)[href],
+    svg|a:is([href], [xlink|href])
+    ''',
+    FLG_PSEUDO | FLG_HTML
+)
 # CSS pattern for `:checked`
 CSS_CHECKED = CSSPattern(
     '''
-    html|input[type=checkbox][checked],
+    html|input[type=checkbox i][checked],
 
     /*
     This pattern must be at the end.
     Special logic is applied to the last selector.
     */
-    html|*:is(input[type=radio][checked], option)
+    html|*:is(input[type=radio i][checked], option)
     ''',
     FLG_PSEUDO | FLG_HTML | FLG_CHECKED
 )
 # CSS pattern for `:default`
 CSS_DEFAULT = CSSPattern(
     '''
-    html|*:is(input[type=checkbox], input[type=radio])[checked],
+    html|*:is(input[type=checkbox i], input[type=radio i])[checked],
     html|option[selected],
 
     /*
@@ -637,8 +693,8 @@ CSS_DEFAULT = CSSPattern(
     Special logic is applied to the last selector.
     */
     html|*:is(
-        button:is([type=submit], :not([type=button], [type=reset], [commandfor], [command])),
-        input:is([type=submit], [type=image])
+        button:is([type=submit i], :not([type=button i], [type=reset i], [commandfor], [command])),
+        input:is([type=submit i], [type=image i])
     )
     ''',
     FLG_PSEUDO | FLG_HTML | FLG_DEFAULT
@@ -646,15 +702,15 @@ CSS_DEFAULT = CSSPattern(
 # CSS pattern for `:indeterminate`
 CSS_INDETERMINATE = CSSPattern(
     '''
-    html|input[type="checkbox"][indeterminate],
-    html|input[type="radio"]:is(:not([name]), [name=""]):not([checked]),
+    html|input[type="checkbox" i][indeterminate],
+    html|input[type="radio" i]:is(:not([name]), [name=""]):not([checked]),
     html|progress:not([value]),
 
     /*
     This pattern must be at the end.
     Special logic is applied to the last selector.
     */
-    html|input[type="radio"][name]:not([name='']):not([checked])
+    html|input[type="radio" i][name]:not([name='']):not([checked])
     ''',
     FLG_PSEUDO | FLG_HTML | FLG_INDETERMINATE
 )
@@ -662,17 +718,17 @@ CSS_INDETERMINATE = CSSPattern(
 CSS_DISABLED = CSSPattern(
     '''
     html|*:is(input, button, select, textarea, fieldset, optgroup, option, fieldset)[disabled],
-    html|optgroup[disabled] > html|option,
     html|fieldset[disabled] > html|*:is(input, button, select, textarea, fieldset),
     html|fieldset[disabled] >
         html|*:not(legend:nth-of-type(1)) html|*:is(input, button, select, textarea, fieldset),
-    html|*:is(
-        html|select[disabled],
-        html|fieldset[disabled] > html|select,
-        html|fieldset[disabled] > html|*:not(legend:nth-of-type(1)) html|select
-    ) html|*:is(optgroup, option)
+
+    /*
+    This pattern must be at the end.
+    Special logic is applied to the last selector.
+    */
+    html|*:is(optgroup, option)
     ''',
-    FLG_PSEUDO | FLG_HTML
+    FLG_PSEUDO | FLG_HTML | FLG_DISABLED
 )
 # CSS pattern for `:enabled`
 CSS_ENABLED = CSSPattern(
@@ -684,7 +740,7 @@ CSS_ENABLED = CSSPattern(
 # CSS pattern for `:required`
 # The `required` attribute does not apply to `input` elements of these types.
 INPUT_REQUIRED_NOT_APPLIES = (
-    '[type=hidden], [type=range], [type=color], [type=submit], [type=image], [type=reset], [type=button]'
+    '[type=hidden i], [type=range i], [type=color i], [type=submit i], [type=image i], [type=reset i], [type=button i]'
 )
 CSS_REQUIRED = CSSPattern(
     f'''
@@ -707,15 +763,15 @@ CSS_PLACEHOLDER_SHOWN = CSSPattern(
     html|*:is(
         input:is(
             {INPUT_TEXT_STATE},
-            [type=search],
-            [type=url],
-            [type=tel],
-            [type=email],
-            [type=password],
-            [type=number]
+            [type=search i],
+            [type=url i],
+            [type=tel i],
+            [type=email i],
+            [type=password i],
+            [type=number i]
         ),
         textarea
-    )[placeholder]:not([placeholder=''])
+    )[placeholder]
     ''',
     FLG_PSEUDO | FLG_HTML | FLG_PLACEHOLDER_SHOWN
 )
@@ -726,17 +782,17 @@ CSS_READ_WRITE = CSSPattern(
         textarea,
         input:is(
             {INPUT_TEXT_STATE},
-            [type=search],
-            [type=url],
-            [type=tel],
-            [type=email],
-            [type=number],
-            [type=password],
-            [type=date],
-            [type=datetime-local],
-            [type=month],
-            [type=time],
-            [type=week]
+            [type=search i],
+            [type=url i],
+            [type=tel i],
+            [type=email i],
+            [type=number i],
+            [type=password i],
+            [type=date i],
+            [type=datetime-local i],
+            [type=month i],
+            [type=time i],
+            [type=week i]
         )
     ):not([readonly], :disabled),
     html|*:not(input, textarea, [contenteditable="false" i])
@@ -758,17 +814,17 @@ CSS_READ_ONLY = CSSPattern('html|*:not(:read-write)', FLG_PSEUDO | FLG_HTML)
 RANGE_INPUT = """
     html|input:is(
         :is(
-            [type="date"],
-            [type="month"],
-            [type="week"],
-            [type="time"],
-            [type="datetime-local"],
-            [type="number"]
+            [type="date" i],
+            [type="month" i],
+            [type="week" i],
+            [type="time" i],
+            [type="datetime-local" i],
+            [type="number" i]
         ):is(
             [min],
             [max]
         ),
-        [type="range"]
+        [type="range" i]
     ):not(:disabled, [readonly], html|datalist html|*)
 """
 # CSS pattern for `:in-range`
@@ -855,7 +911,7 @@ class CSSParser:
         self.custom = custom
         # Names are compared as the parser recognizes pseudo-classes: with CSS escapes resolved and ASCII letters in
         # lowercase. Otherwise, writing a name with an escape, such as `:h\61 s()`, would get past it.
-        self.ignore = frozenset([] if ignore is None else (util.ascii_lower(css_unescape(name)) for name in ignore))
+        self.ignore = frozenset() if ignore is None else normalize_pseudo_names(ignore)
         self.count = 0
         self.maxsel = max_selectors
 
@@ -959,7 +1015,7 @@ class CSSParser:
         set it to `None` in the dictionary so we can avoid an infinite loop.
         """
 
-        pseudo = util.ascii_lower(css_unescape(m.group('name')))
+        pseudo = normalize_name(m.group('name'))
         selector = self.custom.get(pseudo) if self.custom is not None else None
         if selector is None:
             raise SelectorSyntaxError(
@@ -988,7 +1044,7 @@ class CSSParser:
 
         context = None
         complex_pseudo = False
-        pseudo = util.ascii_lower(css_unescape(m.group('name')))
+        pseudo = normalize_name(m.group('name'))
         if m.group('open'):
             complex_pseudo = True
         if complex_pseudo and pseudo in PSEUDO_COMPLEX:
@@ -1071,7 +1127,7 @@ class CSSParser:
             postfix = '_child'
         else:
             postfix = '_type'
-        mdict['name'] = util.ascii_lower(css_unescape(mdict['name']))
+        mdict['name'] = normalize_name(mdict['name'])
         content = util.ascii_lower(cast(str, mdict.get('nth' + postfix)))
         if content == 'even':
             # 2n
@@ -1290,7 +1346,7 @@ class CSSParser:
     def parse_pseudo_contains(self, sel: _Selector, m: Match[str], has_selector: bool) -> bool:
         """Parse contains."""
 
-        pseudo = util.ascii_lower(css_unescape(m.group('name')))
+        pseudo = normalize_name(m.group('name'))
         if pseudo == ":contains":
             warnings.warn(  # noqa: B028
                 "The pseudo class ':contains' is deprecated, ':-soup-contains' should be used moving forward.",
@@ -1358,7 +1414,7 @@ class CSSParser:
             # Handle parts
             if self.ignore:
                 mi = RE_PSEUDO_IGNORE.match(m.group(0))
-                if mi is not None and util.ascii_lower(css_unescape(mi.group('name'))) in self.ignore:
+                if mi is not None and normalize_name(mi.group('name')) in self.ignore:
                     raise SelectorSyntaxError(
                         f"The selector '{mi.group('name')}' at position {m.start(0)}, has been disallowed",
                         self.pattern,
@@ -1501,6 +1557,8 @@ class CSSParser:
             selectors[-1].flags = ct.SEL_EDITABLE
         if ctx.is_checked:
             selectors[-1].flags = ct.SEL_CHECKED
+        if ctx.is_disabled:
+            selectors[-1].flags = ct.SEL_DISABLED
 
         # Return selector list
         return ct.SelectorList([s.freeze() for s in selectors], ctx.is_not, ctx.is_html, self.count - ctx.count)
