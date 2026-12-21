@@ -49,6 +49,10 @@ if TYPE_CHECKING:  # pragma: no cover
 NS_XHTML = 'http://www.w3.org/1999/xhtml'
 NS_XML = 'http://www.w3.org/XML/1998/namespace'
 NS_SVG = 'http://www.w3.org/2000/svg'
+NS_XLINK = 'http://www.w3.org/1999/xlink'
+
+# Namespaces of the internal selector lists that use the HTML flag.
+INTERNAL_NAMESPACES: dict[str, str] = {'html': NS_XHTML, 'svg': NS_SVG, 'xlink': NS_XLINK}
 
 # Hyphenated names that HTML reserves and does not allow as custom element names.
 RESERVED_CUSTOM_ELEMENT_NAMES = frozenset((
@@ -73,6 +77,11 @@ AUTO_DIR_IGNORED_ELEMENTS = frozenset(('bdi', 'script', 'style', 'textarea'))
 
 DIR_FLAGS = ct.SEL_DIR_LTR | ct.SEL_DIR_RTL
 RANGES = ct.SEL_IN_RANGE | ct.SEL_OUT_OF_RANGE
+
+# Steps of the search for what disables an `option` or `optgroup`
+DISABLED_OPTION = 0
+DISABLED_GROUP = 1
+DISABLED_FIELDSET = 2
 
 DIR_MAP = {
     'ltr': ct.SEL_DIR_LTR,
@@ -515,11 +524,24 @@ class _DocumentNav:
         )
 
     def get_own_text(self, el: bs4.Tag) -> list[str]:
-        """Get Own Text."""
+        """
+        Get the runs of the element's own text, each one the text that no element breaks up.
 
-        return [
-            node for node in self.get_contents(el) if self.is_content_string(node)  # type: ignore[misc]
-        ]
+        A comment, a `doctype` or any other special string is not text, as in `get_text()`, so it does not break a
+        run: the text around it is contiguous. Only an element does, so text it breaks up is never matched across it.
+        """
+
+        runs: list[str] = []
+        run: list[str] = []
+        for node in self.get_contents(el):
+            if self.is_content_string(node):
+                run.append(cast(str, node))
+            elif self.is_tag(node) and run:
+                runs.append(run[0] if len(run) == 1 else ''.join(run))
+                run = []
+        if run:
+            runs.append(run[0] if len(run) == 1 else ''.join(run))
+        return runs
 
 
 class Inputs:
@@ -777,6 +799,7 @@ class CSSMatch(_DocumentNav):
         self.edit_cache: dict[int, bool] = {}
         self.tree_cache: dict[int, bs4.Tag] = {}
         self.select_cache: dict[int, bs4.Tag | None] = {}
+        self.disabled_cache: dict[int, bool] = {}
         self.index_cache: dict[int, dict[int, int]] = {}
         self.form_cache: dict[int, TreeForms] = {}
         self.option_cache: dict[int, dict[int, bool]] = {}
@@ -825,6 +848,7 @@ class CSSMatch(_DocumentNav):
         self.edit_cache.clear()
         self.tree_cache.clear()
         self.select_cache.clear()
+        self.disabled_cache.clear()
         self.index_cache.clear()
         self.form_cache.clear()
         self.option_cache.clear()
@@ -1640,6 +1664,7 @@ class CSSMatch(_DocumentNav):
         for sel in selectors:
             if not (yield el, sel):
                 match = False
+                break
         return match
 
     def contains_text(self, el: bs4.Tag, contain_list: ct.SelectorContains) -> bool:
@@ -1758,10 +1783,11 @@ class CSSMatch(_DocumentNav):
                             break
             if not found:
                 match = False
+                break
         return match
 
     def get_tree(self, el: bs4.Tag) -> bs4.Tag:
-        """Get the top of the tree that an element is in: its document or `template`."""
+        """Get the document, `template`, or detached element at the top of the tree."""
 
         # Every element visited shares the top of the tree, so cache it to avoid walking the same ancestors again.
         visited: list[int] = []
@@ -1804,7 +1830,7 @@ class CSSMatch(_DocumentNav):
 
         A form owner is the form that the `form` attribute refers to, if there is one, otherwise the nearest
         ancestor form. The attribute is only used by elements connected to a document, which the contents of
-        a `template` are not. A `template` holds its own tree, so it is not entered.
+        a `template` and elements in a detached tree are not. A `template` holds its own tree, so it is not entered.
 
         This requires a pass through the whole tree as the `form` attribute can refer to any form, so it is
         cached instead of searching the tree again for every element.
@@ -1825,9 +1851,12 @@ class CSSMatch(_DocumentNav):
         controls: list[tuple[bs4.Tag, bs4.Tag | None]] = []
         closed: set[int] = set()
         nesting = self.is_xml or self.is_template(tree)
-        stack: list[tuple[bs4.Tag | None, bs4.Tag | None]] = [
-            (el, None) for el in self.get_children(tree, reverse=True, tags=True, template_contents=True)
-        ]
+        # A detached element can itself be a form or a control, so visit it as well as its children.
+        roots = (
+            self.get_children(tree, reverse=True, tags=True, template_contents=True)
+            if self.is_doc(tree) or self.is_template(tree) else (tree,)
+        )
+        stack: list[tuple[bs4.Tag | None, bs4.Tag | None]] = [(el, None) for el in roots]
         while stack:
             el, form = stack.pop()
 
@@ -1852,7 +1881,7 @@ class CSSMatch(_DocumentNav):
             stack.extend((child, form) for child in self.get_tag_children(el, reverse=True))
 
         forms = TreeForms({}, {}, {})
-        connected = not self.is_template(tree)
+        connected = self.is_doc(tree)
         for el, form in controls:
             form_id = self.get_attribute_by_name(el, 'form')
             if connected and form_id is not None:
@@ -1904,6 +1933,9 @@ class CSSMatch(_DocumentNav):
         A radio button that is checked unchecks the others in its group when it is added to a document, so
         only the last one is left checked. The contents of a `template` are never added to a document,
         so all of them stay checked.
+
+        Whether a detached tree was ever in a document is unknown, so it is treated as if it had been, with
+        the groups found from the tree as it is now.
         """
 
         if not self.get_attribute_by_name(el, 'name'):
@@ -1994,6 +2026,86 @@ class CSSMatch(_DocumentNav):
         selected = self.get_options(parent).get(id(el)) if parent is not None else None
         return self.get_attribute_by_name(el, 'selected') is not None if selected is None else selected
 
+    def match_disabled_option(self, el: bs4.Tag) -> bool:
+        """
+        Match an `option` or `optgroup` that the nearest `optgroup` or `select` it is in disables.
+
+        An `option` is in the nearest `optgroup` above it, even through a wrapper like a `div`, and both are in the
+        nearest `select`. A `select`, `hr`, or `datalist` ends the search. In XML, so does an `option` above either
+        of them, or an `optgroup` above an `optgroup` or above the nearest `optgroup` of an `option`. Elsewhere, a
+        nested `option` or `optgroup` can only have come from a parser that doesn't follow the HTML specification,
+        so it is treated as a sibling, as when finding the options of a `select`.
+
+        A `select` without a `disabled` attribute is still disabled by a disabled `fieldset` it is in, unless it is
+        in the first `legend` of that `fieldset`, so the search goes on above the `select` to look for one.
+
+        The search is done in steps: looking for the nearest `optgroup` of an `option`, looking for the `select`
+        past it (where an `optgroup` starts), and looking for a disabled `fieldset` past the `select`. Where the
+        search goes from an element depends only on the element and the step, and searches that share ancestors
+        share the rest of the search, so the result is cached for each element and step.
+
+        https://html.spec.whatwg.org/multipage/form-elements.html#concept-option-disabled
+        https://html.spec.whatwg.org/multipage/semantics-other.html#concept-element-disabled
+        """
+
+        step = DISABLED_OPTION if self.get_tag(el) == 'option' else DISABLED_GROUP
+        disabled = False
+        visited: list[int] = []
+        node = el
+        parent = self.get_parent(node)
+        # No other search goes through the element itself, so only its ancestors are cached.
+        while parent is not None:
+            name = self.get_tag(parent) if self.is_html_tag(parent) else None
+            if step == DISABLED_FIELDSET:
+                if (
+                    name == 'fieldset' and self.get_attribute_by_name(parent, 'disabled') is not None and
+                    not self.is_first_legend(node)
+                ):
+                    disabled = True
+                    break
+            elif name == 'select':
+                if self.get_attribute_by_name(parent, 'disabled') is not None:
+                    disabled = True
+                    break
+                step = DISABLED_FIELDSET
+            elif name in ('hr', 'datalist'):
+                break
+            elif name == 'optgroup' and step == DISABLED_OPTION:
+                if self.get_attribute_by_name(parent, 'disabled') is not None:
+                    disabled = True
+                    break
+                step = DISABLED_GROUP
+            elif name in ('option', 'optgroup') and self.is_xml:
+                break
+            node = parent
+            key = id(node) << 2 | step
+            if key in self.disabled_cache:
+                disabled = self.disabled_cache[key]
+                break
+            visited.append(key)
+            parent = self.get_parent(node)
+
+        if self.enable_cache:
+            for key in visited:
+                self.disabled_cache[key] = disabled
+        return disabled
+
+    def is_first_legend(self, el: bs4.Tag) -> bool:
+        """
+        Check if an element is the first `legend` among its siblings.
+
+        Search back only to the previous `legend`, so checking every `legend` of a parent takes linear time.
+        """
+
+        if self.get_tag(el) != 'legend' or not self.is_html_tag(el):
+            return False
+        sibling = self.get_previous_tag(el)
+        while sibling is not None:
+            if self.get_tag(sibling) == 'legend' and self.is_html_tag(sibling):
+                return False
+            sibling = self.get_previous_tag(sibling)
+        return True
+
     def match_lang(self, el: bs4.Tag, langs: tuple[ct.SelectorLang, ...]) -> bool:
         """Match languages."""
 
@@ -2063,25 +2175,23 @@ class CSSMatch(_DocumentNav):
             if key in self.lang_cache:
                 return self.lang_cache[key]
             visited.append(key)
-            has_html_ns = self.has_html_ns(parent)
-            # SVG elements also use a `lang` attribute in no namespace, but `xml:lang` takes precedence.
-            has_svg_ns = has_ns and getattr(parent, 'namespace', None) == NS_SVG
-            svg_lang = None
+            # A `lang` attribute in the XML namespace (`xml:lang`) sets the language of any element, including HTML
+            # elements in XHTML, and takes precedence over a `lang` attribute in no namespace, which only HTML and
+            # SVG elements use.
+            uses_lang = self.get_tag_ns(parent) in (NS_XHTML, NS_SVG)
+            lang = None
             for k, v in self.iter_attributes(parent):
                 attr_ns, attr = self.split_namespace(parent, k)
                 if (
-                    ((not has_ns or has_html_ns) and (self.lower(k) if not self.is_xml else k) == 'lang') or
-                    (
-                        has_ns and not has_html_ns and attr_ns == NS_XML and
-                        (self.lower(attr) if not self.is_xml and attr is not None else attr) == 'lang'
-                    )
+                    has_ns and attr_ns == NS_XML and
+                    (self.lower(attr) if not self.is_xml and attr is not None else attr) == 'lang'
                 ):
                     found_lang = v
                     break
-                if has_svg_ns and attr_ns is None and (self.lower(k) if not self.is_xml else k) == 'lang':
-                    svg_lang = v
+                if uses_lang and attr_ns is None and (self.lower(k) if not self.is_xml else k) == 'lang':
+                    lang = v
             if found_lang is None:
-                found_lang = svg_lang
+                found_lang = lang
             last = parent
             parent = self.get_parent(parent)
 
@@ -2328,11 +2438,14 @@ class CSSMatch(_DocumentNav):
         """
         Match placeholder shown according to HTML spec.
 
-        - text area should be checked if they have content. A single newline does not count as content.
+        - text area should be checked if they have content. A single newline does not count as content,
+          as an HTML parser drops a newline right after the start tag. XML keeps it, so there it counts.
         - An input's value is sanitized first, and the placeholder is shown when the result is
           empty. Text-like inputs drop line breaks, `url` and `email` inputs also drop leading and
           trailing whitespace, and a `number` input empties a value that is not a valid
-          floating-point number, so `value="abc"` still shows the placeholder.
+          floating-point number, so `value="abc"` still shows the placeholder. A `number` input
+          does not drop line breaks, so a value with one, such as `value="7&#10;"`, is not valid and
+          is emptied.
 
         https://html.spec.whatwg.org/multipage/input.html#value-sanitization-algorithm
 
@@ -2350,15 +2463,21 @@ class CSSMatch(_DocumentNav):
         if name == 'input':
             itype = self.get_attribute_keyword(el, 'type')
             value = cast(str, self.get_attribute_by_name(el, 'value', ''))
+            if itype == 'number':
+                return Inputs.parse_value(itype, value) is None
             value = value.replace('\r', '').replace('\n', '')
             if itype in ('url', 'email'):
                 value = value.strip(' \t\f')
-            elif itype == 'number' and Inputs.parse_value(itype, value) is None:
-                value = ''
             return value == ''
 
-        # This is checked for every element before the rest of the pattern, so only get the text of a `textarea`.
-        return name == 'textarea' and self.get_text(el) in ('', '\n')
+        # This is checked for every element with a `placeholder` before the type is, so only get the text of a
+        # `textarea`.
+        # The value of a `textarea` is its child text content, which does not include the text of child elements.
+        # XHTML can nest a `textarea`, so getting the text of all descendants would also take quadratic time.
+        if name != 'textarea':
+            return False
+        text = ''.join(self.get_own_text(el))
+        return text == '' or (text == '\n' and not self.is_xml)
 
     def match_editable(self, el: bs4.Tag) -> bool:
         """
@@ -2441,7 +2560,7 @@ class CSSMatch(_DocumentNav):
         # Internal selector lists that use the HTML flag, will automatically get the `html` namespace.
         if is_html:
             namespaces = self.namespaces
-            self.namespaces = {'html': NS_XHTML}
+            self.namespaces = INTERNAL_NAMESPACES
 
         if not is_html or self.is_html:
             for selector in selectors:
@@ -2449,28 +2568,16 @@ class CSSMatch(_DocumentNav):
                 # We have a un-matchable situation (like `:focus` as you can focus an element in this environment)
                 if selector is ct.Null:
                     continue
+                # Checks are ordered so the cheap ones that most often rule an element out come first, and those
+                # that walk the tree or evaluate nested selectors come last.
                 # Verify tag matches
                 if not self.match_tag(el, selector.tag):
-                    continue
-                # Verify tag is defined
-                if selector.flags & ct.SEL_DEFINED and not self.match_defined(el):
-                    continue
-                # Verify element is root
-                if selector.flags & ct.SEL_ROOT and not self.match_root(el):
                     continue
                 # Verify element is scope
                 if selector.flags & ct.SEL_SCOPE and not self.match_scope(el):
                     continue
-                # Verify element has placeholder shown
-                if selector.flags & ct.SEL_PLACEHOLDER_SHOWN and not self.match_placeholder_shown(el):
-                    continue
-                # Verify element is an editing host or editable
-                if selector.flags & ct.SEL_EDITABLE and not self.match_editable(el):
-                    continue
-                # Verify `nth` matches
-                if selector.nth and not (yield from self.match_nth(el, selector.nth)):
-                    continue
-                if selector.flags & ct.SEL_EMPTY and not self.match_empty(el):
+                # Verify element is root
+                if selector.flags & ct.SEL_ROOT and not self.match_root(el):
                     continue
                 # Verify id matches
                 if selector.ids and not self.match_id(el, selector.ids):
@@ -2481,11 +2588,25 @@ class CSSMatch(_DocumentNav):
                 # Verify attribute(s) match
                 if not self.match_attributes(el, selector.attributes):
                     continue
+                # Verify element has placeholder shown
+                if selector.flags & ct.SEL_PLACEHOLDER_SHOWN and not self.match_placeholder_shown(el):
+                    continue
                 # Verify ranges
                 if selector.flags & RANGES and not self.match_range(el, selector.flags & RANGES):
                     continue
+                if selector.flags & ct.SEL_EMPTY and not self.match_empty(el):
+                    continue
+                # Verify tag is defined
+                if selector.flags & ct.SEL_DEFINED and not self.match_defined(el):
+                    continue
+                # Verify `nth` matches
+                if selector.nth and not (yield from self.match_nth(el, selector.nth)):
+                    continue
                 # Verify language patterns
                 if selector.lang and not self.match_lang(el, selector.lang):
+                    continue
+                # Verify element is an editing host or editable
+                if selector.flags & ct.SEL_EDITABLE and not self.match_editable(el):
                     continue
                 # Verify pseudo selector patterns
                 if selector.selectors and not (yield from self.match_subselectors(el, selector.selectors)):
@@ -2505,6 +2626,9 @@ class CSSMatch(_DocumentNav):
                     self.match_checked_option(el) if self.get_tag(el) == 'option' else self.match_checked_radio(el)
                 ):
                     continue
+                # Validate that an ancestor `optgroup` or `select` disables the `option` or `optgroup`.
+                if selector.flags & ct.SEL_DISABLED and not self.match_disabled_option(el):
+                    continue
                 # Validate element directionality
                 if selector.flags & DIR_FLAGS and not self.match_dir(el, selector.flags & DIR_FLAGS):
                     continue
@@ -2520,13 +2644,46 @@ class CSSMatch(_DocumentNav):
 
         yield match
 
+    def get_tag_names(self) -> set[str] | None:
+        """
+        Get the tag names that an element must have one of to match, or `None` if it can have any.
+
+        If any selector names no tag, or the universal one, any element may match. Names are lowered unless the
+        document is XML, where they are compared exactly.
+        """
+
+        names = set()
+        for selector in self.selectors:
+            # A selector that can never match, such as `:focus`, needs no name.
+            if selector is ct.Null:
+                continue
+            tag = selector.tag
+            if tag is None or tag.name == '*':
+                return None
+            names.add(tag.name if self.is_xml else self.lower(tag.name))
+        return names
+
     def select(self, limit: int = 0) -> Iterator[bs4.Tag]:
         """Match all tags under the targeted tag."""
 
         lim = None if limit < 1 else limit
 
+        # When every selector names a tag, most elements can't match, and they can be skipped by their name alone,
+        # which is much cheaper than matching them. In XML, names must match exactly. Elsewhere, as in
+        # `match_tagname()`, a name is only lowered when it has the length of one of the names, so the names cached
+        # are the same ones that matching would cache.
+        names = self.get_tag_names()
+        lengths = set() if names is None or self.is_xml else {len(name) for name in names}
+        lower = self.lower
+
         # Selecting from a `template` is how its contents are reached, but only for that `template`.
         for child in self.get_tag_descendants(self.tag, template_contents=True):
+            if (
+                names is not None and
+                (name := child.name) not in names and
+                (len(name) not in lengths or lower(name) not in names)
+            ):
+                continue
             if self.match(child):
                 yield child
                 if lim is not None:

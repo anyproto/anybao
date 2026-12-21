@@ -6,7 +6,7 @@
     "licenses/about.toml": "6c814523766c0c07dc422085e4a140f08213a120f7412ac4cf513eb74fedc1ce",
     "runtime/Cargo.lock": "f7c2dc8ecd31d26d6c0803afc4d4609fa12010c73ff7c6b74c89447396d4b14f",
     "runtime/Cargo.toml": "ad3cd656708fad83021b06d3fccb4b2357ebc0a3c9ede10482b766fd8f1b1b85",
-    "runtime/guest/VENDORED.md": "4cae1f0796d7f69fd078e3258fe67fbb4960513e111475a61ebbe8558ec498bf"
+    "runtime/guest/VENDORED.md": "9baaa7395c6ba0c8b90de561d32284addaf8ef2a93879c03e59ab6128c264222"
   },
   "notices": {
     "LICENSE": "1d62669bd478dcb823d921d328a11f0ebb03127570452cf1ffe714b93e2c0706",
@@ -41,7 +41,7 @@
     "licenses/kernel/wasi-libc-libc-top-half-musl-COPYRIGHT.txt": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af",
     "licenses/kernel/wasi-libc-tools-wasi-headers-LICENSE.txt": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
     "licenses/kernel/zlib-LICENSE.txt": "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243",
-    "licenses/vendored-python.json": "6ca41a6474687e04d016b93db7e9065ad025b1d83256c3beb4d2bc0d5c40f3f4",
+    "licenses/vendored-python.json": "00ba1621f4431f4d83eb9c325d4df46144ca4f44f55f191256ff49a066cb64b3",
     "runtime/guest/licenses/beautifulsoup4-AUTHORS": "b989238918e1fdac1e46717cb405b63e92497a272413af0d989c1df6c8abcb6f",
     "runtime/guest/licenses/beautifulsoup4-LICENSE": "55b4d8d4b1e5bc86d10efac91b74c87bcb77526b0f5b9edaf8b9cd2adc7397b2",
     "runtime/guest/licenses/markdownify-LICENSE": "fae8b42db142dabf03b0c5c495831a5d11b9649ead0cf0bd4ab4f52294b263be",
