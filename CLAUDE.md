@@ -65,7 +65,8 @@ write lives in the pure crate `runtime/crates/triggers`
 enter it. `runtime/model/spec/triggers.qnt` is the Quint model of that
 machine and of the store around it. A change to a trigger decision
 changes three places together: the machine, the model action, and the
-driver arm in `runtime/model/tests/replay.rs`.
+driver arm in `runtime/model/tests/replay.rs`. The same holds for the
+election rule (ADR-015 §2, `election::Verdict` in the same crate).
 
 ```
 make model-check       # quint: typecheck, scripted tests, simulation, TLC over the bounded models

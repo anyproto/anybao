@@ -6,6 +6,7 @@
 //! (`anyrt`) feeds events in and performs the writes that come back.
 //! The Quint model in `runtime/model/` replays against this crate.
 
+pub mod election;
 pub mod machine;
 
 use serde_json::{json, Value};
