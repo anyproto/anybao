@@ -66,7 +66,7 @@ way.
  "output": ...,                 // structured result (or absent if error)
  "error": {"type": "...", "message": "..."},   // effect failure is data
  "meta": {"t": 1234.5, "durMs": 88, "mocked": false,
-          "class": "read"|"mutate", "usage": {...}}}   // usage: llm tokens etc.
+          "class": "read"|"mutate"}}
 ```
 
 **`seq` is the record's stable ADDRESS, not a replay mechanism**
@@ -334,7 +334,8 @@ boundary so a `run=` argument can name nothing but a run.
 - Debug records and trigger run logs are this same format — one
   inspect/replay toolchain everywhere.
 - Retrospection = filtering a JSONL log (by cell, effect, class, time).
-- Cost accounting falls out of `meta.usage` aggregation.
+- Cost accounting falls out of the `usage` on the `llm.chat` span ends
+  (ADR-006 §8).
 - The tracer-heritage mock debugging keeps working, minus the key
   brittleness.
 
