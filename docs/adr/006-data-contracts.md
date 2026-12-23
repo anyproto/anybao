@@ -629,6 +629,87 @@ such a key. The trigger spec's `{at: <epoch seconds>}` (§4) and the
 other host-authored numbers in `dynamic` datasets are not instants
 and stay numbers. Contract and rationale: ADR-019.
 
+### 8. Run cost (amendment 2026-12-23 — Proposed)
+
+**Why.** `anyrt` prices a run when somebody reads it, from
+`model_pricing.json`, a hand-written table inside the binary. A price
+change needs a runtime release. A row matches as a prefix, so a new
+model takes the price of an older one (`claude-opus-5-6` reads the
+`claude-opus-5` row) and the number looks right. After a price change
+an old run shows a new cost. Four numbers cannot hold a price step by
+prompt size. This section replaces that table.
+
+**8.1 The cost is recorded with the call.** `llm@v1` adds `cost` to
+the reply's `usage`, so it lands on the `llm.chat` span end:
+
+```python
+usage["cost"] = {
+  "usd":    0.0123,       # None when source is "unknown"
+  "source": "provider",   # "provider" | "estimate" | "unknown"
+  "prices": "2026-12-23", # estimate only: the check date of the row used
+}
+```
+
+- `provider` — the response carried a cost. A backend declares the
+  field it reads (OpenRouter: `usage.cost`, sent on every response);
+  no field is guessed. A call on the user's own provider key through
+  OpenRouter (`is_byok`) is `unknown` until its meaning is verified.
+- `estimate` — tokens × a price row (8.2). Most providers return
+  tokens only, so an exact number does not exist for them.
+- `unknown` — no price row, a subscription or a local server (no price
+  per token), or `usage.missing`. Never the price of a related model,
+  never zero.
+
+An attempt that failed before its usage arrived is not counted.
+
+**8.2 Price rows are data in the agent repo.** One program,
+`prices@v1`, holds only the table; `llm@v1` reads it through `use()`.
+A new price ships with an `_agent` deploy, without a new `anyrt`.
+
+```python
+{"backend": "anthropic", "model": "claude-haiku-5-5",
+ "in": 0.10, "out": 0.50, "cacheRead": 0.01, "cacheWrite": 0.125,
+ "steps": [{"over": 100000, "in": 0.50, "out": 2.50,
+            "cacheRead": 0.05, "cacheWrite": 0.625}],
+ "source": "models.dev", "checked": "2026-12-23"}
+```
+
+- USD per million tokens. A row matches on the backend and the EXACT
+  model id, with an optional date suffix (`-20260301`). No prefixes.
+- `steps`: when the prompt (`in + cacheRead + cacheWrite`) is over the
+  limit, the step's prices apply to the whole call.
+- The same model on another backend is another row: the price belongs
+  to who bills it.
+
+**8.3 Readers add, they do not price.** `price_for` and
+`model_pricing.json` are removed. `--stats`, `effects.stats`,
+`agent_runs.costUsd` and `agent_turns.llm.costUsd` (unpopulated until
+now, §1) sum the recorded costs. `costUsd` keeps its shape, a number or
+null. Beside it, `costSource` is the weakest source in the sum, and
+`costUnknownCalls` counts the calls left out. The table shows an
+estimate as `~0.0123` and marks a sum with unknown calls. A trace from
+before this amendment has no cost and shows `-`; it is not priced
+later.
+
+**8.4 Drift.** A nightly workflow compares the rows with public price
+lists, in the way `model-nightly` works:
+
+- models.dev is the main source, LiteLLM's list the second opinion.
+  OpenRouter's own list is used for `openrouter` rows only.
+- A changed price opens ONE pull request that edits the rows; while it
+  is open, new changes update it. A person merges it. The lists
+  disagree in practice (2026-12-23: Gemini 3.7 Flash is 1.50 / 7.50 on
+  models.dev, 0.75 / 3.75 on the other two), so the pull request marks
+  such a row and does not choose.
+- A list that cannot be read, or a row that no list has, fails the
+  workflow. It is not reported as "no change".
+- Nothing fetches prices at run time: that would add a third party to
+  every install, and nobody would review the change.
+
+**8.5 Limits.** An estimate can be late: a new price reaches a user
+with the next deploy, and runs before that keep the old one. It covers
+model tokens only, not a provider's search or tool fees.
+
 ## Consequences
 
 - History scales: token-budgeted window over hierarchical chunks = all
