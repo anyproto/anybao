@@ -1,4 +1,4 @@
-.PHONY: api-drift kernel runtime runtime-check test test-runtime test-integration lint licenses-check vendored-check schemas schemas-check model-check test-model
+.PHONY: api-drift kernel runtime runtime-check test test-runtime test-integration lint licenses-check vendored-check price-check schemas schemas-check model-check test-model
 
 # Componentized CPython guest (runtime/guest + runtime/wit -> bin/kernel.wasm).
 # ~1.4s build; the guest tests need it. Artifact is gitignored.
@@ -97,3 +97,8 @@ licenses-check:
 # advisories (network); CI runs it on pull requests and before a release
 vendored-check:
 	uv run --locked python tools/check_vendored.py
+
+# the model price rows vs models.dev and LiteLLM's list (network); CI
+# runs it on pull requests, not required
+price-check:
+	uv run --locked python tools/check_prices.py

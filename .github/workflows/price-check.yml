@@ -1,0 +1,31 @@
+name: price-check
+
+# The model prices bao estimates costs from (prices@v1) against two
+# public price lists (ADR-006 §8.4).
+#
+# This check is NOT required: red means a provider changed a price, or a
+# list could not be read, usually not because of this pull request. It
+# does not block the merge; keep it out of the branch protection's
+# required checks. A list that disagrees alone is a warning only.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  prices:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.1.0
+        with:
+          python-version: "3.14"
+          enable-cache: true
+      - name: check
+        id: check
+        run: uv run --locked python tools/check_prices.py --report report.md
+      - name: summary
+        if: always() && steps.check.outcome != 'skipped'
+        run: cat report.md >> "$GITHUB_STEP_SUMMARY"
