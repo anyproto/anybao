@@ -476,6 +476,69 @@ repeat the same bad item until the breaker trips. (b) A caller that
 wants ONE object (`memory`, `reflection`, `evolution`, `deepResearch`)
 and gets several takes the first that fits its schema.
 
+**1.9 The Responses API (amendment 2026-12-23 — Proposed).**
+
+*Why.* The newest OpenAI models do not run the loop on
+`/chat/completions`: GPT-6.1 Terra takes tools only on the Responses
+API, and GPT-6 Sol and Luna take tools there only with
+`reasoning_effort: "none"`. GPT-6.1 Sol, GPT-6.2 Sol and GPT-6.2 Astra
+reject `none`. So the apps can offer only two of them, without
+reasoning.
+
+*Decision.* A third adapter, `openai-responses`, beside `anthropic` and
+`openai-compat`, and one backend that uses it, `openai-responses`
+(`POST /v1/responses` on `api.openai.com`). A tier row selects it by
+name. The `openai` backend stays as it is, so rows in the wild do not
+change wire. The neutral message model (§1.1) does not change, and the
+loop does not know which wire it runs on.
+
+*Wire.*
+
+| neutral | Responses |
+|---|---|
+| system | `instructions` |
+| Text | a message item |
+| ToolCall | `function_call` item: `call_id`, `name`, `arguments` (JSON text) |
+| ToolResult | `function_call_output` item: `call_id`, `output` |
+| Thinking | `reasoning` item, with its `encrypted_content` |
+| tools | flat `{type: "function", name, description, parameters, strict: false}` |
+| `tool_choice: "none"` | `"none"` |
+| `max_output` | `max_output_tokens` |
+| `thinking` | `reasoning.effort`: `on` = `high`; `off` = `none`, stepping down as in §1.3; default = not sent |
+
+- **Stateless.** Every request carries `store: false` and the whole
+  conversation. No `previous_response_id`: the trace must hold what the
+  model saw, and replay must not depend on server state.
+- **Reasoning round-trips.** Output items go back unchanged and in
+  their order. The raw item is the part's `provider_state`, opaque to
+  the loop like a Claude thinking block.
+- **`strict: false` is explicit.** When the field is absent this API
+  tries strict mode, which would rewrite the tool schema.
+- **Stops.** A `function_call` in the output is `tool`. Status
+  `incomplete` with reason `max_output_tokens` is `length`. Status
+  `completed` is `done`. Anything else raises.
+- **Stream.** The fold takes the full response from the terminal event.
+  A stream that ends without one is `IncompleteReply` and is retried
+  (§1.6).
+- **Usage.** `in` = `input_tokens` minus `cached_tokens` and
+  `cache_write_tokens`; `out` = `output_tokens`, which includes the
+  reasoning tokens.
+
+*Evidence before a model is offered* (§1.7): a parity golden for each
+model, recorded with a real key, with a tool loop and reasoning on.
+
+*Not in this amendment:* server-side tools (web search, file search),
+background mode, stored conversations, and Responses endpoints of other
+providers.
+
+*Open questions*
+1. Does the API reject an item when the tool list or the text before it
+   changed, as Claude's prefix check does? §2 keeps the list stable, so
+   the loop does not depend on the answer.
+2. The exact names of the terminal stream events for a cut and a failed
+   response. The guides name only `response.completed` and `error`. The
+   parity recording must settle it.
+
 ### 2. One tool; the turn cycle
 
 Single tool `run_cell(code)`. Each turn the guest loop runs:
