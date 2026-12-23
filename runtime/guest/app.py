@@ -1163,7 +1163,11 @@ class _Effects:
         """The run finder over per-run summaries, newest first:
         `[{id, program, device, startedAt, endedAt, durationMs, status,
         errorType, turns, cells, effects, mutations, tokens{in, out,
-        cacheRead, cacheWrite}, costUsd, model, title}]` — `title` is
+        cacheRead, cacheWrite}, costUsd, costSource, costUnknownCalls,
+        model, title}]` — `costUsd` sums what the calls recorded:
+        `costSource` "provider" (exact) or "estimate", without
+        `costUnknownCalls` calls of no known price; a `costUsd` with no
+        `costSource` is an old guess, ignore it. `title` is
         turn 1's user text, `startedAt`/`endedAt` unix SECONDS (plain
         numbers). `program` is a substring (`"toolcaller"` = chat
         conversations; cron programs by name); `filter`/`sort` are the
@@ -1213,7 +1217,8 @@ class _Effects:
     def stats(self, run):
         """One run's cost/shape summary: `{run: {id, program, model,
         status, durationMs, fuel, error}, turns: [{stop, in,
-        cacheRead, cacheWrite, out, cells, effects, llmMs, costUsd}],
+        cacheRead, cacheWrite, out, cells, effects, llmMs, costUsd,
+        costSource, costUnknownCalls}],
         total: {...}}`. The first call for "what happened in run X?".
         """
         return _effect("trace.stats", {"run": run})

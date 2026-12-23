@@ -68,9 +68,9 @@ anyrt trace show run_<id> --seq 42   # one record, full, blob-resolved
 
 # per-RUN cost/usage table: one row per turn — stop, in, cacheRead,
 # cacheWrite, out, cells, effects, llm ms — with totals and costUsd.
-# Prices come from runtime/src/model_pricing.json keyed by the model
-# the trace recorded (per-MTok USD; edit the json to change rates;
-# unknown models render '-').
+# The cost is what each call recorded (ADR-006 §8): the provider's
+# number, or `~` an estimate from repos/_agent/programs/prices@v1.py.
+# '-' = none recorded; a trailing '+' = some calls are left out.
 anyrt trace show run_<id> --stats
 
 # the metrics view over a STORE: fuel/duration/token

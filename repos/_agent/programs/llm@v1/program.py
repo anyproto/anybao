@@ -24,6 +24,12 @@ import base64
 import json
 import re
 
+try:
+    _price_of = use("prices@v1").price_of  # noqa: F821 - guest global; ADR-006 §8.2
+except Exception:  # noqa: BLE001 - no table: every estimate is unknown, no call fails
+    def _price_of(_backend, _model):
+        return None
+
 
 class UnsupportedMedia(Exception):
     """A File part this provider's wire cannot carry (ADR-020 §3) —
@@ -836,6 +842,8 @@ class OpenAICompatAdapter:
                 final = {k: v for k, v in ch.items() if k not in ("choices", "usage")}
             if ch.get("usage"):
                 final["usage"] = ch["usage"]
+            if ch.get("service_tier"):    # the tier billed, once it is known
+                final["service_tier"] = ch["service_tier"]
             for choice in ch.get("choices") or []:
                 if choice.get("index", 0) != 0:
                     continue
@@ -1175,6 +1183,91 @@ def _normalize_openai_compat(raw):
     return raw
 
 
+def _normalize_gemini(raw):
+    """Gemini's OpenAI layer leaves the thinking tokens out of
+    `completion_tokens` and counts them in `total_tokens`. They are
+    output, and billed as output: put them back.
+    """
+    u = raw.get("usage") or {}
+    out = (u.get("total_tokens") or 0) - (u.get("prompt_tokens") or 0)
+    if out > (u.get("completion_tokens") or 0):
+        u["completion_tokens"] = out
+    return _normalize_openai_compat(raw)
+
+
+def _openrouter_cost(raw):
+    """OpenRouter sends `usage.cost` on every response. On the user's
+    own provider key (`is_byok`) what it covers is not verified: None.
+    """
+    u = raw.get("usage") or {}
+    cost = u.get("cost")
+    if u.get("is_byok") or isinstance(cost, bool) or not isinstance(cost, (int, float)):
+        return None
+    return cost
+
+
+# What each response says about the price tier it was billed at (ADR-006
+# §8.1): field → the values that mean the standard price, the one a row
+# holds. The response decides — an account setting can change the tier
+# of a request that names none.
+_STANDARD_TIERS = {
+    "anthropic": {"service_tier": ("standard",), "speed": ("standard",),
+                  "inference_geo": ("global", "not_available")},
+    "openai": {"service_tier": ("default",)},
+    "gemini": {"service_tier": ("default", "standard")},
+}
+
+
+def _standard_price(raw, backend, req):
+    """Was the call billed at the prices a row holds?"""
+    u = raw.get("usage") or {}
+    said = u if backend == "anthropic" else raw
+    for field, standard in _STANDARD_TIERS.get(backend, {}).items():
+        tier = said.get(field)
+        if tier is None:
+            tier = req.get(field)    # the response is silent: what was asked
+        if tier is not None and tier not in standard:
+            return False
+    # an OpenAI cache write that lives longer than the default costs more
+    if (req.get("prompt_cache_options") or {}).get("ttl", "30m") != "30m":
+        return False
+    # so does Anthropic's one-hour write
+    return not (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens")
+
+
+def _cost_of(raw, usage, backend, req, base_url):
+    """What the call cost, and how we know (ADR-006 §8.1): the
+    provider's own number, else tokens × the price row, else unknown.
+    Never raises: the provider has answered, and the reply counts more.
+    """
+    try:
+        return _priced(raw, usage, backend, req, base_url)
+    except Exception:  # noqa: BLE001 - see the docstring
+        return {"usd": None, "source": "unknown"}
+
+
+def _priced(raw, usage, backend, req, base_url):
+    said = BACKENDS[backend].get("cost", lambda _r: None)(raw)
+    if said is not None:
+        return {"usd": said, "source": "provider"}
+    if raw.get("stop_reason") == "refusal" and not raw.get("content"):
+        # Anthropic bills some refusals before any output and not others,
+        # and reports the tokens of both
+        return {"usd": None, "source": "unknown"}
+    prompt = sum(usage.get(k, 0) for k in ("in", "cacheRead", "cacheWrite"))
+    row = _price_of(backend, req.get("model"))
+    if row is None or usage.get("missing") or not prompt \
+            or (_host(base_url), backend) not in _HOST_BACKENDS \
+            or not _standard_price(raw, backend, req):
+        return {"usd": None, "source": "unknown"}
+    price = row
+    for step in row["steps"]:
+        if prompt > step["over"]:
+            price = step
+    usd = sum(usage.get(k, 0) * price[k] for k in ("in", "out", "cacheRead", "cacheWrite")) / 1e6
+    return {"usd": round(usd, 9), "source": "estimate", "prices": row["checked"]}
+
+
 _BEARER = {"header": "Authorization", "prefix": "Bearer "}
 
 # backends that can write explicit cache breakpoints; elsewhere a
@@ -1204,11 +1297,12 @@ BACKENDS = {
     "openrouter": {"path": "/chat/completions",
                    "credential": {**_BEARER, "label": "OpenRouter API key",
                                   "help": "https://openrouter.ai/settings/keys"},
-                   "finish": _finish_openrouter, "normalize": _normalize_openai_compat},
+                   "finish": _finish_openrouter, "normalize": _normalize_openai_compat,
+                   "cost": _openrouter_cost},
     "gemini": {"path": "/chat/completions",
                "credential": {**_BEARER, "label": "Google AI Studio API key",
                               "help": "https://aistudio.google.com/apikey"},
-               "finish": _thinking_reasoning_effort, "normalize": _normalize_openai_compat},
+               "finish": _thinking_reasoning_effort, "normalize": _normalize_gemini},
     "deepseek": {"path": "/chat/completions",
                  "credential": {**_BEARER, "label": "DeepSeek API key",
                                 "help": "https://platform.deepseek.com/api_keys"},
@@ -1670,7 +1764,8 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None,
     `max_tokens` overrides the profile's output cap (lower it for
     small classify-style calls; a model that always reasons gets at
     least 2048 when thinking is off). Returns `{parts, stop:
-    "done"|"tool"|"length", usage: {in, out, cacheRead, cacheWrite}}`
+    "done"|"tool"|"length", usage: {in, out, cacheRead, cacheWrite,
+    cost: {usd, source: "provider"|"estimate"|"unknown"}}}`
     — `usage.missing: true` when the provider streamed no usage (the
     zeros are no count; `stream: false` on the tier row restores
     exact usage); a ≥400 provider status raises `LlmError(status,
@@ -1731,8 +1826,9 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None,
     else:
         raw = _post(payload, fold)
     raw = be.get("normalize", lambda r: r)(raw)
-    return _wall_out(table, _lift(adapter.parse_response(raw), traits,
-                                  text_only=tool_choice == "none"))
+    reply = _lift(adapter.parse_response(raw), traits, text_only=tool_choice == "none")
+    reply["usage"]["cost"] = _cost_of(raw, reply["usage"], backend, req, prov["base_url"])
+    return _wall_out(table, reply)
 
 
 def _fold(adapter, body, stream):

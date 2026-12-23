@@ -71,8 +71,7 @@ lookalike URL into the chat). The host delivers consent to the human
 A host-side table, `runtime/src/oauth_providers.json`, embedded with
 `include_str!`. The mechanism matches `config_defaults.json`
 (ADR-006 §3) but **not** its destination: defaults merge into
-guest-readable config, this table never does (the `MODEL_PRICING`
-precedent). Keyed by provider id:
+guest-readable config, this table never does. Keyed by provider id:
 
 ```json
 "google": {
@@ -88,7 +87,7 @@ precedent). Keyed by provider id:
 ```
 
 Adding Microsoft/Notion/Slack later is a table row, not code. The
-table is **host-only data** — embedded like the pricing table, never
+table is **host-only data** — embedded in the binary, never
 merged into guest-readable config; `default_scopes` is the consent
 default when the guest passes none. Injection metadata and destination
 allowlists are deliberately *not* here — they belong to the deferred

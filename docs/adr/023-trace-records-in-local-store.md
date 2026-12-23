@@ -78,8 +78,8 @@ depend on it is not a new dependency.
 - **Summaries — synced, one record per run.** A small `agent_runs`
   record per run (`{runId, program, device, startedAt, endedAt,
   durationMs, status, errorType, turns, cells, effects, mutations,
-  tokens{in,out,cacheRead,cacheWrite}, costUsd, model, title,
-  triggerId?}`) lands in a bundle-child dataset of the bao space
+  tokens{in,out,cacheRead,cacheWrite}, costUsd, costSource,
+  costUnknownCalls, model, title, triggerId?}`) lands in a bundle-child dataset of the bao space
   (ADR-017 shape) — the only trace data that replicates, so every
   device sees every device's runs, `agent_turns.traceRef` resolves
   everywhere, and the finder is cross-device. It is also **mirrored

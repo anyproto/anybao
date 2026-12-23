@@ -116,6 +116,10 @@ def load_kernel(effect=None, any_client=None, llm_chat=None, programs_dir=None,
         try:
             if name == "module.resolve":
                 spec = payload["spec"]
+                # a program's own imports resolve in ITS space (ADR-009)
+                alias, _, _ = (payload.get("frm") or "").rpartition(":")
+                if alias and ":" not in spec:
+                    spec = f"{alias}:{spec}"
                 marker = "m0"
                 # alias-qualified cross-repo specs ("agent:any@v1",
                 # ADR-009) shim identically — the alias names a space,
@@ -191,3 +195,11 @@ def kernel_globals(now=0.0, offset_s=0):
     app = load_kernel(effect=lambda n, p: {"epoch": now, "offset_s": offset_s})
     return {"ts_s": app.ts_s, "instant": app.instant, "fmt_ts": app.fmt_ts,
             "tz_offset": app.tz_offset, "now": app.now}
+
+
+def use_prices(spec):
+    """`use` for a bare exec of llm@v1: the price table is its one import."""
+    assert spec == "prices@v1", f"unexpected use({spec!r})"
+    mod = types.ModuleType("prices")
+    exec(compile(local_source(spec), f"<{spec}>", "exec"), mod.__dict__)
+    return mod

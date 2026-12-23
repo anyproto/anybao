@@ -241,7 +241,9 @@ def test_done_turn_posts_reply_and_persists_turn():
     assert len(fp) == 16 and int(fp, 16) >= 0
     assert "soulFingerprint" not in turn["llm"]
     assert turn["llm"] == {"stopReason": "done", "inTokens": 5, "outTokens": 2,
-                           "cacheRead": 0, "cacheWrite": 0, "cells": 0}
+                           "cacheRead": 0, "cacheWrite": 0,
+                           "costUsd": None, "costSource": None,
+                           "costUnknownCalls": 1, "cells": 0}
 
 
 def test_failed_trailing_append_turn_does_not_fail_the_run():
@@ -285,7 +287,8 @@ def test_cell_turn_spans_digest_and_tool_result():
     llm.pop("promptFingerprint")
     assert llm == {"stopReason": "done", "cells": 1,
                    "inTokens": 15, "outTokens": 7,
-                   "cacheRead": 0, "cacheWrite": 0}
+                   "cacheRead": 0, "cacheWrite": 0,
+                   "costUsd": None, "costSource": None, "costUnknownCalls": 2}
 
 
 
@@ -362,6 +365,26 @@ def test_wrapup_that_answers_with_a_tool_call_gets_one_text_only_retry():
                                  "content": "not executed: turn ceiling (1)",
                                  "is_error": True}
     assert "Text only" in retry["parts"][-1]["text"]
+
+
+def test_the_turn_record_sums_the_recorded_costs():
+    # ADR-006 §8.3: the wrap-up calls count too; no cost is counted, not priced
+    def usage(cost):
+        return {"in": 1, "out": 1, **({"cost": cost} if cost else {})}
+    paid = {"usd": 0.25, "source": "provider"}
+    est = {"usd": 0.5, "source": "estimate", "prices": "2026-12-23"}
+
+    def llm_of(*costs):
+        w = World([tool_reply(usage=usage(c)) for c in costs[:-1]]
+                  + [done_reply(usage=usage(costs[-1]))])
+        run(w, maxTurns=len(costs) - 1)
+        r = w.turns[0]["llm"]
+        return r["costUsd"], r["costSource"], r["costUnknownCalls"]
+
+    assert llm_of(paid, paid) == (0.5, "provider", 0)
+    assert llm_of(est, paid) == (0.75, "estimate", 0)
+    assert llm_of(paid, {"usd": None, "source": "unknown"}) == (0.25, "provider", 1)
+    assert llm_of(None, None) == (None, None, 2)
 
 
 @pytest.mark.parametrize("last", [

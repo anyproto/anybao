@@ -27,7 +27,7 @@ pub use anyrt_oauth::machine::{ConnectAsk, ConsentScopes};
 pub use anyrt_oauth::{OauthClient, ProviderDescriptor, OAUTH_REF_PREFIX};
 
 /// Built-in provider table (ADR-011 §2) — host-only data, never merged
-/// into guest-readable config (the MODEL_PRICING route, not the
+/// into guest-readable config (embedded in the binary, not the
 /// config_defaults one).
 const PROVIDERS: &str = include_str!("oauth_providers.json");
 
