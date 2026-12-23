@@ -7,9 +7,9 @@ traits through `llm.profile(tier)` and never sees a wire.
 
 | table | keyed by | owns |
 |---|---|---|
-| `ADAPTERS` | the wire family (`anthropic`, `openai-compat`) | message / tool / file / thinking block shapes, stop-reason normalization |
-| `BACKENDS` | where the model is served (`anthropic`, `openai`, `openrouter`, `gemini`, `deepseek`, `groq`, `together`, `vllm`, `llamacpp`, `ollama`, `anyai`, `generic`) | URL path, credential header + `about` label/help, parameter spelling, cache markers, response/usage field unification |
-| `PROFILES` | the model family (`claude`, `gpt`, `gemini`, `deepseek-r1`, `deepseek`, `qwen3`, `llama`, `gemma`, `mistral`, `kimi-k3`, `kimi`, `deepseek-v4`, `glm-5-flash`, `glm-5`, `glm`, `mercury`; explicit-only `fenced`, `xml`, `generic`) | `traits` — deviations from `GENERIC_TRAITS` |
+| `ADAPTERS` | the wire family (`anthropic`, `openai-compat`, `openai-responses`) | message / tool / file / thinking block shapes, stop-reason normalization |
+| `BACKENDS` | where the model is served (`anthropic`, `openai`, `openai-responses`, `openrouter`, `gemini`, `deepseek`, `groq`, `together`, `vllm`, `llamacpp`, `ollama`, `anyai`, `generic`) | URL path, credential header + `about` label/help, parameter spelling, cache markers, response/usage field unification |
+| `PROFILES` | the model family (`claude`, `gpt-6`, `gpt`, `gemini`, `deepseek-r1`, `deepseek`, `qwen3`, `llama`, `gemma`, `mistral`, `kimi-k3`, `kimi`, `deepseek-v4`, `glm-5-flash`, `glm-5`, `glm`, `mercury`; explicit-only `fenced`, `xml`, `generic`) | `traits` — deviations from `GENERIC_TRAITS` |
 
 A tier row (`agent_config` `llm.tier.<tier>`) picks them:
 
@@ -108,7 +108,7 @@ values and defaults in the source, meaning in ADR-005 §1.3.
 | `anthropic-claude` | claude | anthropic | 2026-09-01 | markers: 5214 tokens written on call 1, read on call 2 |
 | `anthropic-openai-compat` | claude | generic | 2026-08-31 | Anthropic's `/v1/chat/completions`: no cache reporting → effective `cache: auto` |
 | `gemini-openai-compat` | gemini | gemini | 2026-09-01 | `thought_signature` rides the tool call's `provider_state` — required by Gemini 3.x; **PDF ok** as a data URI under `image_url` (the `file` part is a 400 on this layer) |
-| `openai-terra` (`gpt-5.6-terra`) | gpt | openai | 2026-09-01 | direct OpenAI: tools on chat/completions need tier `options {"reasoning_effort": "none"}` (a Responses-API backend is the proper fix); PDF ok as a native `file` part |
+| `openai-terra` (`gpt-5.6-terra`) | gpt | openai | 2026-09-01 | direct OpenAI: tools on chat/completions need tier `options {"reasoning_effort": "none"}` (with reasoning: `openai-responses`, below); PDF ok as a native `file` part |
 | `openrouter-claude` (`anthropic/claude-sonnet-5`) | claude | openrouter | 2026-09-01 | markers through OpenRouter: `cache_write_tokens` 5214 → `cached_tokens` 5214; `reasoning_details` (signed) resent |
 | `openrouter-kimi-k3` (`moonshotai/kimi-k3`) | kimi-k3 | openrouter | 2026-09-01 | vision ok; implicit cache 3712 on call 2; may return the final answer under `reasoning` with `content` empty (+ leaked `<|close|>` trailer) — lifted to text; loop-verified on the :7005 rig (tool ids `run_cell:N`) |
 | `openrouter-glm-5.3` (`z-ai/glm-5.3`) | glm-5 | openrouter | 2026-09-01 | **text-only** (`vision: false`, as is the rest of `glm-5`; the 5.x flash line and `glm-flash-latest` take images — profile `glm-5-flash`, unverified by a golden trace; `glm-5v-*` falls to `glm`); implicit cache 3706; **PDF ok** via OpenRouter's parser (`cloudflare-ai`) |
@@ -126,6 +126,20 @@ overrides), Gemini as a PDF data URI under `image_url`.
 All reasoning models on OpenRouter answer with `reasoning` +
 `reasoning_details`; the `reasoning: "roundtrip"` trait resends the
 details on the tool-result turn and every backend above accepted them.
+
+**OpenAI models with reasoning and tools** run on the Responses API
+(ADR-005 §1.9). The row names the wire; the backend follows from it:
+
+```json
+{"provider": "openai-responses", "model": "gpt-6-sol",
+ "base_url": "https://api.openai.com/v1", "api_key_ref": "llm.key.openai"}
+```
+
+Its `options` are Responses fields (`{"reasoning": {"effort": "low"}}`,
+not `reasoning_effort`). It needs an `anyrt` that classifies
+`/v1/responses` as a model call. No model is verified on it yet: each
+one needs its golden trace (targets `openai-responses-*`) before an app
+offers it.
 
 **The any-ui local AI proxy** (PRO-1365) serves a user's own Codex /
 Claude Code login as an OpenAI-compatible endpoint on loopback. A tier

@@ -30,7 +30,7 @@ orientation summaries. This ADR fixes the shapes.
 
 ```python
 Message   = {role: "user"|"assistant", parts: [Part]}
-Part      = Text{text}
+Part      = Text{text, provider_state?}
           | ToolCall{id, name, args, provider_state?}  # name == "run_cell"; opaque, round-tripped
           | ToolResult{call_id, content, is_error}
           | Thinking{text?, provider_state?}    # opaque blob, round-tripped
@@ -53,7 +53,7 @@ typed-question tier with its own call shape, `llm.judge` (ADR-030).
 `agent_config`, ADR-006 §3):
 
 ```python
-{"provider": "anthropic" | "openai-compat",   # wire family = adapter
+{"provider": "anthropic" | "openai-compat" | "openai-responses",   # wire family = adapter
  "model": "…",                                # sent verbatim
  "base_url": "https://…",
  "api_key_ref": "llm.key.<name>" | None,      # None = no credential (local servers)
@@ -495,14 +495,17 @@ takes tools and reasoning together on all of them.
 `openai-compat`, and one backend of the same name (`POST /responses`
 under `https://api.openai.com/v1`). A tier row selects both with
 `"provider": "openai-responses"`; with no `backend` the backend of that
-name is used, not the one of the host. The row's `options` are Responses
+name is used, not the one of the host, and a row that pairs either with
+another wire's is a `ConfigError`. The row's `options` are Responses
 fields: `reasoning_effort` is not one of them. The `openai` backend
 stays on its wire, so existing rows keep working. The loop does not know
 which wire it runs on.
 
 *Host.* `runtime/src/routes.rs` classifies a path that ends in
-`/responses` as `read` / `llm.chat`, like the other model wires; without
-that a model call counts as a mutation. `runtime/src/view.rs` maps the
+`/v1/responses` as `read` / `llm.chat`, like the other model wires;
+without that a model call counts as a mutation. The version is part of
+the rule because form services also have a `/responses` path, and a
+write there is a mutation. `runtime/src/view.rs` maps the
 request and the reply onto the view's shape. So this wire needs an
 `anyrt` release, and a row may select it only on that release or later.
 
