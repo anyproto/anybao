@@ -3,6 +3,7 @@ globals: scripted llm module, fake any client, fake subcell, recorded
 mailbox/span/trace effects.
 """
 
+import itertools
 from pathlib import Path
 
 import pytest
@@ -151,13 +152,14 @@ class World:
 
         class Llm:
             @staticmethod
-            def chat(messages, system="", tier="codegen", tools=None):
+            def chat(messages, system="", tier="codegen", tools=None, tool_choice=None):
                 # `system` is the joined text; `system_blocks` the cache blocks
                 blocks = system if isinstance(system, list) else [system]
                 w.llm_calls.append({"messages": [dict(m) for m in messages],
                                     "system": "\n\n".join(blocks),
                                     "system_blocks": blocks,
-                                    "tier": tier, "tools": tools})
+                                    "tier": tier, "tools": tools,
+                                    "tool_choice": tool_choice})
                 return w.replies.pop(0)
 
             @staticmethod
@@ -336,9 +338,10 @@ def test_turn_ceiling_wraps_up_not_cuts():
     assert [t["name"] for t in w.llm_calls[-1]["tools"]] == ["run_cell"]
 
 
-def test_wrapup_that_answers_with_a_tool_call_gets_one_toolless_retry():
+def test_wrapup_that_answers_with_a_tool_call_gets_one_text_only_retry():
     # the wrap-up asks for text; a model that calls a tool anyway is
-    # answered (dangling call) and asked once more without tools
+    # answered (dangling call) and asked once more with tool_choice none;
+    # the tools stay — changing them invalidates the thinking sent back
     stubborn = {"parts": [{"type": "tool_call", "id": "cell_late", "name": "run_cell",
                            "args": {"code": "x"}}],
                 "stop": "tool", "usage": {"in": 1, "out": 1}}
@@ -348,12 +351,35 @@ def test_wrapup_that_answers_with_a_tool_call_gets_one_toolless_retry():
     assert out["stop"] == "wrapup" and out["replies"] == ["summary"]
     assert len(w.llm_calls) == 3
     assert [t["name"] for t in w.llm_calls[1]["tools"]] == ["run_cell"]
-    assert w.llm_calls[2]["tools"] == []
+    assert w.llm_calls[2]["tools"] == w.llm_calls[0]["tools"]
+    assert [c["tool_choice"] for c in w.llm_calls] == [None, None, "none"]
+    # so are the system blocks and every earlier message
+    assert w.llm_calls[2]["system_blocks"] == w.llm_calls[0]["system_blocks"]
+    for before, after in itertools.pairwise(w.llm_calls):
+        assert after["messages"][:len(before["messages"])] == before["messages"]
     retry = w.llm_calls[2]["messages"][-1]
     assert retry["parts"][0] == {"type": "tool_result", "call_id": "cell_late",
                                  "content": "not executed: turn ceiling (1)",
                                  "is_error": True}
     assert "Text only" in retry["parts"][-1]["text"]
+
+
+@pytest.mark.parametrize("last", [
+    # a provider that ignores tool_choice, then a reply of thinking alone
+    [{"parts": [{"type": "tool_call", "id": f"cell_{i}", "name": "run_cell",
+                 "args": {"code": "x"}}],
+      "stop": "tool", "usage": {"in": 1, "out": 1}} for i in range(2)],
+    [{"parts": [{"type": "thinking", "text": "hm"}],
+      "stop": "length", "usage": {"in": 1, "out": 1}}],
+])
+def test_wrapup_with_no_text_still_tells_the_user_why(last):
+    w = World([tool_reply(), *last],
+              cells=[{"ok": True, "prints": [], "last": None, "error": None}])
+    out = run(w, maxTurns=1)
+    assert out["stop"] == "wrapup" and w.replies == []
+    [text] = out["replies"]
+    assert "I reached the step limit for one request" in text and "continue" in text
+    assert w.turns[0]["replies"] == [text]
 
 
 def test_length_stop_with_dangling_tool_call_gets_synthetic_result():

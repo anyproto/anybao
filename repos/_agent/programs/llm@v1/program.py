@@ -393,6 +393,8 @@ class AnthropicAdapter:
     the next call reads.
     """
 
+    TOOL_CHOICE_NONE = {"type": "none"}
+
     def build_request(self, messages, system, tools, model, traits):
         """Neutral messages → the Anthropic wire request dict."""
         api_msgs = [self._to_anthropic_msg(m, traits) for m in messages]
@@ -612,6 +614,8 @@ class OpenAICompatAdapter:
     `reasoning_details` need it for tool-call continuity) or kept for
     the trace only (`advisory`).
     """
+
+    TOOL_CHOICE_NONE = "none"
 
     def build_request(self, messages, system, tools, model, traits):
         """Neutral messages → the OpenAI-compatible wire request dict."""
@@ -910,10 +914,15 @@ _TEMPLATE_TOKEN_RE = re.compile(r"(?:\s*<\|[^|<>]*\|>\w*)+\s*$")
 _XML_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
 
 
-def _lift(reply, traits):
+_FENCED_RE = re.compile(r"```cell.*?(?:```|\Z)", re.S)
+
+
+def _lift(reply, traits, text_only=False):
     """Lift what the server left in plain text: `<think>` blocks →
     Thinking parts (kept for the trace); ```cell (fenced) or
     `<tool_call>` JSON (xml) → ToolCall parts, stop → tool.
+    `text_only` (`tool_choice: "none"`): such a call is dropped, the
+    text around it stays.
     """
     parts = []
     lifted = []
@@ -930,6 +939,8 @@ def _lift(reply, traits):
         if traits["tool_mode"] == "fenced":
             code = _extract_fenced(text)
             if code is not None:
+                if text_only and _FENCED_RE.sub("", text).strip():
+                    parts.append({"type": "text", "text": _FENCED_RE.sub("", text).strip()})
                 lifted.append({"type": "tool_call", "id": f"fenced_{len(lifted)}",
                                "name": "run_cell", "args": {"code": code}})
                 continue
@@ -952,6 +963,8 @@ def _lift(reply, traits):
                 continue
         if text.strip():
             parts.append({**p, "text": text})
+    if lifted and text_only:
+        return {**reply, "parts": parts}
     if lifted:
         return {"parts": parts + lifted, "stop": "tool", "usage": reply["usage"]}
     if reply["stop"] == "done" and not any(p["type"] in ("text", "tool_call") for p in parts):
@@ -1633,7 +1646,8 @@ def profile(tier="codegen"):
 
 
 @span(kind="getter")  # noqa: F821 - guest global
-def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
+def chat(messages, system="", tier="codegen", tools=None, max_tokens=None,
+         tool_choice=None):
     # ADR-026 §5
     """One model call; returns the neutral Reply.
 
@@ -1651,6 +1665,8 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
     "classify" (fast/cheap — one-off judgments) or "vision" (file
     reads). `tools`: `[{name,
     description, input_schema?}]`, empty for plain completions.
+    `tool_choice`: "none" keeps `tools` on the wire but asks for text
+    only — a conversation that ran with tools must keep sending them.
     `max_tokens` overrides the profile's output cap (lower it for
     small classify-style calls; a model that always reasons gets at
     least 2048 when thinking is off). Returns `{parts, stop:
@@ -1662,6 +1678,8 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
     after the retries; a text file past 1 MiB on an openai-compat tier
     raises `FileTooLarge` before any call — send a slice of it.
     """
+    if tool_choice not in (None, "none"):
+        raise ValueError(f'tool_choice: "none" or absent, not {tool_choice!r}')
     prov, _name, backend, traits = _resolve(tier)
     if max_tokens:
         traits = {**traits, "max_output": max_tokens}
@@ -1679,6 +1697,12 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
             system = "\n\n".join(system)
     messages, system, tools = _prepare(messages, system, tools or [], traits)
     req = adapter.build_request(messages, system, tools, prov["model"], traits)
+    if tool_choice and req.get("tools"):   # no tools on the wire: nothing to choose
+        req["tool_choice"] = adapter.TOOL_CHOICE_NONE
+        if backend == "anyai":
+            # to the local proxy "none" is a tool-less call, and that with
+            # search options is a web search (see build_request)
+            req.pop("web_search_options", None)
     req.update(traits["sampling"])
     be = BACKENDS[backend]
     req = be.get("finish", lambda r, _t: r)(req, traits)
@@ -1707,7 +1731,8 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
     else:
         raw = _post(payload, fold)
     raw = be.get("normalize", lambda r: r)(raw)
-    return _wall_out(table, _lift(adapter.parse_response(raw), traits))
+    return _wall_out(table, _lift(adapter.parse_response(raw), traits,
+                                  text_only=tool_choice == "none"))
 
 
 def _fold(adapter, body, stream):

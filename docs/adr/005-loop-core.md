@@ -40,7 +40,7 @@ Usage     = {in, out, cacheRead, cacheWrite}    # tokens; `in` = the UNCACHED pr
                                                 # cache* the cached part (may be 0); context in use = in + cacheRead + cacheWrite
 ```
 
-`use("llm@v1").chat(messages, *, system, tier, tools)` lives in the
+`use("llm@v1").chat(messages, *, system, tier, tools, tool_choice)` lives in the
 guest: it translates the neutral messages to a provider wire and
 issues ONE `http.post` syscall (route-classified `read`/`llm.chat`),
 wrapped in an `llm.chat` span so the trace and the digest read it as
@@ -172,7 +172,8 @@ traits = {
                                                       # PDF data URI under image_url (gemini's OpenAI layer), none
   "web_search":      bool,                            # the endpoint searches natively: openai-compat sends `web_search_options`
                                                       # beside `tools`, on calls with tools only (a tool-less call carrying it
-                                                      # is a web search, webSearch@v1) (the any-ui local AI proxy → Claude/Codex search,
+                                                      # is a web search, webSearch@v1; the proxy reads `tool_choice: "none"`
+                                                      # as tool-less, so the `anyai` backend leaves it out there) (the any-ui local AI proxy → Claude/Codex search,
                                                       # OpenRouter); a tier trait, default false; on any other provider it
                                                       # is a ConfigError at resolve (no wire to carry it); the reply's
                                                       # citations are not carried into the Reply
@@ -497,7 +498,16 @@ drain mailbox (mailbox.drain syscall) → use("llm@v1").chat → stop?
            prefix; dropping them made the run's largest prompt a
            full cache miss. Text-only is asked, not enforced: a reply
            that still calls a tool gets its dangling result answered
-           and one more, tool-less call — amendment 2026-08-31),
+           and one more call — amendment 2026-08-31. That call sends
+           `tool_choice: "none"` and keeps the tool list as well,
+           because a Claude thinking block is bound to the `system`,
+           `tools` and messages before it, and a changed list is a 400
+           on the newest models (Opus/Sonnet 5.6, Fable 5.2). A fenced
+           or xml call in its text is dropped, the text around it
+           stays. If the wrap-up still ends with no text, because a
+           provider ignores `tool_choice` or the reply is only
+           thinking, the loop posts a fixed sentence with the plain
+           reason: a wrap-up never ends silent — amendment 2026-12-23),
            chat_send the summary (v1's max_tokens handling, kept). A truncated reply can carry a tool_call that never
            ran; the wrap-up user message MUST lead with a synthetic
            is_error ToolResult per dangling call ("not executed:
