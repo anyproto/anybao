@@ -689,8 +689,8 @@ A new price ships with an `_agent` deploy.
  "source": "models.dev", "checked": "2026-12-23"}
 ```
 
-- The table is one plain literal, so the drift job can read it and
-  write it again without running it.
+- The table is one plain literal, so the drift check (8.4) reads it
+  without running it.
 - USD per million tokens, at the provider's standard tier. A row
   matches on the backend and the EXACT model id, with an optional
   `-YYYYMMDD` at the end. No prefixes, no other suffix.
@@ -701,8 +701,7 @@ A new price ships with an `_agent` deploy.
 - A row holds the price in force on its `checked` date. An announced
   price enters the row when it starts, not before.
 - `source` names the public list the price came from (`models.dev`,
-  `litellm`), or the provider page a person read. A row with a page is
-  hand-kept: the drift job (8.4) never edits it.
+  `litellm`), or the provider page a person read.
 - The same model on another backend is another row: the price belongs
   to who bills it. `openrouter` needs no rows, its cost is `provider`.
 - A price that varies by the hour (DeepSeek) has no row.
@@ -725,35 +724,25 @@ span only.
   run, so a row with `costUsd` and no `costSource` holds a number from
   a price table. A reader treats that number as absent.
 
-**8.4 Drift.** A nightly workflow compares the rows with two public
-price lists, models.dev and LiteLLM's. OpenRouter's list is not used:
-its prices are its own.
+**8.4 Drift is a visible check.** The CI job `prices` runs on every
+pull request and compares the rows with two public price lists,
+models.dev and LiteLLM's. It is NOT a required check: red means a price
+needs attention, usually not because of that pull request, and it blocks
+neither the merge nor a release. It works like `vendored-check`.
 
-- **What is compared.** A committed snapshot holds what each list says
-  for each model in the table. A change is a list value that differs
-  from the snapshot, after both are rounded to 6 decimals per million
-  tokens. The lists disagree with each other for weeks at a time, and
-  a comparison of the rows with the lists would report that again each
-  night; the snapshot makes a merge the acknowledgement.
-- **What it writes.** A change opens a pull request that updates the
-  snapshot. It also edits the row of a changed model when every list
-  that has the model gives the same price, so a real price change
-  reaches the row when the second list follows. While the lists
-  disagree the row keeps its prices, and a hand-kept row always does.
-  For those the pull request shows both values, the row and the
-  provider's price page, and a person decides. A model that leaves a
-  list is a change too. A model that no list has is no error.
-- **`checked`** moves only on a row that the pull request edits.
-- **One pull request.** The job owns one fixed branch and builds it
-  again from `main` each night, so an open pull request always holds
-  the whole difference. The body says not to push to that branch: a
-  correction goes to `main`. A person merges it. A pull request closed
-  without a merge opens again the next night while the lists still
-  differ from the snapshot.
-- **Failure is loud.** A list that the job cannot read or parse fails
-  the run and opens an issue, or adds to the open one. It is never
-  reported as "no change", and a list that fails changes no row.
-- The job copies only numbers it parsed from a list into the repo.
+- **Red:** no list that has the model agrees with its row; or a list, or
+  the table, could not be read. A check that could not look never passes.
+- **A warning, still green:** one list agrees and the other does not, or
+  no list has the model. The lists disagree with each other for weeks at
+  a time, and a check that is always red is not read. So a price change
+  that only one list has yet is a warning, and turns red when the second
+  list follows.
+- A price is the four numbers and the steps, compared after rounding to
+  6 decimals per million tokens. A number that a list does not give is
+  not compared.
+- The job's summary shows the row beside what each list says. A person
+  reads the provider's price page and edits the row; nothing writes it.
+- OpenRouter's list is not used: its prices are its own.
 - Nothing fetches prices at run time: that would add a third party to
   every install, and nobody would review the change.
 

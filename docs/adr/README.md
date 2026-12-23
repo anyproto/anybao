@@ -54,7 +54,7 @@ line a future reader would "fix" (e.g. the NUL separator note).
 | 038 | Pure machines — where the order of steps is decided, and how it is tested | Accepted |
 
 Accepted 2026-12-23: ADR-006 §8 (run cost: recorded with the call, price
-rows as data, a drift job).
+rows as data, a visible drift check).
 
 Accepted 2026-12-17: ADR-038 (pure machines), and ADR-011 §14 (the
 provider machine: one pure machine for each OAuth provider).
