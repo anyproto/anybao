@@ -229,6 +229,11 @@ PROFILES = {
     "claude": {"match": r"claude", "traits": {
         "reasoning": "roundtrip", "cache": "markers",
         "context_window": 200000, "max_output": 32768}},
+    # `context_window`: a longer prompt costs twice as much (the models
+    # take 922000; a row can raise it). No `sampling`: they refuse it
+    # while they reason
+    "gpt-6": {"match": r"(^|/)gpt-6", "traits": {
+        "reasoning": "roundtrip", "context_window": 272000, "max_output": 32000}},
     # the family after a provider namespace too (`openai/gpt-5-mini`,
     # the any-ui proxy's `codex/gpt-5.5`)
     "gpt": {"match": r"(^|/)(gpt-|o[1-9]|chatgpt)", "traits": {
@@ -400,6 +405,7 @@ class AnthropicAdapter:
     """
 
     TOOL_CHOICE_NONE = {"type": "none"}
+    STREAM_OPTIONS = None
 
     def build_request(self, messages, system, tools, model, traits):
         """Neutral messages → the Anthropic wire request dict."""
@@ -622,6 +628,7 @@ class OpenAICompatAdapter:
     """
 
     TOOL_CHOICE_NONE = "none"
+    STREAM_OPTIONS = {"include_usage": True}
 
     def build_request(self, messages, system, tools, model, traits):
         """Neutral messages → the OpenAI-compatible wire request dict."""
@@ -711,7 +718,10 @@ class OpenAICompatAdapter:
                       "function": {"name": c["name"], "arguments": json.dumps(c["args"] or {})}}
                 # opaque server state on the call (Gemini's thought
                 # signature rides `extra_content`) — round-tripped verbatim
-                tc.update(c.get("provider_state") or {})
+                # (another wire's state is not this one's to send)
+                state = c.get("provider_state") or {}
+                if "extra_content" in state:
+                    tc["extra_content"] = dict(state["extra_content"])
                 if traits.get("signed_tool_calls"):
                     # Gemini 3+ rejects unsigned functionCall parts (400).
                     # Calls we construct ourselves (autorecall injection,
@@ -868,9 +878,188 @@ class OpenAICompatAdapter:
         return final
 
 
+class OpenAIResponsesAdapter:
+    """OpenAI's `/responses` wire (ADR-005 §1.9), stateless: every
+    request carries the whole conversation as `input` items. The API
+    silently drops a reasoning item when anything before it changed, so
+    each part the model wrote keeps its raw item in `provider_state`
+    and goes back as that item.
+    """
+
+    TOOL_CHOICE_NONE = "none"
+    STREAM_OPTIONS = {"include_obfuscation": False}   # padding would only fill the trace
+
+    def build_request(self, messages, system, tools, model, traits):
+        """Neutral messages → the Responses wire request dict."""
+        # not `instructions`: the newest models put those after the
+        # input and never cache them
+        items = [_responses_message("developer", system)] if system else []
+        for m in messages:
+            items.extend(self._to_items(m, traits))
+        req = {"model": model, "input": items, "store": False,
+               "max_output_tokens": traits["max_output"]}
+        if tools:
+            # `strict: false` said aloud: absent, the API tries strict
+            # mode, which rewrites the schema
+            req["tools"] = [
+                {"type": "function", "name": t["name"], "description": t.get("description", ""),
+                 "parameters": t.get("input_schema", {"type": "object"}), "strict": False}
+                for t in tools
+            ]
+        return req
+
+    def _to_items(self, m, traits):
+        if m["role"] == "assistant":
+            return [i for i in map(self._own_item, m["parts"]) if i]
+        # tool results are items of their own, ahead of the text that
+        # rides the same neutral message (the wrap-up, ADR-005 §2)
+        items = [{"type": "function_call_output", "call_id": p["call_id"], "output": p["content"]}
+                 for p in m["parts"] if p["type"] == "tool_result"]
+        texts = [{"type": "input_text", "text": p["text"]}
+                 for p in m["parts"] if p["type"] == "text"]
+        docs, files = [], []
+        for p in m["parts"]:
+            if p["type"] == "file":
+                block = self._file_block(p, traits)
+                (docs if block["type"] == "input_text" else files).append(block)
+        if docs or texts or files:
+            items.append({"type": "message", "role": m["role"], "content": docs + texts + files})
+        return items
+
+    @staticmethod
+    def _own_item(p):
+        """An assistant part as an item: the raw one while the part
+        still says what the model wrote, else a new one.
+        """
+        raw = p.get("provider_state")
+        raw = raw if isinstance(raw, dict) else {}
+        if p["type"] == "thinking":
+            # another provider's reasoning has no form on this wire
+            return raw if raw.get("type") == "reasoning" else None
+        if p["type"] == "text":
+            if raw.get("type") == "message" and _responses_text(raw) == p["text"]:
+                return raw
+            return _responses_message("assistant", p["text"])
+        if p["type"] == "tool_call":
+            if raw.get("type") == "function_call":
+                try:
+                    if json.loads(raw.get("arguments") or "{}") == p["args"]:
+                        return raw
+                except ValueError:
+                    pass    # cut or malformed: the API would refuse it
+            return {"type": "function_call", "call_id": p["id"], "name": p["name"],
+                    "arguments": json.dumps(p["args"] or {})}
+        return None
+
+    @staticmethod
+    def _file_block(p, traits):
+        cls = _media_class(p["media_type"])
+        if cls == "image":
+            return {"type": "input_image",
+                    "image_url": _wire_data(p["data"], p["media_type"], data_uri=True)}
+        if cls == "pdf" and traits.get("pdf_input") == "file":
+            return {"type": "input_file", "filename": p.get("name") or "document.pdf",
+                    "file_data": _wire_data(p["data"], "application/pdf", data_uri=True)}
+        if cls == "text":
+            if _size_of(p["data"]) > _MAX_INLINE_TEXT:
+                raise FileTooLarge(p.get("name"), _size_of(p["data"]))
+            return {"type": "input_text", "text": _document(p.get("name"), _text_of(p["data"]))}
+        raise UnsupportedMedia(p["media_type"], "openai-responses")
+
+    def check(self, raw):
+        """A response the model did not finish raises. It runs in the
+        fold, inside the retry loop.
+        """
+        status = raw.get("status")
+        if status == "failed":
+            raise _responses_error(raw.get("error"))
+        if status == "incomplete":
+            reason = (raw.get("incomplete_details") or {}).get("reason")
+            if reason != "max_output_tokens":
+                raise LlmError(400, f"response incomplete: {reason}")
+        elif status != "completed":
+            raise IncompleteReply(f"response status {status!r}")
+        return raw
+
+    def parse_response(self, raw):
+        """Responses JSON → the neutral Reply."""
+        parts, called = [], False
+        for item in raw.get("output") or []:
+            kind = item.get("type")
+            if kind == "reasoning":
+                parts.append({"type": "thinking", "provider_state": item, "text": "\n\n".join(
+                    s.get("text") or "" for s in item.get("summary") or [])})
+            elif kind == "message":
+                if _responses_text(item):
+                    parts.append({"type": "text", "text": _responses_text(item),
+                                  "provider_state": item})
+            elif kind == "function_call":
+                called = True
+                part = {"type": "tool_call", "id": item["call_id"], "name": item["name"],
+                        "args": {}, "provider_state": item}
+                raw_args = item.get("arguments") or "{}"
+                try:
+                    args = json.loads(raw_args)
+                    if not isinstance(args, dict):
+                        raise ValueError("arguments must be a JSON object")
+                    part["args"] = args
+                except ValueError as e:
+                    part["error"] = f"unparseable tool arguments ({e}): {raw_args[:200]}"
+                parts.append(part)
+        stop = "length" if raw.get("status") == "incomplete" else "tool" if called else "done"
+        u = raw.get("usage")
+        if not u:
+            return {"parts": parts, "stop": stop,
+                    "usage": {"in": 0, "out": 0, "cacheRead": 0, "cacheWrite": 0,
+                              "missing": True}}
+        det = u.get("input_tokens_details") or {}
+        cached, written = det.get("cached_tokens") or 0, det.get("cache_write_tokens") or 0
+        return {"parts": parts, "stop": stop,
+                "usage": {"in": max(0, (u.get("input_tokens") or 0) - cached - written),
+                          "out": u.get("output_tokens") or 0,
+                          "cacheRead": cached, "cacheWrite": written}}
+
+    def parse_stream(self, text):
+        """The terminal event carries the whole response; the deltas
+        before it are not needed. An `error` event raises; no terminal
+        event = the stream was cut: `IncompleteReply`.
+        """
+        for name, data in _sse_events(text):
+            if data.strip() == "[DONE]":
+                break
+            ev = json.loads(data)
+            kind = ev.get("type") or name
+            if kind == "error":
+                raise _responses_error(ev.get("error") or ev)
+            if kind in ("response.completed", "response.incomplete", "response.failed"):
+                return self.check(ev["response"])
+        raise IncompleteReply(f"stream ended without a terminal event after {len(text)} chars")
+
+
+def _responses_message(role, text):
+    return {"type": "message", "role": role, "content": text}
+
+
+def _responses_text(item):
+    """The text of a `message` item; a refusal is text too."""
+    return "".join(c.get("text") or c.get("refusal") or "" for c in item.get("content") or [])
+
+
+def _responses_error(err):
+    """A failed response or an `error` event → the `LlmError` the retry
+    loop reads: a server fault and a rate limit are transient, any
+    other code is the request's own. No code at all = a server fault.
+    """
+    err = err if isinstance(err, dict) else {}
+    code = err.get("code")
+    status = {"rate_limit_exceeded": 429, "server_error": 500, None: 500}.get(code, 400)
+    return LlmError(status, json.dumps(err)[:_EXCERPT])
+
+
 ADAPTERS = {
     "anthropic": AnthropicAdapter,
     "openai-compat": OpenAICompatAdapter,
+    "openai-responses": OpenAIResponsesAdapter,
 }
 
 
@@ -1068,6 +1257,10 @@ _OFF_RUNG = {}   # (backend, model) → index into the steps that answered
 
 def _off_steps(req):
     """The request's `off` spelling, then each softer one, last none."""
+    if "input" in req:                # OpenAI Responses
+        # the model will reason, and that counts toward the output cap
+        cap = {"max_output_tokens": max(req["max_output_tokens"], _ALWAYS_THINKS_MIN_TOKENS)}
+        return [None, {"reasoning": {"effort": "low"}, **cap}, cap]
     if "reasoning" in req:            # OpenRouter
         softer = [{"reasoning": {"effort": "minimal"}}]
     elif "reasoning_effort" in req:   # OpenAI and the hosts that copy it
@@ -1104,6 +1297,12 @@ def _post_off(payload, fold, key):
 def _finish_openai(req, traits):
     req["max_completion_tokens"] = req.pop("max_tokens")
     return _thinking_reasoning_effort(req, traits)
+
+
+def _finish_responses(req, traits):
+    if traits["thinking"] != "default":
+        req["reasoning"] = {"effort": "high" if traits["thinking"] == "on" else "none"}
+    return req
 
 
 def _mark_openrouter_cache(req):
@@ -1241,6 +1440,7 @@ def _cost_of(raw, usage, backend, req, base_url):
     Never raises: the provider has answered, and the reply counts more.
     """
     try:
+        backend = BACKENDS[backend].get("billed_as", backend)
         return _priced(raw, usage, backend, req, base_url)
     except Exception:  # noqa: BLE001 - see the docstring
         return {"usd": None, "source": "unknown"}
@@ -1279,8 +1479,8 @@ _MARKER_BACKENDS = ("anthropic", "openrouter")
 # adapter ignores the carriage), Gemini's OpenAI layer rejects `file`
 # but reads a PDF data URI under `image_url` (probed 2026-09-01).
 # Absent = the wire has no known carriage: refuse before any call.
-_PDF_CARRIAGE = {"anthropic": "file", "openai": "file", "openrouter": "file",
-                 "gemini": "image_url"}
+_PDF_CARRIAGE = {"anthropic": "file", "openai": "file", "openai-responses": "file",
+                 "openrouter": "file", "gemini": "image_url"}
 
 _ANTHROPIC_KEY_HELP = ("https://platform.claude.com/docs/en/manage-claude/"
                        "authentication#select-a-workspace")
@@ -1294,6 +1494,12 @@ BACKENDS = {
                "credential": {**_BEARER, "label": "OpenAI API key",
                               "help": "https://platform.openai.com/api-keys"},
                "finish": _finish_openai, "normalize": _normalize_openai_compat},
+    # the same service on its other wire (ADR-005 §1.9): the same key
+    # and the same prices
+    "openai-responses": {"path": "/responses",
+                         "credential": {**_BEARER, "label": "OpenAI API key",
+                                        "help": "https://platform.openai.com/api-keys"},
+                         "finish": _finish_responses, "billed_as": "openai"},
     "openrouter": {"path": "/chat/completions",
                    "credential": {**_BEARER, "label": "OpenRouter API key",
                                   "help": "https://openrouter.ai/settings/keys"},
@@ -1390,9 +1596,11 @@ def _backend_name(prov):
     if name:
         if name not in BACKENDS:
             raise ConfigError(f"unknown backend {name!r}")
+        if (name == "openai-responses") != (prov["provider"] == "openai-responses"):
+            raise ConfigError(f"backend {name!r} does not speak {prov['provider']!r}")
         return name
-    if prov["provider"] == "anthropic":
-        return "anthropic"
+    if prov["provider"] in ("anthropic", "openai-responses"):
+        return prov["provider"]
     host = _host(prov.get("base_url", ""))
     for h, b in _HOST_BACKENDS:
         if host == h and b != "anthropic":
@@ -1804,8 +2012,8 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None,
     # the tier row's `stream` wins over the backend's default; an
     # `options.stream` flips the body field and the host follows it
     req["stream"] = bool(prov.get("stream", be.get("stream", True)))
-    if req["stream"] and be["path"] == "/chat/completions":
-        req.setdefault("stream_options", {"include_usage": True})
+    if req["stream"] and adapter.STREAM_OPTIONS:
+        req.setdefault("stream_options", dict(adapter.STREAM_OPTIONS))
     req.update(prov.get("options") or {})
     stream = bool(req.get("stream"))
     if not stream:
@@ -1838,9 +2046,10 @@ def _fold(adapter, body, stream):
     """
     if body.lstrip().startswith("{"):
         try:
-            return json.loads(body)
+            raw = json.loads(body)
         except ValueError as e:
             raise IncompleteReply(f"unparseable JSON body ({e}) after {len(body)} chars") from None
+        return adapter.check(raw) if hasattr(adapter, "check") else raw
     if stream and body.strip():
         return adapter.parse_stream(body)
     raise IncompleteReply("empty body" if not body.strip()

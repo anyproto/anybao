@@ -309,10 +309,20 @@ fn is_openai_wire(input: &Value) -> bool {
         .unwrap_or(false)
 }
 
+/// OpenAI's other wire, `…/v1/responses` (ADR-005 §1.9).
+fn is_responses_wire(input: &Value) -> bool {
+    input["url"]
+        .as_str()
+        .map(|u| u.ends_with("/v1/responses"))
+        .unwrap_or(false)
+}
+
 /// A provider request (an http effect's `input`) in the view's shape.
 fn view_request_of(input: &Value) -> Value {
     if is_openai_wire(input) {
         openai_request_to_blocks(&input["json"])
+    } else if is_responses_wire(input) {
+        responses_request_to_blocks(&input["json"])
     } else {
         input["json"].clone()
     }
@@ -322,6 +332,8 @@ fn view_request_of(input: &Value) -> Value {
 fn view_response_of(input: &Value, body: Value) -> Value {
     if is_openai_wire(input) {
         openai_response_to_blocks(&body)
+    } else if is_responses_wire(input) {
+        responses_response_to_blocks(&body)
     } else {
         body
     }
@@ -450,6 +462,122 @@ fn openai_response_to_blocks(resp: &Value) -> Value {
             "output_tokens": u["completion_tokens"].as_i64().unwrap_or(0),
             "cache_read_input_tokens": cached,
             "cache_creation_input_tokens": 0,
+        },
+    })
+}
+
+/// One Responses item → (role, blocks).
+fn responses_item_to_blocks(item: &Value) -> (String, Vec<Value>) {
+    let texts = |list: &Value, key: &str| -> String {
+        list.as_array()
+            .map(|a| a.iter().filter_map(|t| t[key].as_str()).collect::<String>())
+            .unwrap_or_default()
+    };
+    match item["type"].as_str().unwrap_or("") {
+        "reasoning" => {
+            let think = texts(&item["summary"], "text");
+            let blocks = if think.is_empty() {
+                Vec::new() // encrypted: nothing to read
+            } else {
+                vec![json!({"type": "thinking", "thinking": think})]
+            };
+            ("assistant".into(), blocks)
+        }
+        "function_call" => {
+            let raw = item["arguments"].as_str().unwrap_or("");
+            let input = serde_json::from_str::<Value>(raw).unwrap_or_else(|_| json!({"raw": raw}));
+            let block = json!({"type": "tool_use", "id": item["call_id"],
+                               "name": item["name"], "input": input});
+            ("assistant".into(), vec![block])
+        }
+        "function_call_output" => {
+            let block = json!({"type": "tool_result", "tool_use_id": item["call_id"],
+                               "content": item["output"]});
+            ("user".into(), vec![block])
+        }
+        _ => {
+            let blocks = match &item["content"] {
+                Value::String(t) if !t.is_empty() => vec![json!({"type": "text", "text": t})],
+                Value::Array(parts) => parts
+                    .iter()
+                    .map(|p| match p["type"].as_str().unwrap_or("") {
+                        "input_text" | "output_text" => json!({"type": "text", "text": p["text"]}),
+                        "refusal" => json!({"type": "text", "text": p["refusal"]}),
+                        "input_image" => json!({"type": "image"}),
+                        other => json!({"type": other}),
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            (s(&item["role"]), blocks)
+        }
+    }
+}
+
+fn responses_request_to_blocks(req: &Value) -> Value {
+    let mut out = json!({"model": req["model"]});
+    let mut msgs: Vec<Value> = Vec::new();
+    let mut prev = "";
+    for item in req["input"].as_array().unwrap_or(&Vec::new()) {
+        let (role, blocks) = responses_item_to_blocks(item);
+        if role == "developer" {
+            out["system"] = blocks.first().map_or(json!(""), |b| b["text"].clone());
+            continue;
+        }
+        // one neutral message is several items: the assistant's in a row,
+        // and tool results in a row
+        let kind = match item["type"].as_str() {
+            Some("function_call_output") => "result",
+            _ if role == "assistant" => "assistant",
+            _ => "message",
+        };
+        match msgs.last_mut() {
+            Some(last) if kind == prev && kind != "message" => {
+                last["content"].as_array_mut().unwrap().extend(blocks);
+            }
+            _ => msgs.push(json!({"role": role, "content": blocks})),
+        }
+        prev = kind;
+    }
+    out["messages"] = Value::Array(msgs);
+    if let Some(tools) = req["tools"].as_array() {
+        out["tools"] = tools
+            .iter()
+            .map(|t| {
+                json!({"name": t["name"], "description": t["description"],
+                       "input_schema": t["parameters"]})
+            })
+            .collect();
+    }
+    out
+}
+
+fn responses_response_to_blocks(resp: &Value) -> Value {
+    let empty = Vec::new();
+    let items = resp["output"].as_array().unwrap_or(&empty);
+    let blocks: Vec<Value> = items
+        .iter()
+        .flat_map(|i| responses_item_to_blocks(i).1)
+        .collect();
+    let stop = match resp["status"].as_str() {
+        Some("incomplete") => "max_tokens",
+        Some("completed") if items.iter().any(|i| i["type"] == "function_call") => "tool_use",
+        Some("completed") => "end_turn",
+        _ => "?",
+    };
+    let u = &resp["usage"];
+    let n = |v: &Value| v.as_i64().unwrap_or(0);
+    let cached = n(&u["input_tokens_details"]["cached_tokens"]);
+    let written = n(&u["input_tokens_details"]["cache_write_tokens"]);
+    json!({
+        "model": resp["model"],
+        "content": blocks,
+        "stop_reason": stop,
+        "usage": {
+            "input_tokens": (n(&u["input_tokens"]) - cached - written).max(0),
+            "output_tokens": n(&u["output_tokens"]),
+            "cache_read_input_tokens": cached,
+            "cache_creation_input_tokens": written,
         },
     })
 }
@@ -2229,6 +2357,65 @@ mod tests {
         );
         assert!(out.contains("cell call_1"), "{out}");
         assert!(out.contains("1+1"), "{out}");
+        assert!(out.contains("stop=tool_use"), "{out}");
+    }
+
+    /// The same run over the Responses wire (ADR-005 §1.9).
+    fn one_turn_responses_trace() -> Vec<Value> {
+        let body = json!({"model": "gpt-6-sol", "status": "completed", "output": [
+            {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "x"},
+            {"type": "function_call", "call_id": "call_1", "name": "run_cell",
+             "arguments": "{\"code\": \"1+1\"}"}],
+            "usage": {"input_tokens": 90, "output_tokens": 20, "input_tokens_details":
+                      {"cached_tokens": 60, "cache_write_tokens": 20}}});
+        let mut records = one_turn_trace(true);
+        records[2]["input"] = json!({
+            "url": "https://api.openai.com/v1/responses",
+            "json": {"model": "gpt-6-sol", "input": [
+                {"type": "message", "role": "developer", "content": "SYS"},
+                {"type": "message", "role": "user", "content": [
+                    {"type": "input_text", "text": "what's the weather in Berlin?"}]},
+                {"type": "reasoning", "id": "rs_0", "summary": [], "encrypted_content": "x"},
+                {"type": "message", "role": "assistant", "content": [
+                    {"type": "output_text", "text": "looking"}]},
+                {"type": "function_call", "call_id": "call_0", "name": "run_cell",
+                 "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "call_0", "output": "42"},
+                {"type": "message", "role": "user", "content": [
+                    {"type": "input_text", "text": "and now?"}]}],
+              "tools": [{"type": "function", "name": "run_cell", "description": "d",
+                         "parameters": {}, "strict": false}]}});
+        records[2]["output"] = json!({"status": 200, "body": body.to_string()});
+        records
+    }
+
+    #[test]
+    fn responses_wire_normalizes_to_the_view_shape() {
+        let records = one_turn_responses_trace();
+        let req = view_request_of(&records[2]["input"]);
+        assert_eq!(req["system"], "SYS");
+        assert_eq!(req["tools"][0]["name"], "run_cell");
+        let roles: Vec<_> = req["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| s(&m["role"]))
+            .collect();
+        // the three assistant items are one message again
+        assert_eq!(roles, ["user", "assistant", "user", "user"]);
+        assert_eq!(req["messages"][1]["content"][0]["text"], "looking");
+        assert_eq!(req["messages"][1]["content"][1]["id"], "call_0");
+        assert_eq!(tool_results(&records)["call_0"].0, "42");
+        assert_eq!(ls_row(&records, None).title, "and now?");
+
+        let store = MemTraceStore::new();
+        store.write_run("run_abc", &records, &[]).unwrap();
+        let out = render(&store, "run_abc", &ShowOpts::default()).unwrap();
+        assert!(
+            out.contains("llm: gpt-6-sol — tokens in=10 out=20 cacheRead=60 cacheWrite=20"),
+            "{out}"
+        );
+        assert!(out.contains("cell call_1") && out.contains("1+1"), "{out}");
         assert!(out.contains("stop=tool_use"), "{out}");
     }
 
