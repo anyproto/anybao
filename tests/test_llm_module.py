@@ -131,6 +131,8 @@ def test_classify_tier_resolves_thinking_off_unless_the_row_says():
     ("claude-sonnet-5", {"type": "disabled"}),
     ("claude-sonnet-5-5", {"type": "between_tools"}),
     ("claude-opus-5-5", None),          # reasoning cannot be turned off
+    ("claude-opus-5-6", None),
+    ("claude-sonnet-5-6", None),
     ("claude-fable-5-2", None),
 ])
 def test_anthropic_spells_thinking_off_by_model(model, sent):

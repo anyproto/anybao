@@ -198,9 +198,9 @@ On the `anthropic` backend `off` is a value to send, because current
 models reason when the request names no `thinking`: `disabled` where
 the model takes it, `between_tools` where that is its only off form
 (Sonnet 5.5), and nothing where reasoning cannot be turned off
-(Opus 5.5, Fable, Mythos). `on` is `adaptive`, and a token budget only
-on the models that still take one (Haiku 4.5 and the 4.5-and-earlier
-Opus and Sonnet).
+(Opus 5.5, Opus 5.6, Sonnet 5.6, Fable, Mythos). `on` is `adaptive`,
+and a token budget only on the models that still take one (Haiku 4.5
+and the 4.5-and-earlier Opus and Sonnet).
 
 **`off` a provider refuses steps down.** Some endpoints answer an off
 spelling with a 400 ("Reasoning is mandatory for this endpoint and

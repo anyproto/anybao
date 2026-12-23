@@ -997,7 +997,7 @@ def _thinking_reasoning_effort(req, traits):
 # is its only off form, nothing where thinking cannot be turned off
 # (first match).
 _ANTHROPIC_THINKING_OFF = (
-    (r"fable|mythos|opus-5-5", None),
+    (r"fable|mythos|opus-5-[56]|sonnet-5-6", None),
     (r"sonnet-5-5", {"type": "between_tools"}),
     (r"", {"type": "disabled"}),
 )
