@@ -88,7 +88,7 @@ precedent). Keyed by provider id:
 ```
 
 Adding Microsoft/Notion/Slack later is a table row, not code. The
-table is **host-only data** — embedded like the pricing table, never
+table is **host-only data** — embedded in the binary, never
 merged into guest-readable config; `default_scopes` is the consent
 default when the guest passes none. Injection metadata and destination
 allowlists are deliberately *not* here — they belong to the deferred

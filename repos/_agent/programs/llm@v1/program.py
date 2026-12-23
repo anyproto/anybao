@@ -1169,21 +1169,52 @@ def _openrouter_cost(raw):
     return cost
 
 
-# request options that change the price of a token: no row holds them
-_PRICED_OPTIONS = ("service_tier", "speed")
+# What each response says about the price tier it was billed at (ADR-006
+# §8.1): field → the values that mean the standard price, the one a row
+# holds. The response decides — an account setting can change the tier
+# of a request that names none.
+_STANDARD_TIERS = {
+    "anthropic": {"service_tier": ("standard",), "speed": ("standard",),
+                  "inference_geo": ("global", "not_available")},
+    "openai": {"service_tier": ("default",)},
+    "gemini": {"service_tier": ("default", "standard")},
+}
 
 
-def _cost_of(raw, usage, backend, req):
+def _standard_price(raw, backend, req):
+    """Was the call billed at the prices a row holds?"""
+    u = raw.get("usage") or {}
+    said = u if backend == "anthropic" else raw
+    for field, standard in _STANDARD_TIERS.get(backend, {}).items():
+        tier = said.get(field)
+        if tier is None:
+            tier = req.get(field)    # the response is silent: what was asked
+        if tier is not None and tier not in standard:
+            return False
+    # a one-hour cache write costs more than the row's five-minute one
+    return not (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens")
+
+
+def _cost_of(raw, usage, backend, req, base_url):
     """What the call cost, and how we know (ADR-006 §8.1): the
     provider's own number, else tokens × the price row, else unknown.
+    Never raises: the provider has answered, and the reply counts more.
     """
+    try:
+        return _priced(raw, usage, backend, req, base_url)
+    except Exception:  # noqa: BLE001 - see the docstring
+        return {"usd": None, "source": "unknown"}
+
+
+def _priced(raw, usage, backend, req, base_url):
     said = BACKENDS[backend].get("cost", lambda _r: None)(raw)
     if said is not None:
         return {"usd": said, "source": "provider"}
     prompt = sum(usage.get(k, 0) for k in ("in", "cacheRead", "cacheWrite"))
     row = _price_of(backend, req.get("model"))
     if row is None or usage.get("missing") or not prompt \
-            or any(k in req for k in _PRICED_OPTIONS):
+            or (_host(base_url), backend) not in _HOST_BACKENDS \
+            or not _standard_price(raw, backend, req):
         return {"usd": None, "source": "unknown"}
     price = row
     for step in row["steps"]:
@@ -1738,7 +1769,7 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
         raw = _post(payload, fold)
     raw = be.get("normalize", lambda r: r)(raw)
     reply = _lift(adapter.parse_response(raw), traits)
-    reply["usage"]["cost"] = _cost_of(raw, reply["usage"], backend, req)
+    reply["usage"]["cost"] = _cost_of(raw, reply["usage"], backend, req, prov["base_url"])
     return _wall_out(table, reply)
 
 

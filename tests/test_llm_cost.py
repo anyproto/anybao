@@ -2,18 +2,23 @@
 form of the price table it estimates from.
 """
 
+import ast
 import json
 from datetime import date
+from pathlib import Path
 
 import pytest
 from kernelenv import use_prices
 from test_llm_module import LLM, MSGS, FakeHost, load
 
 PRICES = use_prices("prices@v1")
+PROGRAMS = Path(__file__).resolve().parents[1] / "repos" / "_agent" / "programs"
 ANTHROPIC = {"provider": "anthropic", "model": "claude-sonnet-5-6",
              "base_url": "https://api.anthropic.com", "api_key_ref": "k"}
 OPENROUTER = {"provider": "openai-compat", "model": "z-ai/glm-5.3",
               "base_url": "https://openrouter.ai/api/v1", "api_key_ref": "k"}
+OPENAI = {**OPENROUTER, "model": "gpt-6-sol", "base_url": "https://api.openai.com/v1"}
+UNKNOWN = {"usd": None, "source": "unknown"}
 
 
 def anthropic(**usage):
@@ -73,21 +78,64 @@ def test_the_cost_of_a_streamed_call_is_read_from_its_last_chunk():
     # only a declared field is a cost
     ({**OPENROUTER, "backend": "generic", "model": "m"}, {"cost": 0.5}),
     # a newer model never takes the price of its family
-    ({**OPENROUTER, "backend": "openai", "model": "gpt-6-sol-next"}, {}),
-    # a tier the row does not price
-    ({**OPENROUTER, "backend": "openai", "model": "gpt-6-sol",
-      "options": {"service_tier": "priority"}}, {}),
+    ({**OPENAI, "model": "gpt-6-sol-next"}, {}),
+    # asked for a tier the row does not price, and the reply is silent
+    ({**OPENAI, "options": {"service_tier": "priority"}}, {}),
+    # the same wire on another host: another biller, another price
+    ({**OPENAI, "base_url": "https://eu.api.openai.com/v1"}, {}),
 ])
 def test_no_known_price_is_unknown_never_zero(row, usage):
     body = openai(prompt_tokens=10, completion_tokens=5, **usage)
-    assert cost(row, body) == {"usd": None, "source": "unknown"}
+    assert cost(row, body) == UNKNOWN
+
+
+@pytest.mark.parametrize("said, priced", [
+    ({"service_tier": "standard", "inference_geo": "global", "speed": "standard"}, True),
+    ({"service_tier": "standard", "inference_geo": "not_available"}, True),
+    ({"service_tier": "priority"}, False),
+    ({"inference_geo": "us"}, False),       # 1.1x, a workspace default can set it
+    ({"speed": "fast"}, False),
+    ({"cache_creation": {"ephemeral_5m_input_tokens": 9, "ephemeral_1h_input_tokens": 0}}, True),
+    ({"cache_creation": {"ephemeral_1h_input_tokens": 9}}, False),
+])
+def test_the_response_says_which_price_tier_was_billed(said, priced):
+    got = cost(ANTHROPIC, anthropic(input_tokens=10, output_tokens=5, **said))
+    assert got["source"] == ("estimate" if priced else "unknown")
+
+
+def test_the_response_tier_wins_over_the_one_asked_for():
+    def of(row, tier):
+        body = {**openai(prompt_tokens=10, completion_tokens=5), "service_tier": tier}
+        return cost(row, body)["source"]
+    assert of(OPENAI, "default") == "estimate"
+    assert of(OPENAI, "fast") == "unknown"      # a project setting, not in the request
+    # asked for priority, served and billed at the standard tier
+    assert of({**OPENAI, "options": {"service_tier": "priority"}}, "default") == "estimate"
+    assert cost({**ANTHROPIC, "options": {"service_tier": "standard_only"}},
+                anthropic(input_tokens=10, output_tokens=5,
+                          service_tier="standard"))["source"] == "estimate"
+
+
+def test_an_anthropic_wire_on_a_gateway_is_unknown():
+    row = {**ANTHROPIC, "base_url": "https://gateway.example.com/anthropic"}
+    assert cost(row, anthropic(input_tokens=10, output_tokens=5)) == UNKNOWN
+
+
+def test_a_fault_while_pricing_never_fails_the_call():
+    # tokens arrive, one number is not a number
+    body = openai(prompt_tokens=10, completion_tokens=5, service_tier=None)
+    assert cost(OPENAI, {**body, "service_tier": ["odd"]}) == UNKNOWN
+    g = load(FakeHost(OPENAI, body=body))
+    g["_price_of"] = lambda *_: {"steps": None}
+    reply = g["chat"](MSGS)
+    assert reply["usage"]["cost"] == UNKNOWN and reply["parts"][0]["text"] == "ok"
 
 
 def test_a_reply_without_usage_is_unknown():
     no_usage = {**openai(), "usage": None}
     for row, body in ((ANTHROPIC, anthropic()),
-                      ({**OPENROUTER, "backend": "openai", "model": "gpt-6-sol"}, no_usage)):
-        assert cost(row, body) == {"usd": None, "source": "unknown"}
+                      (OPENAI, no_usage)):
+        assert cost(row, body) == UNKNOWN
 
 
 def test_a_row_matches_the_exact_id_or_its_dated_form():
@@ -97,6 +145,13 @@ def test_a_row_matches_the_exact_id_or_its_dated_form():
     assert of("anthropic", "claude-opus-5-7") is None
     assert of("openai", "claude-opus-5-6") is None
     assert of("anthropic", None) is None
+
+
+def test_the_table_is_a_plain_literal():
+    # the drift job reads and writes it without running it (ADR-006 §8.2)
+    tree = ast.parse((PROGRAMS / "prices@v1.py").read_text())
+    [node] = [n for n in tree.body if isinstance(n, ast.Assign)]
+    assert ast.literal_eval(node.value) == PRICES.PRICES
 
 
 def test_the_table_is_well_formed():

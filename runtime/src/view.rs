@@ -1548,13 +1548,12 @@ impl Cost {
         self.unknown_calls += other.unknown_calls;
     }
 
-    /// The weakest source in the sum.
-    fn source(&self) -> &'static str {
-        match (self.usd, self.estimate) {
-            (None, _) => "unknown",
-            (Some(_), true) => "estimate",
-            (Some(_), false) => "provider",
-        }
+    /// The weakest source in the sum; none when the sum is empty.
+    fn source(&self) -> Option<&'static str> {
+        self.usd.map(|_| match self.estimate {
+            true => "estimate",
+            false => "provider",
+        })
     }
 }
 
@@ -2099,7 +2098,7 @@ mod tests {
         }
         let d = stats_of(&records);
         assert_eq!(d["total"]["costUsd"], Value::Null);
-        assert_eq!(d["total"]["costSource"], "unknown");
+        assert_eq!(d["total"]["costSource"], Value::Null);
         assert_eq!(d["total"]["costUnknownCalls"], 2);
         let store = MemTraceStore::new();
         store.write_run("run_x", &records, &[]).unwrap();

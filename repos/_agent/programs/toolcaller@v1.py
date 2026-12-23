@@ -1655,7 +1655,7 @@ def main(args):
 
     stats = {"inTokens": 0, "outTokens": 0,
              "cacheRead": 0, "cacheWrite": 0, "cells": 0,
-             "costUsd": None, "costSource": "unknown", "costUnknownCalls": 0}
+             "costUsd": None, "costSource": None, "costUnknownCalls": 0}
     effect_counts = {}
     tokens = 0
     turn = 0

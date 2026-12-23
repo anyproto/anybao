@@ -240,7 +240,7 @@ def test_done_turn_posts_reply_and_persists_turn():
     assert "soulFingerprint" not in turn["llm"]
     assert turn["llm"] == {"stopReason": "done", "inTokens": 5, "outTokens": 2,
                            "cacheRead": 0, "cacheWrite": 0,
-                           "costUsd": None, "costSource": "unknown",
+                           "costUsd": None, "costSource": None,
                            "costUnknownCalls": 1, "cells": 0}
 
 
@@ -286,7 +286,7 @@ def test_cell_turn_spans_digest_and_tool_result():
     assert llm == {"stopReason": "done", "cells": 1,
                    "inTokens": 15, "outTokens": 7,
                    "cacheRead": 0, "cacheWrite": 0,
-                   "costUsd": None, "costSource": "unknown", "costUnknownCalls": 2}
+                   "costUsd": None, "costSource": None, "costUnknownCalls": 2}
 
 
 
@@ -376,7 +376,7 @@ def test_the_turn_record_sums_the_recorded_costs():
     assert llm_of(paid, paid) == (0.5, "provider", 0)
     assert llm_of(est, paid) == (0.75, "estimate", 0)
     assert llm_of(paid, {"usd": None, "source": "unknown"}) == (0.25, "provider", 1)
-    assert llm_of(None, None) == (None, "unknown", 2)
+    assert llm_of(None, None) == (None, None, 2)
 
 
 def test_length_stop_with_dangling_tool_call_gets_synthetic_result():
