@@ -129,6 +129,7 @@ def test_classify_tier_resolves_thinking_off_unless_the_row_says():
     ("claude-haiku-5-5", {"type": "disabled"}),
     ("claude-haiku-4-5-20251001", {"type": "disabled"}),
     ("claude-sonnet-5", {"type": "disabled"}),
+    ("claude-opus-5", {"type": "disabled"}),
     ("claude-sonnet-5-5", {"type": "between_tools"}),
     ("claude-opus-5-5", None),          # reasoning cannot be turned off
     ("claude-opus-5-6", None),
@@ -139,9 +140,15 @@ def test_anthropic_spells_thinking_off_by_model(model, sent):
     req = LLM["_finish_anthropic"]({"model": model, "max_tokens": 32768},
                                    T(thinking="off"))
     assert req.get("thinking") == sent
+    # reasoning that cannot be turned off runs at the lowest effort
+    assert req.get("output_config") == (None if sent else {"effort": "low"})
+    assert req["max_tokens"] == 32768
+    small = LLM["_finish_anthropic"]({"model": model, "max_tokens": 256},
+                                     T(thinking="off"))
+    assert small["max_tokens"] == (256 if sent else 2048)
     # default intent names no thinking at all
     req = LLM["_finish_anthropic"]({"model": model, "max_tokens": 32768}, T())
-    assert "thinking" not in req
+    assert "thinking" not in req and "output_config" not in req
 
 
 def test_anthropic_build_request_roundtrips_blocks():
@@ -1035,6 +1042,28 @@ def test_classify_off_does_not_retry_an_unrelated_400_or_a_row_option():
     with pytest.raises(g["LlmError"]):
         g["chat"](MSGS, tier="classify")
     assert host.posts[0]["json"]["reasoning"] == {"effort": "high"}
+    assert len(host.posts) == 1
+
+
+def test_classify_off_on_a_model_that_always_reasons():
+    row = {"provider": "anthropic", "model": "claude-sonnet-5-6",
+           "base_url": "https://api.anthropic.com/v1", "api_key_ref": "llm.key.anthropic"}
+    host = ScriptedHost([OK], prov=row)
+    assert load(host)["chat"](MSGS, tier="classify", max_tokens=256)["stop"] == "done"
+    sent = host.posts[0]["json"]
+    assert "thinking" not in sent
+    assert sent["output_config"] == {"effort": "low"} and sent["max_tokens"] == 2048
+    # the row's own options win
+    host = ScriptedHost([OK], prov={**row, "options": {
+        "output_config": {"effort": "medium"}, "max_tokens": 512}})
+    load(host)["chat"](MSGS, tier="classify", max_tokens=256)
+    sent = host.posts[0]["json"]
+    assert sent["output_config"] == {"effort": "medium"} and sent["max_tokens"] == 512
+    # nothing to step down from: a 400 that mentions thinking is not resent
+    host = ScriptedHost([(400, "invalid signature in thinking block"), OK], prov=row)
+    g = load(host)
+    with pytest.raises(g["LlmError"]):
+        g["chat"](MSGS, tier="classify")
     assert len(host.posts) == 1
 
 

@@ -198,7 +198,11 @@ On the `anthropic` backend `off` is a value to send, because current
 models reason when the request names no `thinking`: `disabled` where
 the model takes it, `between_tools` where that is its only off form
 (Sonnet 5.5), and nothing where reasoning cannot be turned off
-(Opus 5.5, Opus 5.6, Sonnet 5.6, Fable, Mythos). `on` is `adaptive`,
+(Opus 5.5, Opus 5.6, Sonnet 5.6, Fable, Mythos). Those models get the
+least reasoning instead: `output_config: {effort: "low"}`, and a
+`max_tokens` of at least 2048, because reasoning counts toward the cap
+and could use up a small one before any text. The row's `options` win
+over both. `on` is `adaptive`,
 and a token budget only on the models that still take one (Haiku 4.5
 and the 4.5-and-earlier Opus and Sonnet).
 
@@ -209,7 +213,8 @@ among them MiniMax M3.1 Flash, GLM 5.3 and Gemini 3.8 Flash). `chat()`
 then resends with the least reasoning the wire can ask for
 (`reasoning: {effort: "minimal"}` on OpenRouter; `reasoning_effort`
 `minimal`, then `low`), and last with no reasoning parameter. Only a
-400 whose body speaks of reasoning steps down; the step that answered
+400 whose body speaks of reasoning steps down, and only a request that
+names a reasoning parameter has a step to take; the step that answered
 is kept for the run, so a model pays the refused attempt once. A row
 whose `options` spell reasoning is sent as written, with no steps.
 
