@@ -479,65 +479,114 @@ and gets several takes the first that fits its schema.
 **1.9 The Responses API (amendment 2026-12-23 — Proposed).**
 
 *Why.* The newest OpenAI models do not run the loop on
-`/chat/completions`: GPT-6.1 Terra takes tools only on the Responses
-API, and GPT-6 Sol and Luna take tools there only with
-`reasoning_effort: "none"`. GPT-6.1 Sol, GPT-6.2 Sol and GPT-6.2 Astra
-reject `none`. So the apps can offer only two of them, without
-reasoning.
+`/chat/completions` with reasoning on. GPT-6 Sol and GPT-6 Luna take
+tools there only with `reasoning_effort: "none"`. GPT-6 Astra, GPT-6.1
+Sol and GPT-6.1 Terra take no tools there at all. GPT-6 Astra, GPT-6.1
+Sol, GPT-6.2 Sol and GPT-6.2 Astra also reject `none`. The Responses API
+takes tools and reasoning together on all of them.
 
 *Decision.* A third adapter, `openai-responses`, beside `anthropic` and
-`openai-compat`, and one backend that uses it, `openai-responses`
-(`POST /v1/responses` on `api.openai.com`). A tier row selects it by
-name. The `openai` backend stays as it is, so rows in the wild do not
-change wire. The neutral message model (§1.1) does not change, and the
-loop does not know which wire it runs on.
+`openai-compat`, and one backend of the same name (`POST /responses`
+under `https://api.openai.com/v1`). A tier row selects both with
+`"provider": "openai-responses"`; with no `backend` the backend of that
+name is used, not the one of the host. The row's `options` are Responses
+fields: `reasoning_effort` is not one of them. The `openai` backend
+stays on its wire, so existing rows keep working. The loop does not know
+which wire it runs on.
+
+*Host.* `runtime/src/routes.rs` classifies a path that ends in
+`/responses` as `read` / `llm.chat`, like the other model wires; without
+that a model call counts as a mutation. `runtime/src/view.rs` maps the
+request and the reply onto the view's shape. So this wire needs an
+`anyrt` release, and a row may select it only on that release or later.
 
 *Wire.*
 
 | neutral | Responses |
 |---|---|
-| system | `instructions` |
+| system | the first item of `input`, a `developer` message |
 | Text | a message item |
 | ToolCall | `function_call` item: `call_id`, `name`, `arguments` (JSON text) |
 | ToolResult | `function_call_output` item: `call_id`, `output` |
 | Thinking | `reasoning` item, with its `encrypted_content` |
+| File | image: `input_image`, the data URI in `image_url`; PDF: `input_file` with `filename` and `file_data` |
 | tools | flat `{type: "function", name, description, parameters, strict: false}` |
 | `tool_choice: "none"` | `"none"` |
-| `max_output` | `max_output_tokens` |
-| `thinking` | `reasoning.effort`: `on` = `high`; `off` = `none`, stepping down as in §1.3; default = not sent |
+| `max_output` | `max_output_tokens` (it includes the reasoning) |
+| `thinking` | `reasoning.effort`: `on` = `high`; `off` = `none`; default = not sent (`medium`) |
 
+- **The system text is not `instructions`.** From GPT-6.2 on the API
+  puts `instructions` after `input` and bills them uncached on every
+  request. A `developer` message at the start of `input` is cached on
+  every model.
 - **Stateless.** Every request carries `store: false` and the whole
   conversation. No `previous_response_id`: the trace must hold what the
-  model saw, and replay must not depend on server state.
-- **Reasoning round-trips.** Output items go back unchanged and in
-  their order. The raw item is the part's `provider_state`, opaque to
-  the loop like a Claude thinking block.
+  model saw, and replay must not depend on server state. The API returns
+  `encrypted_content` by default in this mode.
+- **Output items go back as they came.** From GPT-6.2 on the API drops a
+  reasoning item when anything before it changed, and says so only in
+  the reply's `input_transformations`: no error, a worse answer. So each
+  part the model wrote keeps its raw item in `provider_state`: Thinking,
+  ToolCall, and Text, which gains the field in §1 (its item carries
+  `phase`, which the model needs back). The adapter sends the raw item
+  when the part's text or arguments, as the model saw them (after the
+  wall, ADR-035 §5), equal the item's; otherwise it builds a new item. A
+  Thinking part is always the raw item.
+- **Only its own state.** An adapter sends a `provider_state` only when
+  it is an item of its own wire. A tier row can change in the middle of
+  a run, and the other adapters must not send a Responses item, nor this
+  one a Claude block.
 - **`strict: false` is explicit.** When the field is absent this API
   tries strict mode, which would rewrite the tool schema.
-- **Stops.** A `function_call` in the output is `tool`. Status
-  `incomplete` with reason `max_output_tokens` is `length`. Status
-  `completed` is `done`. Anything else raises.
-- **Stream.** The fold takes the full response from the terminal event.
-  A stream that ends without one is `IncompleteReply` and is retried
-  (§1.6).
+- **Traits.** OpenAI's GPT-6 models have a profile of their own:
+  `reasoning: "roundtrip"`, `context_window` 272000 (a longer prompt
+  costs twice as much; a row can raise it, the model takes 922000),
+  `max_output` 32000, no `sampling` (`temperature` and `top_p` are
+  refused while the model reasons).
+- **`off`.** A model that refuses `none` gets `low`, then no parameter.
+  `minimal` is not on this ladder: the newest models refuse it. As for
+  Claude models that always reason (§1.3), the output cap is then at
+  least 2048.
+- **Stops.** Status `incomplete` with reason `max_output_tokens` is
+  `length`, whatever the output holds. Otherwise a `function_call` in
+  the output is `tool`, and status `completed` is `done`. A `refusal`
+  content part is Text.
+- **Failures.** Status `failed` raises `LlmError`: `server_error` and
+  `rate_limit_exceeded` are retried (§1.6), every other code is a 400
+  and is not. Any other `incomplete` reason is a 400 too.
+- **Stream.** The terminal events are `response.completed`,
+  `response.incomplete` and `response.failed`; each carries the full
+  response, and the fold takes it from there. An `error` event raises. A
+  stream that ends without one of them is `IncompleteReply` and is
+  retried. The request sends `include_obfuscation: false`, because the
+  padding would only fill the trace.
+- **Cache.** The API's default mode: it caches up to the last message
+  without markers. A write costs 1.25 times the input price. Explicit
+  breakpoints exist and wait for a measurement.
 - **Usage.** `in` = `input_tokens` minus `cached_tokens` and
   `cache_write_tokens`; `out` = `output_tokens`, which includes the
-  reasoning tokens.
+  reasoning tokens. For ADR-006 §8 this backend is billed as `openai`:
+  the same price rows, host and `service_tier` rules.
 
 *Evidence before a model is offered* (§1.7): a parity golden for each
-model, recorded with a real key, with a tool loop and reasoning on.
+model, recorded with a real key and reasoning on. It has at least two
+tool rounds and one tool call the client built (as auto-recall does). No
+reply lists an `input_transformations` entry, the second call reads the
+cache, and the items of the terminal event equal those of the
+`response.output_item.done` events. A failed response cannot be forced
+with a real key, so the fold of `response.failed` and `error` is tested
+with bodies from the API reference.
 
 *Not in this amendment:* server-side tools (web search, file search),
-background mode, stored conversations, and Responses endpoints of other
-providers.
+background mode, stored conversations, a conversation-long reasoning
+setting, and Responses endpoints of other providers.
 
-*Open questions*
-1. Does the API reject an item when the tool list or the text before it
-   changed, as Claude's prefix check does? §2 keeps the list stable, so
-   the loop does not depend on the answer.
-2. The exact names of the terminal stream events for a cut and a failed
-   response. The guides name only `response.completed` and `error`. The
-   parity recording must settle it.
+*Open until the first golden:*
+1. Does a call with no reasoning item before it (auto-recall) pass?
+2. Does the stream stay under the idle limit (§1.2) while the model
+   reasons without output? If not, the backend gets a longer limit.
+3. Does a reasoning item that `max_output_tokens` cut pass on the
+   wrap-up call? If not, the adapter drops it there.
 
 ### 2. One tool; the turn cycle
 
