@@ -648,7 +648,8 @@ usage["cost"] = {
 
 - `provider` — the response carried a cost. A backend declares the
   field it reads (OpenRouter: `usage.cost`, sent on every response);
-  no field is guessed, and a declared field counts on any host. A call on the user's own provider key through
+  no field is guessed, and a declared field counts on any host. A call
+  on the user's own provider key through
   OpenRouter (`is_byok`) is `unknown`: `usage.cost` is then only
   OpenRouter's fee, and the provider bills the tokens.
 - `estimate` — tokens × a price row (8.2). Most providers return
@@ -674,7 +675,8 @@ usage["cost"] = {
 Tokens are counted as they are billed: Gemini's OpenAI layer leaves
 thinking out of `completion_tokens`, so `out` is
 `total_tokens - prompt_tokens` there. A fault while pricing, or a price
-table that does not load, records `unknown`; it never fails a call. An attempt that failed before its usage arrived has
+table that does not load, records `unknown`; it never fails a call.
+An attempt that failed before its usage arrived has
 no cost record. `llm.judge` replies carry no cost (ADR-030).
 
 **8.2 Price rows are data in the agent repo.** One program,
