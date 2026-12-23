@@ -3063,9 +3063,47 @@ fn sliced_sleep(total: Duration, stop: &AtomicBool) {
     }
 }
 
-/// A run's wall budget, seconds — the runner's deadline and the
-/// stream's `budget.wall.limitS` (ADR-034 §1).
+/// The wall budget of a trigger or control run, seconds (ADR-005 §3
+/// run limits).
 const RUN_TIMEOUT_S: f64 = 1200.0;
+
+/// The wall ceiling of a chat run, seconds: a backstop for a runaway
+/// loop, not a budget (ADR-005 §3 run limits).
+const CHAT_RUN_TIMEOUT_S: f64 = 12.0 * 3600.0;
+
+// the blob sweep assumes that no run outlives its grace (ADR-023 §6)
+const _: () = assert!(CHAT_RUN_TIMEOUT_S < crate::retention::GRACE_S);
+
+/// What started a run. Decides its wall budget, and carries the trigger
+/// id of its summary (ADR-023 §8). A chat run has a trigger too, the
+/// chat watcher's, so the id alone does not tell the two apart.
+#[derive(Clone, Copy)]
+pub enum RunOrigin<'a> {
+    /// a message in the chat; the id is the chat watcher's trigger
+    Chat(&'a str),
+    /// a cron, once or event trigger
+    Trigger(&'a str),
+    /// the control API or an embedder
+    Control,
+}
+
+impl<'a> RunOrigin<'a> {
+    fn trigger(self) -> Option<&'a str> {
+        match self {
+            RunOrigin::Chat(id) | RunOrigin::Trigger(id) => Some(id),
+            RunOrigin::Control => None,
+        }
+    }
+
+    /// The runner's deadline and the stream's `budget.wall.limitS`
+    /// (ADR-034 §1), seconds.
+    fn wall_limit_s(self) -> f64 {
+        match self {
+            RunOrigin::Chat(_) => CHAT_RUN_TIMEOUT_S,
+            RunOrigin::Trigger(_) | RunOrigin::Control => RUN_TIMEOUT_S,
+        }
+    }
+}
 
 pub struct RunCtx {
     pub cage: Arc<Cage>,
@@ -3231,7 +3269,7 @@ impl RunCtx {
         spec: &str,
         args: &Value,
         stamp: &Value,
-        trigger: Option<&str>,
+        origin: RunOrigin,
     ) -> crate::activity::RunEmitter {
         let run = crate::activity::descriptor(
             stamp["id"].as_str().unwrap_or(""),
@@ -3239,7 +3277,7 @@ impl RunCtx {
             stamp["startedAt"].as_f64().unwrap_or(0.0),
             spec,
             args["space"].as_str().zip(args["chatId"].as_str()),
-            trigger,
+            origin.trigger(),
             self.self_peer.as_deref(),
         );
         // the runner sets the gauge when the store exists; the
@@ -3252,7 +3290,7 @@ impl RunCtx {
             run,
             broker.fuel_gauge.clone(),
             crate::runner::FUEL_PER_CELL,
-            RUN_TIMEOUT_S,
+            origin.wall_limit_s(),
             args["maxTurns"].as_u64(),
         )
     }
@@ -3266,9 +3304,9 @@ impl RunCtx {
         spec: &str,
         args: &Value,
         stamp: &Value,
-        trigger: Option<&str>,
+        origin: RunOrigin,
     ) -> Value {
-        let emitter = self.emitter(broker, spec, args, stamp, trigger);
+        let emitter = self.emitter(broker, spec, args, stamp, origin);
         emitter.started();
         let run = emitter.run().clone();
         broker.emitter = Some(emitter);
@@ -3347,20 +3385,18 @@ impl RunCtx {
         // Some(id) ties this run's trace to an id already handed to the
         // guest (agent_turns.traceRef); None mints a fresh one
         run_id: Option<String>,
-        // the trigger that fired this run (ADR-023 §8: `triggerId` on
-        // the run summary); None = chat/control/embedder run
-        trigger: Option<&str>,
+        origin: RunOrigin,
     ) -> Result<(String, RunResult)> {
         self.ensure_ready()?;
         let mut broker = self.broker(spec, run_id.unwrap_or_else(Self::new_run_id));
-        broker.writer.trigger = trigger.map(str::to_string);
+        broker.writer.trigger = origin.trigger().map(str::to_string);
         let run_id = broker.writer.run_id();
         // the stamp + activity make this entry double as the presence
         // source: working beats carry the freshest live run (ADR-025 §1)
         let activity: crate::broker::SharedActivity = Default::default();
         broker.activity = Some(activity.clone());
         let stamp = run_stamp(&run_id, spec, args);
-        let described = self.start_activity(&mut broker, spec, args, &stamp, trigger);
+        let described = self.start_activity(&mut broker, spec, args, &stamp, origin);
         self.live_runs.lock().unwrap().insert(
             run_id.clone(),
             crate::triggers::LiveRun {
@@ -3377,7 +3413,7 @@ impl RunCtx {
             args,
             mailbox,
             interrupt,
-            RUN_TIMEOUT_S,
+            origin.wall_limit_s(),
         );
         self.live_runs.lock().unwrap().remove(&run_id);
         let outcome = self.end_activity(outcome, &described);
@@ -3395,7 +3431,7 @@ impl RunCtx {
             .writer
             .dump(self.traces.as_ref())
             .map_err(|e| anyhow::anyhow!("trace.unpersisted: run {run_id}: {e:#}"))?;
-        self.publish_run(summary, trigger);
+        self.publish_run(summary, origin.trigger());
         Ok((
             run_id.clone(),
             RunResult {
@@ -3427,6 +3463,7 @@ impl RunCtx {
     /// through the space resolver.
     pub fn run_value(&self, spec: &str, args: &Value, source: Option<&str>) -> Result<Value> {
         self.ensure_ready()?;
+        let origin = RunOrigin::Control;
         let mut broker = self.broker(spec, Self::new_run_id());
         if let Some(src) = source {
             let inner = broker
@@ -3445,7 +3482,7 @@ impl RunCtx {
         let activity: crate::broker::SharedActivity = Default::default();
         broker.activity = Some(activity.clone());
         let stamp = run_stamp(&run_id, spec, args);
-        let described = self.start_activity(&mut broker, spec, args, &stamp, None);
+        let described = self.start_activity(&mut broker, spec, args, &stamp, origin);
         self.live_runs.lock().unwrap().insert(
             run_id.clone(),
             crate::triggers::LiveRun {
@@ -3462,7 +3499,7 @@ impl RunCtx {
             args,
             mailbox,
             interrupt,
-            RUN_TIMEOUT_S,
+            origin.wall_limit_s(),
         );
         self.live_runs.lock().unwrap().remove(&run_id);
         let outcome = self.end_activity(outcome, &described);
@@ -3472,7 +3509,7 @@ impl RunCtx {
             .writer
             .dump(self.traces.as_ref())
             .map_err(|e| anyhow::anyhow!("trace.unpersisted: run {run_id}: {e:#}"))?;
-        self.publish_run(summary, None);
+        self.publish_run(summary, origin.trigger());
         Ok(json!({
             "status": outcome.status,
             "value": outcome.value,
@@ -3686,7 +3723,8 @@ fn post_credential_requests(ctx: &RunCtx, refs: &[String]) -> usize {
 /// its next tick (a blocked host call — an LLM or HTTP request —
 /// returns first; the broker does not yet check the flag mid-call).
 /// A guest that HAS drained the item is wrapping up: the escalation
-/// stands down and the run's wall deadline is the backstop.
+/// stands down. The wrap-up is one or two model calls, each with its
+/// own timeout, and a hard break still lands.
 const BREAK_GRACE: Duration = Duration::from_secs(20);
 
 /// A stop landed on a live run. Hard: the watcher already set the
@@ -3876,7 +3914,7 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
             mailbox.clone(),
             interrupt,
             Some(run_id),
-            Some(&shared.chat_watch_id),
+            RunOrigin::Chat(&shared.chat_watch_id),
         );
         // Take the run down FIRST: a message typed while the terminal
         // bubbles post must start a fresh run, not inject into this
@@ -4465,7 +4503,8 @@ fn trigger_ticker(
 fn run_trigger_program(ctx: &RunCtx, trigger_id: &str, program: &str, args: &Value) -> RunResult {
     let mailbox: SharedMailbox = Default::default();
     let interrupt = Arc::new(AtomicBool::new(false));
-    ctx.run(program, args, mailbox, interrupt, None, Some(trigger_id))
+    let origin = RunOrigin::Trigger(trigger_id);
+    ctx.run(program, args, mailbox, interrupt, None, origin)
         .map(|(_, rr)| rr)
         .unwrap_or_else(|e| RunResult {
             status: "error".into(),
@@ -5142,6 +5181,22 @@ mod tests {
             .filter(|(m, p, _)| m == "POST" && p == "/v1/events")
             .map(|(_, _, b)| b.clone().unwrap_or_default()["data"].clone())
             .collect()
+    }
+
+    // --- run limits (ADR-005 §3) ------------------------------------------
+
+    #[test]
+    fn only_a_chat_run_gets_the_long_wall_limit() {
+        // both carry a trigger id: the origin tells them apart, not the id
+        let chat = RunOrigin::Chat("trg_1");
+        let trigger = RunOrigin::Trigger("trg_1");
+        assert_eq!(chat.trigger(), Some("trg_1"));
+        assert_eq!(trigger.trigger(), Some("trg_1"));
+        assert_eq!(RunOrigin::Control.trigger(), None);
+
+        assert_eq!(chat.wall_limit_s(), 43_200.0);
+        assert_eq!(trigger.wall_limit_s(), 1200.0);
+        assert_eq!(RunOrigin::Control.wall_limit_s(), 1200.0);
     }
 
     // --- bao.run.* (ADR-034 §7): a real Broker, the poster, the bus ------

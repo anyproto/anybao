@@ -2,8 +2,8 @@
 """Run a per-item step over many items in hops of N, each hop its own run.
 
 For "do X to each of these K items" when one item costs a model call
-or a slow fetch: a cell dies at the run's 20-minute wall limit and
-unwritten work is lost. Put the step in a program (programs@v1:
+or a slow fetch: a cell that dies midway loses its unwritten work, and
+the user waits for all of it. Put the step in a program (programs@v1:
 `def step(item, **args)` that WRITES its own result), test it on one
 item in a cell, then start() the chain: every hop is a fresh run with
 its own budget, the next hop is armed before the work, one progress

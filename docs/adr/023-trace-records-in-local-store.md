@@ -253,8 +253,8 @@ and the blobs to delete, with no I/O; `tracestore.rs` drives one over
 1. A blob stored less than 24 hours ago stays. Every store renews the
    stamp: `at` on a `trace_blobs` document, the mtime of a raw file. A
    document without `at` is from before this amendment and counts as
-   old. The rule assumes that no run lasts 24 hours (serve's limit is
-   20 minutes).
+   old. The rule assumes that no run lasts 24 hours (serve's longest
+   wall budget is 12 hours, for a chat run; ADR-005 §3).
 2. The delete tests the age again, in one step with the delete: a
    filter delete (one server write transaction) for the text blobs, a
    lock shared with the writers of the process for the raw files. A run

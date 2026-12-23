@@ -376,8 +376,9 @@ terminal record) and surfaces as `CellResult.interrupted` + `error`.
 The epoch callback returns a `RunLimit` (`Timeout` / `Interrupted`)
 on the wasmtime error's chain, and the runner's `limit_error` names
 the limit on the cell's terminal record: `FuelExhausted` (out of
-fuel), `RunTimeout` (the run's wall budget, `RUN_TIMEOUT_S` = 1200 s
-in serve), `Interrupted` (the hard break). The first two messages
+fuel), `RunTimeout` (the run's wall budget; in serve `RUN_TIMEOUT_S` =
+1200 s, and `CHAT_RUN_TIMEOUT_S` = 12 h for a chat run, ADR-005 §3),
+`Interrupted` (the hard break). The first two messages
 teach the recovery: smaller chunks, or a fresh run that writes as it
 goes. Any other trap keeps its root cause as `message` and the wasm
 backtrace as `detail` — a backtrace names the instruction the trap

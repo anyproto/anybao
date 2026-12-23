@@ -709,8 +709,9 @@ collapsing past the 1k inline budget. It rides the cell span as
      drain, between turns, and wraps up) AND a grace timer (20 s)
      sets the flag only if the item is still UNDRAINED then — a run
      stuck inside a long cell never saw it; a guest that drained it
-     is wrapping up, and the escalation stands down (the run's wall
-     deadline is the backstop). `hard: true` = **hard** — the flag
+     is wrapping up, and the escalation stands down (the wrap-up is
+     one or two model calls, each with its own timeout, and a hard
+     break still lands). `hard: true` = **hard** — the flag
      goes up immediately and NO mailbox item is queued (a trapped
      run could never use it; it would only buy one billed, discarded
      wrap-up call). A control record is never content: whatever its
@@ -759,10 +760,22 @@ collapsing past the 1k inline budget. It rides the cell span as
   window lacks the exchange), so the allocator itself must not lose
   rows to tombstones — ADR-017 §2 owns that.
 - **Run limits (amendment 2026-12-17, BOB-209).** The engine ends a
-  run on three limits: the wall budget (20 min), fuel, and the hard
+  run on three limits: the wall budget, fuel, and the hard
   break. Each ends the run as a typed error (`RunTimeout`,
   `FuelExhausted`, `Interrupted`; ADR-003 §5 amendment), never as a
   bare wasm backtrace.
+- **The wall budget depends on what started the run (amendment
+  2026-12-23, proposed).** A trigger run and a control run keep 20
+  minutes: nobody watches them, and due triggers run one after another,
+  so a stuck one holds up the rest. A chat run gets 12 hours. The person
+  in the chat sees it work and can stop it, and the turn, token and
+  fuel ceilings already end a long job; the 20-minute cut ended work
+  that was going well and lost what its cell still held in memory. The
+  12 hours are a backstop for a cell that waits in a loop, which none of
+  the other ceilings catch. They must stay below the 24-hour grace of
+  the blob sweep (ADR-023 §6); the build fails otherwise. `RunOrigin`
+  carries the distinction, because a chat run has a trigger id too (the
+  chat watcher's).
 - **How a run ended is data on the bubble, not text.** The host's
   terminal bubbles carry it in the message's `agent` group (any
   `chat_messages-v4`): `outcome` = `error` (the run died — the text

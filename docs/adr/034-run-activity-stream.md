@@ -70,7 +70,7 @@ materializes the run on a client that missed the start):
         "trigger": "<trigger id>" | null,                          // what fired a run nobody typed (ADR-023 §8)
         "device": "<peer id>"},                                    // ADR-015 identity
 "budget": {"fuel":  {"used": 12e9, "limit": 250e9},
-           "wall":  {"elapsedS": 41.2, "limitS": 1200},
+           "wall":  {"elapsedS": 41.2, "limitS": 43200},            // 1200 for a trigger or control run (ADR-005 §3)
            "turns": {"n": 3, "limit": 300},
            "tokens": {"in": 18200, "out": 1400, "cacheRead": 90000}}   // summed from llm.chat span outputs
 ```
