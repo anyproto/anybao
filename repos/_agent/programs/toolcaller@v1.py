@@ -1028,6 +1028,11 @@ def _wrapup(messages, llm, system, tier, reason, stats, tools):
         _tally(stats, reply.get("usage", {}))
         messages.append({"role": "assistant", "parts": reply["parts"]})
         texts = _texts(reply["parts"])
+    if not any(t.strip() for t in texts):
+        # no text after all (a provider may ignore `tool_choice`, a
+        # reply may hold only thinking): the run still says why it ends
+        texts = [f"I stopped before I could write a summary: {_plain_reason(reason)}. "
+                 f"Say \"continue\" and I will pick up where I left off."]
     return texts
 
 

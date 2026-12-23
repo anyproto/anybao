@@ -591,12 +591,37 @@ def test_tool_choice_none_keeps_the_tools_as_they_were(row, body, wire):
     normal, last = (p["json"] for p in host.posts)
     assert "tool_choice" not in normal and last["tool_choice"] == wire
     assert last["tools"] == normal["tools"]
-    assert "web_search_options" not in last   # text only: no search either
+    assert "web_search_options" not in last   # the proxy would run a search
     # no tools on the wire: nothing to choose from
     chat(MSGS, tool_choice="none")
     assert "tool_choice" not in host.posts[2]["json"]
     with pytest.raises(ValueError):
         chat(MSGS, tools=tools, tool_choice="any")
+
+
+def test_tool_choice_none_keeps_search_options_off_the_proxy():
+    # only the local proxy reads "none" as a tool-less call; elsewhere the
+    # request stays as the loop sent it
+    host = FakeHost({"provider": "openai-compat", "model": "anthropic/claude-sonnet-5.6",
+                     "base_url": "https://openrouter.ai/api/v1", "api_key_ref": "k",
+                     "traits": {"web_search": True}}, body=_openai_text("ok"))
+    load(host)["chat"](MSGS, tools=[{"name": "run_cell"}], tool_choice="none")
+    sent = host.posts[0]["json"]
+    assert sent["tool_choice"] == "none" and sent["web_search_options"] == {}
+
+
+@pytest.mark.parametrize("mode, call", [
+    ("fenced", "```cell\nprint(1)\n```"),
+    ("xml", '<tool_call>{"name": "run_cell", "arguments": {}}</tool_call>'),
+])
+def test_tool_choice_none_drops_a_call_written_as_text(mode, call):
+    def lift(text):
+        r = LLM["OpenAICompatAdapter"]().parse_response(_openai_text(text))
+        return LLM["_lift"](r, T(tool_mode=mode), text_only=True)
+    r = lift(f"Two of three done.\n{call}")
+    assert r["stop"] == "done"
+    assert [p["text"] for p in r["parts"]] == ["Two of three done."]
+    assert lift(call)["parts"] == []
 
 
 def test_anyai_backend_is_plain_json_under_the_proxy_deadline():
