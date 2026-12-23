@@ -4695,6 +4695,7 @@ fn election_thread(
     ctx: Arc<RunCtx>,
     stop: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
+    use crate::election::Flip;
     std::thread::spawn(move || {
         let Some(peer) = ctx.self_peer.clone() else {
             return; // enabled implies a peer id; belt and braces
@@ -4726,14 +4727,14 @@ fn election_thread(
                 read_failing = false;
             }
             let last = ctx.verdict.lock().unwrap().clone();
-            match (verdict.active, last.active) {
+            match verdict.flip_from(&last) {
                 // "use this device" on the device that is already
                 // active (ADR-015 §3): no gate change, but an explicit
                 // act — the takeover runs again and re-stamps the
                 // election-following records. This is the manual
                 // repair when a stamp of another device took the chat
                 // responder away from the winner.
-                (true, true) if verdict.renewed(&last) => {
+                Flip::Renewed => {
                     takeover(&shared, &ctx);
                     *ctx.verdict.lock().unwrap() = verdict;
                     info!(
@@ -4741,7 +4742,7 @@ fn election_thread(
                          takes the chat responder again"
                     );
                 }
-                (true, false) => {
+                Flip::Takeover => {
                     takeover(&shared, &ctx);
                     let claim = verdict.claim_seq.unwrap_or(0);
                     // the snapshot moves AFTER re-arm, gate and winner
@@ -4751,7 +4752,7 @@ fn election_thread(
                     *ctx.verdict.lock().unwrap() = verdict;
                     info!("election: TAKEOVER — this device is now the active bao (claim {claim})");
                 }
-                (false, true) => {
+                Flip::StandDown => {
                     *ctx.verdict.lock().unwrap() = verdict.clone();
                     // the new active device answers these; in-flight
                     // runs finish on their own (never interrupt a turn)
@@ -4767,7 +4768,7 @@ fn election_thread(
                 // (a switch between two OTHER devices) and rides the
                 // next beat. The standby repeat lives in the presence
                 // thread (ADR-015 §5), not here.
-                _ => *ctx.verdict.lock().unwrap() = verdict,
+                Flip::None => *ctx.verdict.lock().unwrap() = verdict,
             }
         }
     })
