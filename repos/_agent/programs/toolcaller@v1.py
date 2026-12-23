@@ -1004,7 +1004,9 @@ def _wrapup(messages, llm, system, tier, reason, stats, tools):
     # here made the biggest prompt of the run — the last one — a full
     # cache miss (105k uncached tokens, 7% of a 109-turn run's cost).
     # Text-only is asked for, not enforced by the wire; a model that
-    # answers with a tool call anyway gets one more, tool-less call.
+    # answers with a tool call anyway gets one more call, with
+    # `tool_choice: "none"`. That call keeps the tools too: a changed
+    # list invalidates the thinking blocks sent back (ADR-005 §2).
     parts = _dangling(messages, reason)
     parts.append({"type": "text", "text":
         f"[{reason}] No more cells. Write your final reply to the user: "
@@ -1021,7 +1023,8 @@ def _wrapup(messages, llm, system, tier, reason, stats, tools):
         parts = _dangling(messages, reason)
         parts.append({"type": "text", "text": "Text only — no tool calls. Summarize."})
         messages.append({"role": "user", "parts": parts})
-        reply = llm.chat(messages, system=system, tier=tier, tools=[])
+        reply = llm.chat(messages, system=system, tier=tier, tools=tools,
+                         tool_choice="none")
         _tally(stats, reply.get("usage", {}))
         messages.append({"role": "assistant", "parts": reply["parts"]})
         texts = _texts(reply["parts"])

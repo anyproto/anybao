@@ -572,6 +572,33 @@ def test_web_search_trait_leaves_a_tool_less_call_alone():
     assert "web_search_options" not in host.posts[0]["json"]
 
 
+@pytest.mark.parametrize("row, body, wire", [
+    ({"provider": "anthropic", "model": "claude-sonnet-5-6",
+      "base_url": "https://api.anthropic.com", "api_key_ref": "k"},
+     ANTHROPIC_DONE_RESP, {"type": "none"}),
+    ({"provider": "openai-compat", "backend": "anyai", "model": "claude/default",
+      "base_url": "http://127.0.0.1:20123/v1", "api_key_ref": "k",
+      "traits": {"web_search": True}},
+     _openai_text("ok"), "none"),
+])
+def test_tool_choice_none_keeps_the_tools_as_they_were(row, body, wire):
+    # ADR-005 §2: a changed tool list invalidates the thinking sent back
+    tools = [{"name": "run_cell", "description": "d"}]
+    host = FakeHost(row, body=body)
+    chat = load(host)["chat"]
+    chat(MSGS, tools=tools)
+    chat(MSGS, tools=tools, tool_choice="none")
+    normal, last = (p["json"] for p in host.posts)
+    assert "tool_choice" not in normal and last["tool_choice"] == wire
+    assert last["tools"] == normal["tools"]
+    assert "web_search_options" not in last   # text only: no search either
+    # no tools on the wire: nothing to choose from
+    chat(MSGS, tool_choice="none")
+    assert "tool_choice" not in host.posts[2]["json"]
+    with pytest.raises(ValueError):
+        chat(MSGS, tools=tools, tool_choice="any")
+
+
 def test_anyai_backend_is_plain_json_under_the_proxy_deadline():
     # the any-ui local AI proxy (PRO-1365): silent while a CLI queues or
     # thinks, so no stream to idle-cut; its own deadline is 600 s

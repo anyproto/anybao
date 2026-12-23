@@ -60,7 +60,8 @@ class JudgeUnavailable(Exception):
     pass
 
 
-def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
+def chat(messages, system="", tier="codegen", tools=None, max_tokens=None,
+         tool_choice=None):
     # a failing fake (llm_chat raised) reads as the provider failing
     try:
         return effect("test.llm", {"messages": messages, "system": system,

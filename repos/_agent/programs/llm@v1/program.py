@@ -393,6 +393,8 @@ class AnthropicAdapter:
     the next call reads.
     """
 
+    TOOL_CHOICE_NONE = {"type": "none"}
+
     def build_request(self, messages, system, tools, model, traits):
         """Neutral messages → the Anthropic wire request dict."""
         api_msgs = [self._to_anthropic_msg(m, traits) for m in messages]
@@ -612,6 +614,8 @@ class OpenAICompatAdapter:
     `reasoning_details` need it for tool-call continuity) or kept for
     the trace only (`advisory`).
     """
+
+    TOOL_CHOICE_NONE = "none"
 
     def build_request(self, messages, system, tools, model, traits):
         """Neutral messages → the OpenAI-compatible wire request dict."""
@@ -1627,7 +1631,8 @@ def profile(tier="codegen"):
 
 
 @span(kind="getter")  # noqa: F821 - guest global
-def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
+def chat(messages, system="", tier="codegen", tools=None, max_tokens=None,
+         tool_choice=None):
     # ADR-026 §5
     """One model call; returns the neutral Reply.
 
@@ -1645,6 +1650,8 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
     "classify" (fast/cheap — one-off judgments) or "vision" (file
     reads). `tools`: `[{name,
     description, input_schema?}]`, empty for plain completions.
+    `tool_choice`: "none" keeps `tools` on the wire but asks for text
+    only — a conversation that ran with tools must keep sending them.
     `max_tokens` overrides the profile's output cap (lower it for
     small classify-style calls). Returns `{parts, stop:
     "done"|"tool"|"length", usage: {in, out, cacheRead, cacheWrite}}`
@@ -1655,6 +1662,8 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
     after the retries; a text file past 1 MiB on an openai-compat tier
     raises `FileTooLarge` before any call — send a slice of it.
     """
+    if tool_choice not in (None, "none"):
+        raise ValueError(f'tool_choice: "none" or absent, not {tool_choice!r}')
     prov, _name, backend, traits = _resolve(tier)
     if max_tokens:
         traits = {**traits, "max_output": max_tokens}
@@ -1672,6 +1681,11 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
             system = "\n\n".join(system)
     messages, system, tools = _prepare(messages, system, tools or [], traits)
     req = adapter.build_request(messages, system, tools, prov["model"], traits)
+    if tool_choice and req.get("tools"):   # no tools on the wire: nothing to choose
+        req["tool_choice"] = adapter.TOOL_CHOICE_NONE
+        # to the local proxy "none" is a tool-less call, and that with
+        # search options is a web search (see build_request)
+        req.pop("web_search_options", None)
     req.update(traits["sampling"])
     be = BACKENDS[backend]
     req = be.get("finish", lambda r, _t: r)(req, traits)

@@ -492,7 +492,11 @@ drain mailbox (mailbox.drain syscall) → use("llm@v1").chat → stop?
            prefix; dropping them made the run's largest prompt a
            full cache miss. Text-only is asked, not enforced: a reply
            that still calls a tool gets its dangling result answered
-           and one more, tool-less call — amendment 2026-08-31),
+           and one more call with `tool_choice: "none"` — amendment
+           2026-08-31; that call keeps the tool list as well, because
+           a Claude thinking block is bound to the `system`, `tools`
+           and messages before it, and a changed list is a 400 on
+           Opus/Sonnet 5.6 and Fable 5.2 — amendment 2026-12-23),
            chat_send the summary (v1's max_tokens handling, kept). A truncated reply can carry a tool_call that never
            ran; the wrap-up user message MUST lead with a synthetic
            is_error ToolResult per dangling call ("not executed:

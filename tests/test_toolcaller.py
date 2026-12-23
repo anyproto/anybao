@@ -151,13 +151,14 @@ class World:
 
         class Llm:
             @staticmethod
-            def chat(messages, system="", tier="codegen", tools=None):
+            def chat(messages, system="", tier="codegen", tools=None, tool_choice=None):
                 # `system` is the joined text; `system_blocks` the cache blocks
                 blocks = system if isinstance(system, list) else [system]
                 w.llm_calls.append({"messages": [dict(m) for m in messages],
                                     "system": "\n\n".join(blocks),
                                     "system_blocks": blocks,
-                                    "tier": tier, "tools": tools})
+                                    "tier": tier, "tools": tools,
+                                    "tool_choice": tool_choice})
                 return w.replies.pop(0)
 
             @staticmethod
@@ -336,9 +337,10 @@ def test_turn_ceiling_wraps_up_not_cuts():
     assert [t["name"] for t in w.llm_calls[-1]["tools"]] == ["run_cell"]
 
 
-def test_wrapup_that_answers_with_a_tool_call_gets_one_toolless_retry():
+def test_wrapup_that_answers_with_a_tool_call_gets_one_text_only_retry():
     # the wrap-up asks for text; a model that calls a tool anyway is
-    # answered (dangling call) and asked once more without tools
+    # answered (dangling call) and asked once more with tool_choice none;
+    # the tools stay — changing them invalidates the thinking sent back
     stubborn = {"parts": [{"type": "tool_call", "id": "cell_late", "name": "run_cell",
                            "args": {"code": "x"}}],
                 "stop": "tool", "usage": {"in": 1, "out": 1}}
@@ -348,7 +350,8 @@ def test_wrapup_that_answers_with_a_tool_call_gets_one_toolless_retry():
     assert out["stop"] == "wrapup" and out["replies"] == ["summary"]
     assert len(w.llm_calls) == 3
     assert [t["name"] for t in w.llm_calls[1]["tools"]] == ["run_cell"]
-    assert w.llm_calls[2]["tools"] == []
+    assert w.llm_calls[2]["tools"] == w.llm_calls[0]["tools"]
+    assert [c["tool_choice"] for c in w.llm_calls] == [None, None, "none"]
     retry = w.llm_calls[2]["messages"][-1]
     assert retry["parts"][0] == {"type": "tool_result", "call_id": "cell_late",
                                  "content": "not executed: turn ceiling (1)",
