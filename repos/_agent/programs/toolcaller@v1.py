@@ -942,6 +942,15 @@ def _tally(stats, usage):
     for src, dst in (("in", "inTokens"), ("out", "outTokens"),
                      ("cacheRead", "cacheRead"), ("cacheWrite", "cacheWrite")):
         stats[dst] += usage.get(src, 0)
+    # ADR-006 §8.3: sum what the calls recorded; a call with no cost is
+    # counted, not priced. An estimate in the sum makes it an estimate.
+    cost = usage.get("cost") or {}
+    if cost.get("usd") is None:
+        stats["costUnknownCalls"] += 1
+        return
+    stats["costUsd"] = round((stats["costUsd"] or 0) + cost["usd"], 9)
+    if stats["costSource"] != "estimate":
+        stats["costSource"] = cost["source"]
 
 
 def _dangling(messages, reason):
@@ -1645,7 +1654,8 @@ def main(args):
             c._post_reply(space, chat_id, body)
 
     stats = {"inTokens": 0, "outTokens": 0,
-             "cacheRead": 0, "cacheWrite": 0, "cells": 0}
+             "cacheRead": 0, "cacheWrite": 0, "cells": 0,
+             "costUsd": None, "costSource": "unknown", "costUnknownCalls": 0}
     effect_counts = {}
     tokens = 0
     turn = 0

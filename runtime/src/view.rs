@@ -915,7 +915,8 @@ pub fn run_summary(
             .count(),
         "tokens": {"in": st["total"]["in"], "out": st["total"]["out"],
                    "cacheRead": st["total"]["cacheRead"], "cacheWrite": st["total"]["cacheWrite"]},
-        "costUsd": st["total"]["costUsd"], "model": st["run"]["model"],
+        "costUsd": st["total"]["costUsd"], "costSource": st["total"]["costSource"],
+        "costUnknownCalls": st["total"]["costUnknownCalls"], "model": st["run"]["model"],
     })
 }
 
@@ -1510,36 +1511,51 @@ pub fn render(store: &dyn TraceStore, run_id: &str, opts: &ShowOpts) -> anyhow::
     Ok(out)
 }
 
-/// Per-MTok USD prices keyed by model-id prefix (dated suffixes match) —
-/// viewer data, not config: the trace records the model, so a run is
-/// priceable offline. Edit the json to change rates.
-const MODEL_PRICING: &str = include_str!("model_pricing.json");
-
-struct Price {
-    input: f64,
-    output: f64,
-    cache_read: f64,
-    cache_write: f64,
+/// What a call, or a sum of calls, cost: added up from the `usage.cost`
+/// each call recorded, never priced here (ADR-006 §8.3).
+#[derive(Default, Clone, Copy)]
+struct Cost {
+    usd: Option<f64>,
+    estimate: bool,
+    /// answered calls with no recorded cost, left out of `usd`
+    unknown_calls: usize,
 }
 
-fn price_for(model: &str) -> Option<Price> {
-    let table: BTreeMap<String, BTreeMap<String, f64>> =
-        serde_json::from_str(MODEL_PRICING).expect("model_pricing.json is valid JSON");
-    // the full id first (`z-ai/glm-5.3`, an OpenRouter row), then the
-    // bare model behind a provider prefix (`anthropic/claude-sonnet-5`
-    // → the claude row); rows match as prefixes (dated variants)
-    let bare = model.rsplit('/').next().unwrap_or(model);
-    let (_, p) = table
-        .iter()
-        .find(|(k, _)| model.starts_with(k.as_str()))
-        .or_else(|| table.iter().find(|(k, _)| bare.starts_with(k.as_str())))?;
-    let get = |k: &str| p.get(k).copied().unwrap_or(0.0);
-    Some(Price {
-        input: get("in"),
-        output: get("out"),
-        cache_read: get("cacheRead"),
-        cache_write: get("cacheWrite"),
-    })
+impl Cost {
+    fn of_usage(usage: &Value) -> Cost {
+        if !usage.is_object() {
+            return Cost::default(); // no answer: nothing to count
+        }
+        let cost = &usage["cost"];
+        match cost["usd"].as_f64() {
+            Some(usd) => Cost {
+                usd: Some(usd),
+                estimate: cost["source"] != "provider",
+                unknown_calls: 0,
+            },
+            None => Cost {
+                unknown_calls: 1,
+                ..Cost::default()
+            },
+        }
+    }
+
+    fn add(&mut self, other: Cost) {
+        if let Some(usd) = other.usd {
+            self.usd = Some(self.usd.unwrap_or(0.0) + usd);
+        }
+        self.estimate |= other.estimate;
+        self.unknown_calls += other.unknown_calls;
+    }
+
+    /// The weakest source in the sum.
+    fn source(&self) -> &'static str {
+        match (self.usd, self.estimate) {
+            (None, _) => "unknown",
+            (Some(_), true) => "estimate",
+            (Some(_), false) => "provider",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1552,32 +1568,25 @@ struct TurnStats {
     cells: usize,
     effects: usize,
     llm_ms: i64,
+    cost: Cost,
 }
 
 impl TurnStats {
-    fn cost_usd(&self, p: &Price) -> f64 {
-        (self.input as f64 * p.input
-            + self.cache_read as f64 * p.cache_read
-            + self.cache_write as f64 * p.cache_write
-            + self.output as f64 * p.output)
-            / 1e6
-    }
-}
-
-impl TurnStats {
-    fn to_value(&self, price: Option<&Price>) -> Value {
+    fn to_value(&self) -> Value {
         json!({
             "stop": self.stop, "in": self.input, "cacheRead": self.cache_read,
             "cacheWrite": self.cache_write, "out": self.output,
             "cells": self.cells, "effects": self.effects, "llmMs": self.llm_ms,
-            "costUsd": price.map(|p| self.cost_usd(p)),
+            "costUsd": self.cost.usd, "costSource": self.cost.source(),
+            "costUnknownCalls": self.cost.unknown_calls,
         })
     }
 }
 
 /// The per-turn metrics as data — `{run: {id, program, model, status,
 /// durationMs, fuel}, turns: [{stop, in, cacheRead, cacheWrite, out,
-/// cells, effects, llmMs, costUsd}], total: {…}}`. Backs both the
+/// cells, effects, llmMs, costUsd, costSource, costUnknownCalls}],
+/// total: {…}}`. Backs both the
 /// `--stats` table and the guest's `effects.stats(run=…)` (ADR-003 §4).
 /// A turn's cells and effects are everything from its llm.chat begin
 /// up to the next turn's begin.
@@ -1648,6 +1657,7 @@ fn stats_with_model(records: &[Value], model: Option<String>) -> Value {
             t.cache_read = u["cacheRead"].as_i64().unwrap_or(0);
             t.cache_write = u["cacheWrite"].as_i64().unwrap_or(0);
             t.output = u["out"].as_i64().unwrap_or(0);
+            t.cost = Cost::of_usage(u);
             t.stop = s(&e["output"]["stop"]);
             t.llm_ms = e["meta"]["durMs"].as_i64().unwrap_or(0);
         } else {
@@ -1669,7 +1679,6 @@ fn stats_with_model(records: &[Value], model: Option<String>) -> Value {
         }
         rows.push(t);
     }
-    let price = price_for(&model);
     let mut tot = TurnStats::default();
     for t in &rows {
         tot.input += t.input;
@@ -1679,6 +1688,7 @@ fn stats_with_model(records: &[Value], model: Option<String>) -> Value {
         tot.cells += t.cells;
         tot.effects += t.effects;
         tot.llm_ms += t.llm_ms;
+        tot.cost.add(t.cost);
     }
     let term = records
         .iter()
@@ -1688,25 +1698,24 @@ fn stats_with_model(records: &[Value], model: Option<String>) -> Value {
             "id": s(&records[0]["run"]["id"]),
             "program": s(&records[0]["run"]["program"]),
             "model": model,
-            "priced": price.is_some(),
             "status": term.map(|t| if t["ok"] == true { "ok" } else { "FAILED" }),
             "durationMs": term.and_then(|t| t["metrics"]["duration_ms"].as_f64()),
             "fuel": term.map(|t| t["metrics"]["fuel_used"].clone()),
             "error": term.map(|t| t["error"].clone()),
         },
-        "turns": rows.iter().map(|t| t.to_value(price.as_ref())).collect::<Vec<_>>(),
-        "total": tot.to_value(price.as_ref()),
+        "turns": rows.iter().map(|t| t.to_value()).collect::<Vec<_>>(),
+        "total": tot.to_value(),
     })
 }
 
 /// `trace show --stats` — the per-turn metrics table (ADR-006 viewer
 /// parity): stop / tokens / cache / cells / effects / llm time per
-/// parentless llm.chat span, totals, and costUsd priced from the model
-/// the trace recorded.
+/// parentless llm.chat span, totals, and the recorded costUsd (ADR-006
+/// §8.3): `~` marks an estimate, a trailing `+` a sum that leaves out
+/// calls with no recorded cost.
 pub fn stats(store: &dyn TraceStore, run_id: &str) -> anyhow::Result<String> {
     let d = stats_data(store, run_id)?;
     let model = s(&d["run"]["model"]);
-    let priced = d["run"]["priced"] == true;
     let mut out = format!(
         "run {} — {} ({})\n",
         s(&d["run"]["id"]),
@@ -1729,7 +1738,21 @@ pub fn stats(store: &dyn TraceStore, run_id: &str) -> anyhow::Result<String> {
     let cost = |row: &Value| {
         row["costUsd"]
             .as_f64()
-            .map(|c| format!("{c:.4}"))
+            .map(|c| {
+                format!(
+                    "{}{c:.4}{}",
+                    if row["costSource"] == "estimate" {
+                        "~"
+                    } else {
+                        ""
+                    },
+                    if row["costUnknownCalls"] == 0 {
+                        ""
+                    } else {
+                        "+"
+                    }
+                )
+            })
             .unwrap_or_else(|| "-".into())
     };
     let line = |label: &str, row: &Value| {
@@ -1759,9 +1782,12 @@ pub fn stats(store: &dyn TraceStore, run_id: &str) -> anyhow::Result<String> {
     let mut total = d["total"].clone();
     total["stop"] = json!("");
     out.push_str(&line("tot", &total));
-    if !priced && !model.is_empty() {
+    let unknown = total["costUnknownCalls"].as_u64().unwrap_or(0);
+    if unknown > 0 {
         out.push_str(&format!(
-            "\n(no pricing for {model} — add it to model_pricing.json)\n"
+            "\n({unknown} of {} turns recorded no cost: no price row for the model, \
+             no price per token, or a trace from before costs were recorded)\n",
+            d["turns"].as_array().map_or(0, Vec::len)
         ));
     }
     Ok(out)
@@ -1967,8 +1993,8 @@ mod tests {
     }
 
     /// Two turns with usage + a cell between them: the table attributes
-    /// the cell and its effect to turn 1 and prices from the recorded
-    /// model (claude-sonnet-5: $3/$15, cache $0.30/$3.75 per MTok).
+    /// the cell and its effect to turn 1 and sums the recorded costs —
+    /// turn 1 the provider's number, turn 2 an estimate.
     fn two_turn_trace() -> Vec<Value> {
         vec![
             json!({"kind": "header", "schema": 2,
@@ -1985,7 +2011,8 @@ mod tests {
                    "meta": {"durMs": 1000},
                    "output": {"parts": [], "stop": "tool",
                               "usage": {"in": 2, "out": 300,
-                                        "cacheRead": 0, "cacheWrite": 1_000_000}}}),
+                                        "cacheRead": 0, "cacheWrite": 1_000_000,
+                                        "cost": {"usd": 2.503, "source": "provider"}}}}),
             json!({"kind": "span", "seq": 4, "phase": "begin", "span": "c1",
                    "parent": null, "name": "cell", "input": {}}),
             json!({"kind": "effect", "seq": 5, "effect": "http.get", "span": "c1",
@@ -2001,7 +2028,9 @@ mod tests {
                    "meta": {"durMs": 900},
                    "output": {"parts": [], "stop": "done",
                               "usage": {"in": 2, "out": 100,
-                                        "cacheRead": 1_000_000, "cacheWrite": 0}}}),
+                                        "cacheRead": 1_000_000, "cacheWrite": 0,
+                                        "cost": {"usd": 0.201, "source": "estimate",
+                                                 "prices": "2026-12-23"}}}}),
             json!({"kind": "cell", "seq": 9, "cell": "main", "ok": true,
                    "error": null, "interrupted": false,
                    "metrics": {"duration_ms": 2500, "fuel_used": 42}}),
@@ -2031,7 +2060,7 @@ mod tests {
     }
 
     #[test]
-    fn stats_table_per_turn_attribution_and_pricing() {
+    fn stats_table_per_turn_attribution_and_recorded_cost() {
         let store = MemTraceStore::new();
         store.write_run("run_st", &two_turn_trace(), &[]).unwrap();
         let out = stats(&store, "run_st").unwrap();
@@ -2042,36 +2071,58 @@ mod tests {
             .find(|l| l.trim_start().starts_with("1 "))
             .unwrap();
         assert!(t1.contains("tool"), "{t1}");
-        // 1M cacheWrite tokens at $2.50/MTok + 300 out at $10/MTok ≈ 2.5030
-        assert!(t1.contains("2.5030"), "{t1}");
+        assert!(t1.trim_end().ends_with(" 2.5030"), "{t1}");
         let t2 = out
             .lines()
             .find(|l| l.trim_start().starts_with("2 "))
             .unwrap();
-        // 1M cacheRead at $0.20/MTok + 100 out ≈ 0.2010
-        assert!(t2.contains("0.2010"), "{t2}");
+        assert!(t2.trim_end().ends_with(" ~0.2010"), "{t2}");
         let tot = out
             .lines()
             .find(|l| l.trim_start().starts_with("tot"))
             .unwrap();
-        assert!(tot.contains("2.7040"), "{tot}");
+        // one estimate in the sum makes the sum an estimate
+        assert!(tot.trim_end().ends_with(" ~2.7040"), "{tot}");
+        assert!(!out.contains("recorded no cost"), "{out}");
         assert!(out.contains("2.5s wall"), "{out}");
     }
 
     #[test]
-    fn stats_unknown_model_renders_dash_cost() {
+    fn stats_never_price_a_call_that_recorded_no_cost() {
+        // a trace from before ADR-006 §8, of a model with a known price
         let mut records = two_turn_trace();
-        records[2]["input"]["json"]["model"] = json!("thinkingmachines/Inkling");
+        for i in [3, 8] {
+            records[i]["output"]["usage"]
+                .as_object_mut()
+                .unwrap()
+                .remove("cost");
+        }
+        let d = stats_of(&records);
+        assert_eq!(d["total"]["costUsd"], Value::Null);
+        assert_eq!(d["total"]["costSource"], "unknown");
+        assert_eq!(d["total"]["costUnknownCalls"], 2);
         let store = MemTraceStore::new();
         store.write_run("run_x", &records, &[]).unwrap();
         let out = stats(&store, "run_x").unwrap();
-        assert!(
-            out.contains("no pricing for thinkingmachines/Inkling"),
-            "{out}"
-        );
-        assert!(out
-            .lines()
-            .any(|l| l.trim_start().starts_with("1 ") && l.contains('-')));
+        assert!(out.contains("2 of 2 turns recorded no cost"), "{out}");
+        let tot = out.lines().find(|l| l.trim_start().starts_with("tot"));
+        assert!(tot.unwrap().trim_end().ends_with(" -"), "{out}");
+    }
+
+    #[test]
+    fn stats_mark_a_sum_that_leaves_calls_out() {
+        let mut records = two_turn_trace();
+        records[8]["output"]["usage"]["cost"] = json!({"usd": null, "source": "unknown"});
+        let d = stats_of(&records);
+        assert_eq!(d["total"]["costUsd"], 2.503);
+        assert_eq!(d["total"]["costSource"], "provider");
+        assert_eq!(d["total"]["costUnknownCalls"], 1);
+        let sum = run_summary(&records, None, None, None);
+        assert_eq!(sum["costUsd"], 2.503);
+        assert_eq!(sum["costUnknownCalls"], 1);
+        // a call that never answered is not a call with an unknown cost
+        records[8]["output"] = Value::Null;
+        assert_eq!(stats_of(&records)["total"]["costUnknownCalls"], 0);
     }
 
     #[test]

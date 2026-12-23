@@ -71,7 +71,7 @@ lookalike URL into the chat). The host delivers consent to the human
 A host-side table, `runtime/src/oauth_providers.json`, embedded with
 `include_str!`. The mechanism matches `config_defaults.json`
 (ADR-006 §3) but **not** its destination: defaults merge into
-guest-readable config, this table never does (the `MODEL_PRICING`
+guest-readable config, this table never does (the former `MODEL_PRICING`
 precedent). Keyed by provider id:
 
 ```json

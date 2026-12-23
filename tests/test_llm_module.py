@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 import pytest
+from kernelenv import use_prices
 
 PROGRAMS_DIR = Path(__file__).resolve().parents[1] / "repos" / "_agent" / "programs"
 SRC = (PROGRAMS_DIR / "llm@v1" / "program.py").read_text()
@@ -46,7 +47,7 @@ def load(effect=None):
     g = {
         "effect": effect or (lambda name, payload: pytest.fail(f"unexpected effect {name!r}")),
         "span": lambda name=None, kind=None, label=None: (lambda f: f),
-        "use": lambda spec: pytest.fail(f"unexpected use({spec!r})"),
+        "use": use_prices,
         "Blob": k.Blob, "blob": k.blob, "EffectError": EffectError,
     }
     exec(compile(SRC, "llm@v1.py", "exec"), g)
@@ -747,7 +748,8 @@ def test_chat_openai_compat_url_and_bearer_credential():
     assert cred["about"]["label"] == "localhost:8000 API key"
     assert reply["stop"] == "tool"
     assert reply["usage"] == {"in": 90, "out": 20, "cacheRead": 0,
-                              "cacheWrite": 0}
+                              "cacheWrite": 0,
+                              "cost": {"usd": None, "source": "unknown"}}
 
 
 def test_chat_null_key_ref_sends_no_credential():

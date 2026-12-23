@@ -5420,8 +5420,8 @@ class _Client:
         userName?, userText?, think?, replies?, effects?, context?,
         bootAnchor?, messageIds?, traceRef?, interrupted?, llm?}` — llm
         subkeys `{stopReason, inTokens, outTokens, cacheRead, cacheWrite,
-        bootTokensEst, model, costUsd, fuelUsed, cells}`. seq
-        absent → one past the highest id ever written, deleted rows included
+        bootTokensEst, model, costUsd, costSource, costUnknownCalls,
+        fuelUsed, cells}`. seq absent → one past the highest id ever written, deleted rows included
         (client-assigned; safe under the ADR-015 single active writer, a
         duplicate seq write rejects). Returns {recordIds, seq}.
         """

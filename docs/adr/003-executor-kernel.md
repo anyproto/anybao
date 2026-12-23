@@ -205,7 +205,8 @@ effects.runs(program?, limit?)  # the run finder: [{id, program, status,
                                 #   duration, turns, title, modifiedAt}]
 effects.stats(run=ref)          # {run: {status, error, model, …},
                                 #   turns: [{stop, in, out, cache*, cells,
-                                #   effects, llmMs, costUsd}], total}
+                                #   effects, llmMs, costUsd, costSource,
+                                #   costUnknownCalls}], total}
 ```
 
 **Past runs (amendment 2026-08-28).** A chat reply's `traceRef`

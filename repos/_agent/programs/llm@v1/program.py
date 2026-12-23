@@ -24,6 +24,8 @@ import base64
 import json
 import re
 
+_price_of = use("prices@v1").price_of  # noqa: F821 - guest global; ADR-006 §8.2
+
 
 class UnsupportedMedia(Exception):
     """A File part this provider's wire cannot carry (ADR-020 §3) —
@@ -1156,6 +1158,41 @@ def _normalize_openai_compat(raw):
     return raw
 
 
+def _openrouter_cost(raw):
+    """OpenRouter sends `usage.cost` on every response. On the user's
+    own provider key (`is_byok`) what it covers is not verified: None.
+    """
+    u = raw.get("usage") or {}
+    cost = u.get("cost")
+    if u.get("is_byok") or isinstance(cost, bool) or not isinstance(cost, (int, float)):
+        return None
+    return cost
+
+
+# request options that change the price of a token: no row holds them
+_PRICED_OPTIONS = ("service_tier", "speed")
+
+
+def _cost_of(raw, usage, backend, req):
+    """What the call cost, and how we know (ADR-006 §8.1): the
+    provider's own number, else tokens × the price row, else unknown.
+    """
+    said = BACKENDS[backend].get("cost", lambda _r: None)(raw)
+    if said is not None:
+        return {"usd": said, "source": "provider"}
+    prompt = sum(usage.get(k, 0) for k in ("in", "cacheRead", "cacheWrite"))
+    row = _price_of(backend, req.get("model"))
+    if row is None or usage.get("missing") or not prompt \
+            or any(k in req for k in _PRICED_OPTIONS):
+        return {"usd": None, "source": "unknown"}
+    price = row
+    for step in row["steps"]:
+        if prompt > step["over"]:
+            price = step
+    usd = sum(usage.get(k, 0) * price[k] for k in ("in", "out", "cacheRead", "cacheWrite")) / 1e6
+    return {"usd": round(usd, 9), "source": "estimate", "prices": row["checked"]}
+
+
 _BEARER = {"header": "Authorization", "prefix": "Bearer "}
 
 # backends that can write explicit cache breakpoints; elsewhere a
@@ -1185,7 +1222,8 @@ BACKENDS = {
     "openrouter": {"path": "/chat/completions",
                    "credential": {**_BEARER, "label": "OpenRouter API key",
                                   "help": "https://openrouter.ai/settings/keys"},
-                   "finish": _finish_openrouter, "normalize": _normalize_openai_compat},
+                   "finish": _finish_openrouter, "normalize": _normalize_openai_compat,
+                   "cost": _openrouter_cost},
     "gemini": {"path": "/chat/completions",
                "credential": {**_BEARER, "label": "Google AI Studio API key",
                               "help": "https://aistudio.google.com/apikey"},
@@ -1647,7 +1685,8 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
     description, input_schema?}]`, empty for plain completions.
     `max_tokens` overrides the profile's output cap (lower it for
     small classify-style calls). Returns `{parts, stop:
-    "done"|"tool"|"length", usage: {in, out, cacheRead, cacheWrite}}`
+    "done"|"tool"|"length", usage: {in, out, cacheRead, cacheWrite,
+    cost: {usd, source: "provider"|"estimate"|"unknown"}}}`
     — `usage.missing: true` when the provider streamed no usage (the
     zeros are no count; `stream: false` on the tier row restores
     exact usage); a ≥400 provider status raises `LlmError(status,
@@ -1698,7 +1737,9 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
     else:
         raw = _post(payload, fold)
     raw = be.get("normalize", lambda r: r)(raw)
-    return _wall_out(table, _lift(adapter.parse_response(raw), traits))
+    reply = _lift(adapter.parse_response(raw), traits)
+    reply["usage"]["cost"] = _cost_of(raw, reply["usage"], backend, req)
+    return _wall_out(table, reply)
 
 
 def _fold(adapter, body, stream):

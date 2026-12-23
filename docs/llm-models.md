@@ -93,7 +93,10 @@ values and defaults in the source, meaning in ADR-005 §1.3.
    default `uv run pytest tests/test_llm_parity.py` replays it
    offline and fails on any request drift. **Supported = the golden
    trace is in the tree.**
-5. **Loop check.** Point a rig's tier at the model
+5. **Price.** A row in `repos/_agent/programs/prices@v1.py`: backend,
+   exact model id, USD per million tokens, the source and the date you
+   checked it (ADR-006 §8). None for OpenRouter, which sends the cost.
+6. **Loop check.** Point a rig's tier at the model
    (`cfg.set("llm.tier.codegen", {...})` from a cell, or the toml
    `[config]` table), deploy, text bao, read the trace
    (`docs/testing-agent-changes.md`).
