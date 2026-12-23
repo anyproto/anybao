@@ -24,7 +24,11 @@ import base64
 import json
 import re
 
-_price_of = use("prices@v1").price_of  # noqa: F821 - guest global; ADR-006 §8.2
+try:
+    _price_of = use("prices@v1").price_of  # noqa: F821 - guest global; ADR-006 §8.2
+except Exception:  # noqa: BLE001 - no table: every estimate is unknown, no call fails
+    def _price_of(_backend, _model):
+        return None
 
 
 class UnsupportedMedia(Exception):
@@ -834,6 +838,8 @@ class OpenAICompatAdapter:
                 final = {k: v for k, v in ch.items() if k not in ("choices", "usage")}
             if ch.get("usage"):
                 final["usage"] = ch["usage"]
+            if ch.get("service_tier"):    # the tier billed, once it is known
+                final["service_tier"] = ch["service_tier"]
             for choice in ch.get("choices") or []:
                 if choice.get("index", 0) != 0:
                     continue
@@ -1158,6 +1164,18 @@ def _normalize_openai_compat(raw):
     return raw
 
 
+def _normalize_gemini(raw):
+    """Gemini's OpenAI layer leaves the thinking tokens out of
+    `completion_tokens` and counts them in `total_tokens`. They are
+    output, and billed as output: put them back.
+    """
+    u = raw.get("usage") or {}
+    out = (u.get("total_tokens") or 0) - (u.get("prompt_tokens") or 0)
+    if out > (u.get("completion_tokens") or 0):
+        u["completion_tokens"] = out
+    return _normalize_openai_compat(raw)
+
+
 def _openrouter_cost(raw):
     """OpenRouter sends `usage.cost` on every response. On the user's
     own provider key (`is_byok`) what it covers is not verified: None.
@@ -1191,7 +1209,10 @@ def _standard_price(raw, backend, req):
             tier = req.get(field)    # the response is silent: what was asked
         if tier is not None and tier not in standard:
             return False
-    # a one-hour cache write costs more than the row's five-minute one
+    # an OpenAI cache write that lives longer than the default costs more
+    if (req.get("prompt_cache_options") or {}).get("ttl", "30m") != "30m":
+        return False
+    # so does Anthropic's one-hour write
     return not (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens")
 
 
@@ -1210,6 +1231,10 @@ def _priced(raw, usage, backend, req, base_url):
     said = BACKENDS[backend].get("cost", lambda _r: None)(raw)
     if said is not None:
         return {"usd": said, "source": "provider"}
+    if raw.get("stop_reason") == "refusal" and not raw.get("content"):
+        # Anthropic bills some refusals before any output and not others,
+        # and reports the tokens of both
+        return {"usd": None, "source": "unknown"}
     prompt = sum(usage.get(k, 0) for k in ("in", "cacheRead", "cacheWrite"))
     row = _price_of(backend, req.get("model"))
     if row is None or usage.get("missing") or not prompt \
@@ -1258,7 +1283,7 @@ BACKENDS = {
     "gemini": {"path": "/chat/completions",
                "credential": {**_BEARER, "label": "Google AI Studio API key",
                               "help": "https://aistudio.google.com/apikey"},
-               "finish": _thinking_reasoning_effort, "normalize": _normalize_openai_compat},
+               "finish": _thinking_reasoning_effort, "normalize": _normalize_gemini},
     "deepseek": {"path": "/chat/completions",
                  "credential": {**_BEARER, "label": "DeepSeek API key",
                                 "help": "https://platform.deepseek.com/api_keys"},

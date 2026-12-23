@@ -1102,7 +1102,7 @@ fn raw_text_fallback(
 
 /// Re-hydrate one record's `input`/`output` blob refs through single
 /// blob reads.
-fn resolve_record(
+pub(crate) fn resolve_record(
     store: &(impl TraceStore + ?Sized),
     run_id: &str,
     rec: Value,

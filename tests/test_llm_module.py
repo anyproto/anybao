@@ -41,13 +41,13 @@ class EffectError(Exception):
     """
 
 
-def load(effect=None):
+def load(effect=None, use=use_prices):
     from kernelenv import load_kernel
     k = load_kernel(effect=_kernel_effect)
     g = {
         "effect": effect or (lambda name, payload: pytest.fail(f"unexpected effect {name!r}")),
         "span": lambda name=None, kind=None, label=None: (lambda f: f),
-        "use": use_prices,
+        "use": use,
         "Blob": k.Blob, "blob": k.blob, "EffectError": EffectError,
     }
     exec(compile(SRC, "llm@v1.py", "exec"), g)

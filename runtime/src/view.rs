@@ -8,7 +8,7 @@
 //! payload. `--full` lifts every other clip.
 
 use crate::replay::resolve_blobs;
-use crate::tracestore::TraceStore;
+use crate::tracestore::{resolve_record, TraceStore};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -1522,11 +1522,12 @@ struct Cost {
 }
 
 impl Cost {
-    fn of_usage(usage: &Value) -> Cost {
-        if !usage.is_object() {
+    fn of_reply(reply: &Value) -> Cost {
+        // a reply whose blob is gone was still an answered call
+        if !reply["usage"].is_object() && !reply["__blob"].is_string() {
             return Cost::default(); // no answer: nothing to count
         }
-        let cost = &usage["cost"];
+        let cost = &reply["usage"]["cost"];
         match cost["usd"].as_f64() {
             Some(usd) => Cost {
                 usd: Some(usd),
@@ -1591,9 +1592,14 @@ impl TurnStats {
 /// up to the next turn's begin.
 pub fn stats_data(store: &dyn TraceStore, run_id: &str) -> anyhow::Result<Value> {
     // the log WITHOUT its blobs: usage/stop/timing live on the span
-    // records, the model on turn 1's request — that one blob is read
-    // alone when the request spilled
-    let records = store.load(run_id)?;
+    // records, the model on turn 1's request. A long reply spills with
+    // its usage, and so can the request: those blobs are read alone
+    let mut records = store.load(run_id)?;
+    for r in records.iter_mut() {
+        if r["name"] == "llm.chat" && r["output"]["__blob"].is_string() {
+            *r = resolve_record(store, run_id, r.take())?;
+        }
+    }
     let model = first_turn_request(&records)
         .map(|post| -> anyhow::Result<Value> {
             match post["input"]["__blob"].as_str() {
@@ -1656,7 +1662,7 @@ fn stats_with_model(records: &[Value], model: Option<String>) -> Value {
             t.cache_read = u["cacheRead"].as_i64().unwrap_or(0);
             t.cache_write = u["cacheWrite"].as_i64().unwrap_or(0);
             t.output = u["out"].as_i64().unwrap_or(0);
-            t.cost = Cost::of_usage(u);
+            t.cost = Cost::of_reply(&e["output"]);
             t.stop = s(&e["output"]["stop"]);
             t.llm_ms = e["meta"]["durMs"].as_i64().unwrap_or(0);
         } else {
@@ -2119,9 +2125,31 @@ mod tests {
         let sum = run_summary(&records, None, None, None);
         assert_eq!(sum["costUsd"], 2.503);
         assert_eq!(sum["costUnknownCalls"], 1);
+        let store = MemTraceStore::new();
+        store.write_run("run_p", &records, &[]).unwrap();
+        let out = stats(&store, "run_p").unwrap();
+        let tot = out.lines().find(|l| l.trim_start().starts_with("tot"));
+        assert!(tot.unwrap().trim_end().ends_with(" 2.5030+"), "{out}");
         // a call that never answered is not a call with an unknown cost
         records[8]["output"] = Value::Null;
         assert_eq!(stats_of(&records)["total"]["costUnknownCalls"], 0);
+    }
+
+    #[test]
+    fn stats_read_the_usage_of_a_reply_that_spilled() {
+        let mut records = two_turn_trace();
+        let text = records[3]["output"].to_string();
+        records[3]["output"] = json!({"__blob": "sha256:r1", "bytes": text.len()});
+        let store = MemTraceStore::new();
+        store
+            .write_run("run_b", &records, &[("sha256:r1".into(), text)])
+            .unwrap();
+        let d = stats_data(&store, "run_b").unwrap();
+        assert_eq!(d["turns"][0]["costUsd"], 2.503);
+        assert_eq!(d["turns"][0]["out"], 300);
+        assert_eq!(d["total"]["costUnknownCalls"], 0);
+        // the blob is gone: the call is left out, and the sum says so
+        assert_eq!(stats_of(&records)["total"]["costUnknownCalls"], 1);
     }
 
     #[test]

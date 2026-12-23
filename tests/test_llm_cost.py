@@ -18,6 +18,8 @@ ANTHROPIC = {"provider": "anthropic", "model": "claude-sonnet-5-6",
 OPENROUTER = {"provider": "openai-compat", "model": "z-ai/glm-5.3",
               "base_url": "https://openrouter.ai/api/v1", "api_key_ref": "k"}
 OPENAI = {**OPENROUTER, "model": "gpt-6-sol", "base_url": "https://api.openai.com/v1"}
+GEMINI = {**OPENROUTER, "model": "gemini-3.8-flash",
+          "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"}
 UNKNOWN = {"usd": None, "source": "unknown"}
 
 
@@ -52,6 +54,15 @@ def test_a_step_prices_the_whole_call_past_its_limit(cached, usd):
     row = {**ANTHROPIC, "model": "claude-haiku-5-5"}
     got = cost(row, anthropic(input_tokens=1, output_tokens=0, cache_read_input_tokens=cached))
     assert got["usd"] == pytest.approx(usd, rel=1e-3)
+
+
+def test_a_step_prices_every_kind_of_token():
+    row = {**ANTHROPIC, "model": "claude-haiku-5-5"}
+    got = cost(row, anthropic(input_tokens=1000, output_tokens=2000,
+                              cache_read_input_tokens=100_000,
+                              cache_creation_input_tokens=10_000))
+    # 1k × $0.50 + 2k × $2.50 + 100k × $0.05 + 10k × $0.625, per million
+    assert got["usd"] == pytest.approx(0.01675)
 
 
 def test_the_providers_own_number_wins():
@@ -114,6 +125,56 @@ def test_the_response_tier_wins_over_the_one_asked_for():
     assert cost({**ANTHROPIC, "options": {"service_tier": "standard_only"}},
                 anthropic(input_tokens=10, output_tokens=5,
                           service_tier="standard"))["source"] == "estimate"
+
+
+@pytest.mark.parametrize("tier, source", [
+    (None, "estimate"), ("standard", "estimate"), ("default", "estimate"),
+    ("flex", "unknown"), ("priority", "unknown"),
+])
+def test_gemini_bills_thinking_as_output(tier, source):
+    # the recorded shape: 21 thinking tokens only `total_tokens` counts
+    body = {**openai(prompt_tokens=13, completion_tokens=0, total_tokens=34),
+            "service_tier": tier}
+    usage = load(FakeHost(GEMINI, body=body))["chat"](MSGS)["usage"]
+    assert usage["out"] == 21 and usage["cost"]["source"] == source
+    if source == "estimate":
+        row = PRICES.price_of("gemini", GEMINI["model"])
+        assert usage["cost"]["usd"] == pytest.approx((13 * row["in"] + 21 * row["out"]) / 1e6)
+
+
+def test_gemini_without_a_total_keeps_its_count():
+    body = openai(prompt_tokens=13, completion_tokens=5)
+    assert load(FakeHost(GEMINI, body=body))["chat"](MSGS)["usage"]["out"] == 5
+
+
+def test_a_stream_that_names_its_tier_late_is_heard():
+    sse = "".join(f"data: {json.dumps(c)}\n\n" for c in (
+        {"service_tier": None, "choices": [
+            {"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]},
+        {"service_tier": "priority", "choices": [],
+         "usage": {"prompt_tokens": 10, "completion_tokens": 5}})) + "data: [DONE]\n\n"
+    assert cost(OPENAI, sse) == UNKNOWN
+
+
+def test_a_longer_openai_cache_write_is_unknown():
+    body = openai(prompt_tokens=10, completion_tokens=5)
+    def of(ttl):
+        return cost({**OPENAI, "options": {"prompt_cache_options": {"ttl": ttl}}}, body)
+    assert of("30m")["source"] == "estimate" and of("12h") == UNKNOWN
+
+
+def test_a_refusal_before_any_output_may_not_be_billed():
+    refused = {**anthropic(input_tokens=1000, output_tokens=0), "stop_reason": "refusal"}
+    assert cost(ANTHROPIC, {**refused, "content": []}) == UNKNOWN
+    # partway through the reply it always is
+    assert cost(ANTHROPIC, refused)["source"] == "estimate"
+
+
+def test_no_price_table_fails_no_call():
+    def broken(_spec):
+        raise RuntimeError("no such program")
+    host = FakeHost(ANTHROPIC, body=anthropic(input_tokens=10, output_tokens=5))
+    assert load(host, use=broken)["chat"](MSGS)["usage"]["cost"] == UNKNOWN
 
 
 def test_an_anthropic_wire_on_a_gateway_is_unknown():
