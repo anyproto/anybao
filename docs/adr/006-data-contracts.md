@@ -168,8 +168,7 @@ reads the registry.
   blob-resolved, `--full` lifts clips, `--system` prints the system
   prompt, and `--stats` renders the per-turn metrics table (stop /
   tokens / cacheRead+Write / cells / effects / llm ms, with totals and
-  costUsd, the sum of the costs the calls recorded (§8; the embedded
-  price table of 2026-07-17 is gone)).
+  costUsd, the sum of the costs the calls recorded (§8)).
   Turn 1's boot channel is announced in a `boot:` header line (system
   prompt size, boot-window message count, tool names) with `--boot`
   dumping the window verbatim; content clips carry their hidden size
@@ -630,16 +629,14 @@ and stay numbers. Contract and rationale: ADR-019.
 
 ### 8. Run cost (amendment 2026-12-23)
 
-**Why.** `anyrt` prices a run when somebody reads it, from
-`model_pricing.json`, a hand-written table inside the binary. A price
-change needs a runtime release. A row matches as a prefix, so a new
-model takes the price of an older one (`claude-opus-5-6` reads the
-`claude-opus-5` row) and the number looks right. After a price change
-an old run shows a new cost. Four numbers cannot hold a price step by
-prompt size. This section replaces that table.
+**Why.** A price table inside the binary, applied when somebody reads a
+run, needs a runtime release for each price change and gives an old run
+a new cost. A match by prefix gives a new model the price of an older
+one, and the number looks right. So the cost is recorded once, when the
+call happens, and a price is found by exact model id or not at all.
 
-**8.1 The cost is recorded with the call.** `llm@v1` adds `cost` to
-the reply's `usage`, so it lands on the `llm.chat` span end:
+**8.1 The cost is recorded with the call.** `llm@v1.chat` adds `cost`
+to the reply's `usage`, so it lands on the `llm.chat` span end:
 
 ```python
 usage["cost"] = {
@@ -652,19 +649,33 @@ usage["cost"] = {
 - `provider` — the response carried a cost. A backend declares the
   field it reads (OpenRouter: `usage.cost`, sent on every response);
   no field is guessed. A call on the user's own provider key through
-  OpenRouter (`is_byok`) is `unknown` until its meaning is verified.
+  OpenRouter (`is_byok`) is `unknown`: `usage.cost` is then only
+  OpenRouter's fee, and the provider bills the tokens.
 - `estimate` — tokens × a price row (8.2). Most providers return
   tokens only, so an exact number does not exist for them.
-- `unknown` — no price row, a subscription or a local server (no price
-  per token), a request option that changes the price
-  (`service_tier`, `speed`), or no usage in the response. Never the
-  price of a related model, never zero.
+- `unknown` — any of these. Never the price of a related model, never
+  zero:
+  - there is no price row, or no usage in the response;
+  - the call went to a host that is not the backend's own (the host its
+    key is bound to, ADR-021 §8.1). The same wire on a gateway, a
+    regional host or a subscription proxy has another price;
+  - the response names a price tier that is not the standard one. A
+    backend declares the fields and their standard values: Anthropic
+    `usage.service_tier`, `usage.speed`, `usage.inference_geo`; OpenAI
+    and Gemini `service_tier`. The response decides, because an account
+    setting can change the tier of a request that names none. A tier
+    option in the request counts only when the response has no such
+    field;
+  - the call wrote to the cache with a lifetime that the row does not
+    price (Anthropic's 1 hour).
 
-An attempt that failed before its usage arrived is not counted.
+A fault while pricing records `unknown`; it never fails a call that the
+provider answered. An attempt that failed before its usage arrived has
+no cost record. `llm.judge` replies carry no cost (ADR-030).
 
 **8.2 Price rows are data in the agent repo.** One program,
 `prices@v1`, holds only the table; `llm@v1` reads it through `use()`.
-A new price ships with an `_agent` deploy, without a new `anyrt`.
+A new price ships with an `_agent` deploy.
 
 ```python
 {"backend": "anthropic", "model": "claude-haiku-5-5",
@@ -674,44 +685,82 @@ A new price ships with an `_agent` deploy, without a new `anyrt`.
  "source": "models.dev", "checked": "2026-12-23"}
 ```
 
-- USD per million tokens. A row matches on the backend and the EXACT
-  model id, with an optional date suffix (`-20260301`). No prefixes.
+- The table is one plain literal, so the drift job can read it and
+  write it again without running it.
+- USD per million tokens, at the provider's standard tier. A row
+  matches on the backend and the EXACT model id, with an optional
+  `-YYYYMMDD` at the end. No prefixes, no other suffix.
 - `steps`: when the prompt (`in + cacheRead + cacheWrite`) is over the
   limit, the step's prices apply to the whole call.
+- `cacheWrite` is the price of the lifetime that `llm@v1` asks for
+  (Anthropic: 5 minutes, ADR-005 §1.4).
+- A row holds the price in force on its `checked` date. An announced
+  price enters the row when it starts, not before.
+- `source` names the public list the price came from (`models.dev`,
+  `litellm`), or the provider page a person read. A row with a page is
+  hand-kept: the drift job (8.4) never edits it.
 - The same model on another backend is another row: the price belongs
   to who bills it. `openrouter` needs no rows, its cost is `provider`.
 - A price that varies by the hour (DeepSeek) has no row.
 
-**8.3 Readers add, they do not price.** `price_for` and
-`model_pricing.json` are removed. `--stats`, `effects.stats`,
-`agent_runs.costUsd` and `agent_turns.llm.costUsd` (unpopulated until
-now, §1) sum the recorded costs. `costUsd` keeps its shape, a number or
-null. Beside it, `costSource` is the weakest source in the sum, and
-`costUnknownCalls` counts the calls left out. The table shows an
-estimate as `~0.0123` and a sum that leaves calls out as `0.0123+`.
-A run's rows are the loop's own calls, as for the token columns: a
-model call a cell makes has its cost on its own span only. A trace from
-before this amendment has no cost and shows `-`; it is not priced
-later.
+**8.3 Readers add, they do not price.** `--stats`, `effects.stats`,
+`agent_runs.costUsd` and `agent_turns.llm.costUsd` (§1) sum the
+recorded costs of the loop's own answered calls, as the token columns
+do: a model call that a cell or a facade makes has its cost on its own
+span only.
 
-**8.4 Drift.** A nightly workflow compares the rows with public price
-lists, in the way `model-nightly` works:
+- `costUsd` is a number, or null when no call has a cost.
+- `costSource` is the weakest source in the sum (`estimate` is weaker
+  than `provider`), and null when `costUsd` is null.
+- `costUnknownCalls` counts the loop's answered calls whose cost is
+  `unknown`.
+- A reader that shows `costUsd` shows both marks: `~0.0123` for an
+  estimate, `0.0123+` for a sum that leaves calls out, `-` for none.
+- A trace whose calls have no cost record shows `-`; it is not priced
+  later. A stored `agent_runs` row has its summary from the end of its
+  run, so a row with `costUsd` and no `costSource` holds a number from
+  a price table. A reader treats that number as absent.
 
-- models.dev is the main source, LiteLLM's list the second opinion.
-  OpenRouter's list is not used: its prices are its own.
-- A changed price opens ONE pull request that edits the rows; while it
-  is open, new changes update it. A person merges it. The lists
-  disagree in practice (2026-12-23: Gemini 3.7 Flash is 1.50 / 7.50 on
-  models.dev, 0.75 / 3.75 on the other two), so the pull request marks
-  such a row and does not choose.
-- A list that cannot be read, or a row that no list has, fails the
-  workflow. It is not reported as "no change".
+**8.4 Drift.** A nightly workflow compares the rows with two public
+price lists, models.dev and LiteLLM's. OpenRouter's list is not used:
+its prices are its own.
+
+- **What is compared.** A committed snapshot holds what each list says
+  for each model in the table. A change is a list value that differs
+  from the snapshot, after both are rounded to 6 decimals per million
+  tokens. The lists disagree with each other for weeks at a time, and
+  a comparison of the rows with the lists would report that again each
+  night; the snapshot makes a merge the acknowledgement.
+- **What it writes.** A change opens a pull request that updates the
+  snapshot. It also edits the row of a changed model when every list
+  that has the model gives the same price, so a real price change
+  reaches the row when the second list follows. While the lists
+  disagree the row keeps its prices, and a hand-kept row always does.
+  For those the pull request shows both values, the row and the
+  provider's price page, and a person decides. A model that leaves a
+  list is a change too. A model that no list has is no error.
+- **`checked`** moves only on a row that the pull request edits.
+- **One pull request.** The job owns one fixed branch and builds it
+  again from `main` each night, so an open pull request always holds
+  the whole difference. The body says not to push to that branch: a
+  correction goes to `main`. A person merges it. A pull request closed
+  without a merge opens again the next night while the lists still
+  differ from the snapshot.
+- **Failure is loud.** A list that the job cannot read or parse fails
+  the run and opens an issue, or adds to the open one. It is never
+  reported as "no change", and a list that fails changes no row.
+- The job copies only numbers it parsed from a list into the repo.
 - Nothing fetches prices at run time: that would add a third party to
   every install, and nobody would review the change.
 
-**8.5 Limits.** An estimate can be late: a new price reaches a user
-with the next deploy, and runs before that keep the old one. It covers
-model tokens only, not a provider's search or tool fees.
+**8.5 Limits.**
+
+- An estimate can be late. A merged price reaches a user with the next
+  deploy of the channel, which follows an any-ui release. Until then a
+  changed price is wrong, from the day it starts.
+- It covers model tokens only, not a provider's search or tool fees.
+- An attempt that broke off after the provider started to answer can be
+  billed, and is not in the sum or in `costUnknownCalls`.
 
 ## Consequences
 
