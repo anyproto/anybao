@@ -198,7 +198,8 @@ pre-election overlap and the remote-runner future. The UI dedups by
   bao" — `winner` names it (the devices registry has its name,
   ADR-015 §5) — and that device is offline if it does not beat
   itself. Never "online". A standby that names no `winner` is a
-  responder that is paused or pruned: nothing answers chat.
+  pruned device, or an account where no device holds the claim until
+  the user picks one (ADR-015 §2): nothing answers chat.
 - no fresh beat at all ⇒ offline.
 
 The switch is the user's, explicit, on the device they want (ADR-015

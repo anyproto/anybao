@@ -167,6 +167,10 @@ struct State {
     /// the derived `bao` space of an older account: with it set, a
     /// marked create answers `409 space.derived_exists`
     derived_bao: Option<String>,
+    /// how many times this device claimed the bao role
+    bao_claims: i64,
+    /// the next claim answers 500
+    fail_claim: bool,
     /// (space, local collection name) → id → document
     local: BTreeMap<(String, String), BTreeMap<String, Value>>,
     next_space: u64,
@@ -193,6 +197,11 @@ impl FakeSpace {
     /// marked create is refused and names this id.
     pub fn hold_derived_bao(&self, space_id: &str) {
         self.state.lock().expect("fake lock").derived_bao = Some(space_id.to_string());
+    }
+
+    /// Make the next `POST /v1/devices/activate` fail once.
+    pub fn fail_next_claim(&self) {
+        self.state.lock().expect("fake lock").fail_claim = true;
     }
 
     /// Seed one object row verbatim (property groups + top-level keys such
@@ -1099,6 +1108,21 @@ impl Transport for FakeSpace {
             ("POST", ["v1", "spaces", sp, "modify"]) => return Ok(s.modify(sp, &body)),
             ("GET", ["v1", "spaces"]) => json!({"spaces": s.spaces}),
             ("POST", ["v1", "spaces"]) => return Ok(s.create_space(&body)),
+            ("POST", ["v1", "devices", "activate"]) => {
+                if std::mem::take(&mut s.fail_claim) {
+                    return Ok(err(500, "internal", "claim refused"));
+                }
+                s.bao_claims += 1;
+                json!({})
+            }
+            ("GET", ["v1", "devices"]) => {
+                let (claims, active) = match s.bao_claims {
+                    0 => (json!({}), json!({})),
+                    n => (json!({"bao": {"seq": n, "at": 1}}), json!({"bao": "me"})),
+                };
+                json!({"self": "me", "active": active,
+                       "devices": [{"peerId": "me", "activeClaims": claims}]})
+            }
             ("PUT", ["v1", "local", "collections"]) => {
                 let key = (
                     body["spaceId"].as_str().unwrap_or("").to_string(),

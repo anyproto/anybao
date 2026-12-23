@@ -2625,13 +2625,13 @@ fn supervise(sup: Arc<Supervisor>, cage: Arc<Cage>, stop: Arc<AtomicBool>) {
 /// Create the account's agent space and everything in it (ADR-006
 /// §0) — the ONE create path; `start` never creates. Steps: the marked
 /// space, the general chat, the `bao/v1` bundle with the store types
-/// and anchors, the soft config and secret seeds, the chat-responder
-/// record (last: its presence marks a finished bootstrap). Returns
-/// the space id.
+/// and anchors, the soft config and secret seeds, the claim of the bao
+/// role for this device (ADR-015 §2), the chat-responder record (last:
+/// its presence marks a finished bootstrap). Returns the space id.
 ///
 /// - `409 space.derived_exists`: the account already has an agent
 ///   space (an older derived one) — its id is returned, no seed is
-///   written.
+///   written and nothing is claimed.
 /// - An agent space that holds a chat-responder record is set up: an
 ///   error. One that holds none is completed, so a bootstrap that
 ///   stopped half way can run again.
@@ -2688,7 +2688,12 @@ fn bootstrap_with(c: &Client, cfg: &Config) -> Result<String> {
         &cfg.secret_overrides,
         true,
     );
-    // ownerless: the device that serves claims it (ADR-018 §3)
+    // The user set bao up on this device, so it answers here (ADR-015
+    // §2). Before the last step: no device serves this space until the
+    // responder record exists, so the first boot reads this claim, and
+    // a bootstrap that fails here can run again.
+    crate::election::claim_at_setup(c)?;
+    // ownerless: the active device stamps it (ADR-018 §3)
     seed_chat_watch(c, &space, &stores.triggers, &stores.triggers_ds, &chat, "")?;
     info!("bootstrap: agent space {space} is set up");
     Ok(space)
@@ -2893,7 +2898,9 @@ fn boot_on_space(
     // tech-space registry and take the gate's boot verdict. Standby ⇒
     // chat watch and ticker stay idle (and the standing-trigger records
     // below aren't stamped) until the election thread flips the gate.
-    let election = crate::election::boot(&client, env!("CARGO_PKG_VERSION"));
+    // A registry that does not answer fails the boot — the supervisor
+    // retries it; this device never answers on a guess (§4).
+    let election = crate::election::boot(&client, env!("CARGO_PKG_VERSION"))?;
     step("election settled");
 
     // trace storage (ADR-001 §8 / ADR-023 §1): local-store collections
@@ -5787,6 +5794,13 @@ mod tests {
         Client::with_transport(Box::new(crate::testutil::FakeSpace::new()))
     }
 
+    /// The newest bao claim number in the fake's registry, 0 for none.
+    fn fake_claims(c: &Client) -> i64 {
+        c.list_devices().unwrap()["devices"][0]["activeClaims"]["bao"]["seq"]
+            .as_i64()
+            .unwrap_or(0)
+    }
+
     fn types_by_xkey(c: &Client, sp: &str, xkey: &str) -> Vec<String> {
         c.list_types(sp)
             .unwrap()
@@ -6154,10 +6168,35 @@ mod tests {
             find_chat_watch(&c, &space, &stores.triggers, &stores.triggers_ds).unwrap(),
             Some(CHAT_WATCH_ID.to_string())
         );
-        // a second bootstrap creates nothing and says so
+        assert_eq!(
+            fake_claims(&c),
+            1,
+            "the device that sets bao up holds the role"
+        );
+        // a second bootstrap creates nothing, claims nothing and says so
         let err = bootstrap_with(&c, &cfg).unwrap_err();
         assert!(format!("{err:#}").contains("already set up"), "{err:#}");
         assert_eq!(c.list_spaces(None).unwrap().len(), 1);
+        assert_eq!(fake_claims(&c), 1);
+    }
+
+    #[test]
+    fn a_bootstrap_whose_claim_fails_is_not_finished_and_runs_again() {
+        let fake = crate::testutil::FakeSpace::new();
+        fake.fail_next_claim();
+        let c = Client::with_transport(Box::new(fake));
+        let err = bootstrap_with(&c, &Config::default()).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("claiming the bao role"),
+            "{err:#}"
+        );
+        let space = resolve_agent_space(&c, None).unwrap().unwrap();
+        let stores = provision_agent_stores(&c, &space).unwrap();
+        let watch = || find_chat_watch(&c, &space, &stores.triggers, &stores.triggers_ds).unwrap();
+        assert_eq!(watch(), None, "no device serves a half-made space");
+        assert_eq!(bootstrap_with(&c, &Config::default()).unwrap(), space);
+        assert!(watch().is_some());
+        assert_eq!(fake_claims(&c), 1);
     }
 
     #[test]
@@ -6196,6 +6235,8 @@ mod tests {
         assert_eq!(c.list_spaces(None).unwrap().len(), 1);
         // no seed was written: the space holds no bao/v1 bundle
         assert!(c.get_bundle("derived-bao", "bao/v1").is_err());
+        // and the role stays where it is
+        assert_eq!(fake_claims(&c), 0);
     }
 
     #[test]
