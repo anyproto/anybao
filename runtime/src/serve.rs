@@ -2625,13 +2625,13 @@ fn supervise(sup: Arc<Supervisor>, cage: Arc<Cage>, stop: Arc<AtomicBool>) {
 /// Create the account's agent space and everything in it (ADR-006
 /// §0) — the ONE create path; `start` never creates. Steps: the marked
 /// space, the general chat, the `bao/v1` bundle with the store types
-/// and anchors, the soft config and secret seeds, the chat-responder
-/// record (last: its presence marks a finished bootstrap). Returns
-/// the space id.
+/// and anchors, the soft config and secret seeds, the claim of the bao
+/// role for this device (ADR-015 §2), the chat-responder record (last:
+/// its presence marks a finished bootstrap). Returns the space id.
 ///
 /// - `409 space.derived_exists`: the account already has an agent
 ///   space (an older derived one) — its id is returned, no seed is
-///   written.
+///   written and nothing is claimed.
 /// - An agent space that holds a chat-responder record is set up: an
 ///   error. One that holds none is completed, so a bootstrap that
 ///   stopped half way can run again.
@@ -2641,9 +2641,11 @@ pub fn bootstrap(cfg: &Config) -> Result<String> {
 }
 
 fn bootstrap_with(c: &Client, cfg: &Config) -> Result<String> {
+    let mut new_space = false;
     let space = match resolve_agent_space(c, cfg.agent_space.as_deref())? {
         Some(space) => space,
         None => {
+            new_space = true;
             let name = cfg.agent_space.as_deref().unwrap_or(AGENT_SPACE_NAME);
             match c.create_agent_space(name) {
                 Ok(created) => created["id"]
@@ -2688,7 +2690,11 @@ fn bootstrap_with(c: &Client, cfg: &Config) -> Result<String> {
         &cfg.secret_overrides,
         true,
     );
-    // ownerless: the device that serves claims it (ADR-018 §3)
+    // The user set bao up on this device, so it answers here (ADR-015
+    // §2). Before the last step: no device serves this space until the
+    // responder record exists, so the first boot reads this claim.
+    crate::election::claim_at_setup(c, new_space);
+    // ownerless: the active device stamps it (ADR-018 §3)
     seed_chat_watch(c, &space, &stores.triggers, &stores.triggers_ds, &chat, "")?;
     info!("bootstrap: agent space {space} is set up");
     Ok(space)
@@ -2736,6 +2742,16 @@ fn boot_on_space(
         )?;
     let anchor = stores.triggers.clone();
     let runs_anchor = stores.runs.clone();
+
+    // Single-active election (ADR-015): register this device in the
+    // tech-space registry and take the gate's boot verdict. Standby ⇒
+    // chat watch and ticker stay idle (and the standing-trigger records
+    // below aren't stamped) until the election thread flips the gate.
+    // A registry that does not answer fails the boot — the supervisor
+    // retries it; this device never answers on a guess (§4). Before the
+    // first write of the boot, so a retry repeats none.
+    let election = crate::election::boot(&client, env!("CARGO_PKG_VERSION"))?;
+    step("election settled");
 
     // Config store (ADR-006 §3): seed the config child (hard, then
     // soft), then read through to it — the host keeps no copy.
@@ -2888,13 +2904,6 @@ fn boot_on_space(
             pending.keys().collect::<Vec<_>>()
         );
     }
-
-    // Single-active election (ADR-015): register this device in the
-    // tech-space registry and take the gate's boot verdict. Standby ⇒
-    // chat watch and ticker stay idle (and the standing-trigger records
-    // below aren't stamped) until the election thread flips the gate.
-    let election = crate::election::boot(&client, env!("CARGO_PKG_VERSION"));
-    step("election settled");
 
     // trace storage (ADR-001 §8 / ADR-023 §1): local-store collections
     // of the bao space, raw blobs in `traces_dir` beside them (ADR-026
@@ -4734,12 +4743,13 @@ fn election_thread(
                 }
                 (true, false) => {
                     takeover(&shared, &ctx);
+                    let claim = verdict.claim_seq.unwrap_or(0);
                     // the snapshot moves AFTER re-arm, gate and winner
                     // together: a beat in the takeover window still
                     // says standby + the old winner, never standby
                     // naming this very device
                     *ctx.verdict.lock().unwrap() = verdict;
-                    info!("election: TAKEOVER — this device is now the active bao");
+                    info!("election: TAKEOVER — this device is now the active bao (claim {claim})");
                 }
                 (false, true) => {
                     *ctx.verdict.lock().unwrap() = verdict.clone();
@@ -5787,6 +5797,13 @@ mod tests {
         Client::with_transport(Box::new(crate::testutil::FakeSpace::new()))
     }
 
+    /// The newest bao claim number in the fake's registry, 0 for none.
+    fn fake_claims(c: &Client) -> i64 {
+        c.list_devices().unwrap()["devices"][0]["activeClaims"]["bao"]["seq"]
+            .as_i64()
+            .unwrap_or(0)
+    }
+
     fn types_by_xkey(c: &Client, sp: &str, xkey: &str) -> Vec<String> {
         c.list_types(sp)
             .unwrap()
@@ -6154,10 +6171,43 @@ mod tests {
             find_chat_watch(&c, &space, &stores.triggers, &stores.triggers_ds).unwrap(),
             Some(CHAT_WATCH_ID.to_string())
         );
-        // a second bootstrap creates nothing and says so
+        assert_eq!(
+            fake_claims(&c),
+            1,
+            "the device that sets bao up holds the role"
+        );
+        // a second bootstrap creates nothing, claims nothing and says so
         let err = bootstrap_with(&c, &cfg).unwrap_err();
         assert!(format!("{err:#}").contains("already set up"), "{err:#}");
         assert_eq!(c.list_spaces(None).unwrap().len(), 1);
+        assert_eq!(fake_claims(&c), 1);
+    }
+
+    #[test]
+    fn the_first_boot_after_a_bootstrap_is_active() {
+        let c = fake_client();
+        bootstrap_with(&c, &Config::default()).unwrap();
+        let e = crate::election::boot(&c, "0.1.0").unwrap();
+        assert!(e.enabled && e.verdict.active);
+    }
+
+    #[test]
+    fn a_bootstrap_whose_claim_fails_still_completes_and_the_boot_is_standby() {
+        // no holder is a state the UI has a way out of; a space with no
+        // responder record is not
+        let fake = crate::testutil::FakeSpace::new();
+        fake.fail_next_claim();
+        let c = Client::with_transport(Box::new(fake));
+        let space = bootstrap_with(&c, &Config::default()).unwrap();
+        let stores = provision_agent_stores(&c, &space).unwrap();
+        assert!(
+            find_chat_watch(&c, &space, &stores.triggers, &stores.triggers_ds)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(fake_claims(&c), 0);
+        let e = crate::election::boot(&c, "0.1.0").unwrap();
+        assert!(e.enabled && !e.verdict.active);
     }
 
     #[test]
@@ -6196,6 +6246,8 @@ mod tests {
         assert_eq!(c.list_spaces(None).unwrap().len(), 1);
         // no seed was written: the space holds no bao/v1 bundle
         assert!(c.get_bundle("derived-bao", "bao/v1").is_err());
+        // and the role stays where it is
+        assert_eq!(fake_claims(&c), 0);
     }
 
     #[test]

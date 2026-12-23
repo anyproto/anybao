@@ -238,6 +238,9 @@ cd ~/any/anybao
 `serve` never creates the agent space (ADR-006 §0): on a fresh account
 it waits in `no_space` until `bootstrap` has run. On an account another
 device set up, skip `bootstrap`: `serve` waits for the space to sync.
+`bootstrap` also claims the bao role for this device. `serve` never
+claims it (ADR-015 §2): on an account another device set up it stays
+in standby until `any devices activate bao`, or the switch in the UI.
 
 Watch the boot log for: the overlay join of both spaces, the
 `catalog/general-chat` install on the bao space, the stores'

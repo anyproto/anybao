@@ -1,10 +1,11 @@
 //! Active-instance election (ADR-015) — the `/v1/devices` registry
 //! consumer. The winner rule lives SERVER-SIDE (the computed `active`
-//! map on GET); this module only registers presence, claims when the
-//! registry shows no other live instance, and reports the verdict —
-//! it never reimplements the (seq, at, peerId) tiebreak.
+//! map on GET); this module registers presence and reports the verdict.
+//! It never claims: the role moves only by a user action (§2) — the
+//! bootstrap on the device that sets bao up, then a switch in a UI.
 
 use crate::anyapi::Client;
+use anyhow::{bail, Context as _, Result};
 use serde_json::{json, Value};
 use tracing::{info, warn};
 
@@ -14,13 +15,6 @@ pub const APP_SLUG: &str = "bao";
 
 /// Reconcile cadence (ADR-015 §4) — manual-switch latency ≤ one poll.
 pub const POLL: std::time::Duration = std::time::Duration::from_secs(10);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decision {
-    Active,
-    Standby,
-    Claim,
-}
 
 /// One reconcile's outcome (ADR-015 §2): the gate value plus the
 /// registry's claim holder — the peer every presence beat names
@@ -40,7 +34,8 @@ pub struct Verdict {
 }
 
 impl Verdict {
-    /// The §4 degrade: no registry ⇒ gate permanently true, no winner.
+    /// The §4 degrade, a server without the devices API ONLY: gate
+    /// permanently true, no winner.
     pub fn disabled() -> Self {
         Verdict {
             active: true,
@@ -58,10 +53,14 @@ impl Verdict {
         }
     }
 
-    fn of(active: bool, reply: &Value, app: &str) -> Self {
+    /// The ADR-015 §2 rule over one `GET /v1/devices` reply: active
+    /// when the server names this device the winner, standby in every
+    /// other case — another device holds the claim, or nobody does.
+    pub fn of(reply: &Value, self_peer: &str, app: &str) -> Self {
+        let winner = reply["active"][app].as_str().map(str::to_string);
         Verdict {
-            active,
-            winner: reply["active"][app].as_str().map(str::to_string),
+            active: winner.as_deref() == Some(self_peer),
+            winner,
             claim_seq: top_claim_seq(reply, app),
         }
     }
@@ -84,7 +83,7 @@ impl Verdict {
         }
         match &self.winner {
             Some(w) => format!("standby (the active bao is peer {w})"),
-            None => "standby (no claim holder in the registry)".into(),
+            None => "standby (no device holds the bao claim — a user picks one in Settings ▸ Agent ▸ Devices)".into(),
         }
     }
 }
@@ -144,41 +143,6 @@ fn peer_of(d: &Value) -> Option<&str> {
     d["id"].as_str().or_else(|| d["peerId"].as_str())
 }
 
-fn has_app(d: &Value, app: &str) -> bool {
-    d["apps"].get(app).is_some_and(|v| !v.is_null())
-}
-
-/// The ADR-015 §2 rule over one `GET /v1/devices` reply. `winner` is
-/// the server's verdict; rows are only consulted for existence — a
-/// dangling winner (claim without a row, or a row without the app)
-/// does not block a claim.
-pub fn decide(reply: &Value, self_peer: &str, app: &str) -> Decision {
-    let empty = Vec::new();
-    let devices = reply["devices"].as_array().unwrap_or(&empty);
-    let winner = reply["active"][app].as_str();
-    if winner == Some(self_peer) {
-        return Decision::Active;
-    }
-    let others_with_app = devices
-        .iter()
-        .any(|d| peer_of(d).is_some_and(|p| p != self_peer) && has_app(d, app));
-    if !others_with_app {
-        return Decision::Claim; // first/only bao — the majority case
-    }
-    match winner {
-        Some(w)
-            if devices
-                .iter()
-                .any(|d| peer_of(d) == Some(w) && has_app(d, app)) =>
-        {
-            Decision::Standby
-        }
-        // other bao rows exist but no live winner (active device's row
-        // deleted): survivors claim; the server tiebreak converges them
-        _ => Decision::Claim,
-    }
-}
-
 /// This device's peer id: the GET reply's `self`, falling back to the
 /// PUT /me reply's row id — the runtime has no other route to it.
 pub fn self_peer_of(get_reply: &Value, put_reply: &Value) -> Option<String> {
@@ -193,99 +157,88 @@ pub fn self_peer_of(get_reply: &Value, put_reply: &Value) -> Option<String> {
 /// fresh `any init` derives new peer keys.
 const PRUNED: &str = "device.pruned";
 
-/// One reconcile: fetch → decide → claim-and-verify. `None` on read
+/// One reconcile: a read and the rule, never a write. `None` on read
 /// failure — the caller keeps the last verdict (a transient error must
 /// not flap the gate, ADR-015 §4).
 pub fn reconcile(client: &Client, self_peer: &str, app: &str) -> Option<Verdict> {
     let reply = client.list_devices().ok()?;
-    match decide(&reply, self_peer, app) {
-        Decision::Active => Some(Verdict::of(true, &reply, app)),
-        Decision::Standby => Some(Verdict::of(false, &reply, app)),
-        Decision::Claim => {
-            if let Err(e) = client.activate_device(app) {
-                // pruned mid-run: the claim can never land — stand
-                // down rather than keep an unclaimable "last state"
-                if e.code == PRUNED {
-                    warn!(
-                        "election: this device was pruned from the registry — \
-                         standing by (a fresh `any init` re-registers)"
-                    );
-                    return Some(Verdict::of(false, &reply, app));
-                }
-                warn!("election: claim failed ({e}); keeping last state");
-                return None;
-            }
-            // verify — a concurrent claim may out-seq ours; a still-
-            // unsettled Claim verdict reads as active (optimistic, the
-            // next poll reconciles)
-            let reply = client.list_devices().ok()?;
-            let active = decide(&reply, self_peer, app) != Decision::Standby;
-            Some(Verdict::of(active, &reply, app))
+    Some(Verdict::of(&reply, self_peer, app))
+}
+
+/// The bootstrap's claim (ADR-015 §2, ADR-006 §0): the user sets bao up
+/// on this device, so this device answers. The runtime's ONLY claim.
+///
+/// - `new_space: false` = the bootstrap completes a space that existed.
+///   It may be one that another device set up and that is still syncing
+///   here, so a holder keeps the role.
+/// - A claim that fails does not fail the setup: with no holder the UI
+///   offers the switch, but a space without its responder record would
+///   leave every device waiting.
+pub fn claim_at_setup(client: &Client, new_space: bool) {
+    if !new_space {
+        let holder = client
+            .list_devices()
+            .ok()
+            .and_then(|r| r["active"][APP_SLUG].as_str().map(str::to_string));
+        if let Some(peer) = holder {
+            info!("election: the bao role stays with peer {peer}");
+            return;
         }
+    }
+    match client.activate_device(APP_SLUG) {
+        Ok(_) => info!("election: this device claims the bao role — bao is set up here"),
+        Err(e) => warn!(
+            "election: the setup could not claim the bao role ({e}) — pick this \
+             device in Settings ▸ Agent ▸ Devices"
+        ),
     }
 }
 
 /// Boot registration + initial verdict (ADR-015 §1/§4).
 ///
-/// - 404 = server predates the devices API → election disabled, gate
-///   true — today's behavior, unchanged.
+/// - 404 `request.not_found` (no such route) = server predates the
+///   devices API → election disabled, gate true. Any other 404 is a
+///   failure like the rest.
 /// - 409 `device.pruned` = this device was pruned from the registry
 ///   (sticky tombstone) → PERMANENT standby, gate false: an
 ///   excommunicated device answering as the active bao is exactly the
 ///   split-brain the registry exists to prevent. Only a fresh
 ///   `any init` (new peer keys) re-registers.
-/// - Other errors: brief retry (serve's boot order means the techspace
-///   is already open — `list_spaces` ran — so a failure here is a
-///   freak), then disabled-active for the run (availability over
-///   strictness, logged).
-pub fn boot(client: &Client, version: &str) -> Election {
-    boot_with(client, version, std::time::Duration::from_secs(2))
-}
-
-const BOOT_ATTEMPTS: u32 = 3;
-
-fn boot_with(client: &Client, version: &str, retry_delay: std::time::Duration) -> Election {
+/// - Any other failure is an error: the boot fails and the supervisor
+///   retries it (ADR-006 §0). A device that cannot read who holds the
+///   role never answers.
+pub fn boot(client: &Client, version: &str) -> Result<Election> {
     let body = json!({"apps": {APP_SLUG: {"version": version}}});
-    let mut last_err = String::new();
-    for attempt in 0..BOOT_ATTEMPTS {
-        if attempt > 0 {
-            std::thread::sleep(retry_delay);
+    let put_reply = match client.upsert_self_device(&body) {
+        Ok(r) => r,
+        Err(e) if e.status == 404 && e.code == "request.not_found" => {
+            info!("devices API unavailable (server predates SYN-165) — election disabled, this instance stays active");
+            return Ok(Election::disabled());
         }
-        let put_reply = match client.upsert_self_device(&body) {
-            Ok(r) => r,
-            Err(e) if e.status == 404 => {
-                info!("devices API unavailable (server predates SYN-165) — election disabled, this instance stays active");
-                return Election::disabled();
-            }
-            Err(e) if e.code == PRUNED => {
-                warn!(
-                    "election: this device was PRUNED from the devices registry — \
-                     permanent standby (the agent will not answer here); \
-                     a fresh `any init` (new peer keys) re-registers it"
-                );
-                return Election::pruned();
-            }
-            Err(e) => {
-                last_err = e.to_string();
-                continue;
-            }
-        };
-        let get_reply = client.list_devices().unwrap_or_else(|_| json!({}));
-        let Some(peer) = self_peer_of(&get_reply, &put_reply) else {
-            last_err = "no self peer id in /v1/devices replies".into();
-            continue;
-        };
-        let verdict = reconcile(client, &peer, APP_SLUG).unwrap_or_else(Verdict::disabled);
-        info!("election: peer {peer} — {}", verdict.describe());
-        return Election {
-            enabled: true,
-            verdict,
-            self_peer: Some(peer),
-            pruned: false,
-        };
-    }
-    warn!("election: device registration failed ({last_err}) — election disabled this run");
-    Election::disabled()
+        Err(e) if e.code == PRUNED => {
+            warn!(
+                "election: this device was PRUNED from the devices registry — \
+                 permanent standby (the agent will not answer here); \
+                 a fresh `any init` (new peer keys) re-registers it"
+            );
+            return Ok(Election::pruned());
+        }
+        Err(e) => return Err(e).context("election: registering this device"),
+    };
+    let reply = client
+        .list_devices()
+        .context("election: reading the devices registry")?;
+    let Some(peer) = self_peer_of(&reply, &put_reply) else {
+        bail!("election: no self peer id in the /v1/devices replies");
+    };
+    let verdict = Verdict::of(&reply, &peer, APP_SLUG);
+    info!("election: peer {peer} — {}", verdict.describe());
+    Ok(Election {
+        enabled: true,
+        verdict,
+        self_peer: Some(peer),
+        pruned: false,
+    })
 }
 
 #[cfg(test)]
@@ -301,106 +254,53 @@ mod tests {
         json!({"devices": devices, "active": active})
     }
 
-    // --- decide: the §2 matrix ---
+    // --- the §2 rule ---
 
     #[test]
-    fn self_winner_is_active() {
-        let r = reply(
-            json!([dev("p1", json!({"bao": {}})), dev("p2", json!({"bao": {}}))]),
-            json!({"bao": "p1"}),
-        );
-        assert_eq!(decide(&r, "p1", "bao"), Decision::Active);
+    fn only_the_named_winner_is_active() {
+        let both = json!([dev("p1", json!({"bao": {}})), dev("p2", json!({"bao": {}}))]);
+        let alone = json!([dev("p1", json!({"bao": {}}))]);
+        for (r, active, winner) in [
+            (reply(both.clone(), json!({"bao": "p1"})), true, Some("p1")),
+            (reply(both.clone(), json!({"bao": "p2"})), false, Some("p2")),
+            // no claim qualifies any more (the holder's row was deleted
+            // and no older claim is left): nobody answers until a user
+            // picks a device
+            (reply(both, json!({})), false, None),
+            // the only bao of the account waits for the user too
+            (reply(alone.clone(), json!({})), false, None),
+            // a list cut short must not make this device active
+            (reply(alone, json!({"bao": "p2"})), false, Some("p2")),
+            (json!({}), false, None),
+        ] {
+            let v = Verdict::of(&r, "p1", "bao");
+            assert_eq!((v.active, v.winner.as_deref()), (active, winner), "{r}");
+        }
     }
 
     #[test]
     fn a_newer_claim_for_the_same_winner_is_a_renewed_claim() {
-        let with_claims = |a: i64, b: i64, winner: &str| {
+        let v = |a: i64, b: i64, winner: &str| {
             let mut row_a = dev("p1", json!({"bao": {}}));
             row_a["activeClaims"] = json!({"bao": {"seq": a, "at": 1}});
             let mut row_b = dev("p2", json!({"bao": {}}));
             row_b["activeClaims"] = json!({"bao": {"seq": b, "at": 1}});
-            reply(json!([row_a, row_b]), json!({"bao": winner}))
+            let r = reply(json!([row_a, row_b]), json!({"bao": winner}));
+            Verdict::of(&r, "p1", "bao")
         };
-        let v =
-            |r: &Value, me: &str| Verdict::of(decide(r, me, "bao") == Decision::Active, r, "bao");
-        let before = v(&with_claims(4, 3, "p1"), "p1");
+        let before = v(4, 3, "p1");
         assert_eq!(before.claim_seq, Some(4));
         // the same registry again: nothing renewed
-        assert!(!v(&with_claims(4, 3, "p1"), "p1").renewed(&before));
+        assert!(!v(4, 3, "p1").renewed(&before));
         // p1 is chosen again while it is already active
-        assert!(v(&with_claims(5, 3, "p1"), "p1").renewed(&before));
+        assert!(v(5, 3, "p1").renewed(&before));
         // a newer claim for the OTHER device is a stand-down, not a renewal
-        let lost = v(&with_claims(4, 5, "p2"), "p1");
+        let lost = v(4, 5, "p2");
         assert!(!lost.active && !lost.renewed(&before));
         // coming back from standby is a takeover, not a renewal
-        assert!(!v(&with_claims(6, 5, "p1"), "p1").renewed(&lost));
+        assert!(!v(6, 5, "p1").renewed(&lost));
         // no registry, no claim numbers: never renewed
         assert!(!Verdict::disabled().renewed(&Verdict::disabled()));
-    }
-
-    #[test]
-    fn live_foreign_winner_is_standby() {
-        let r = reply(
-            json!([dev("p1", json!({"bao": {}})), dev("p2", json!({"bao": {}}))]),
-            json!({"bao": "p2"}),
-        );
-        assert_eq!(decide(&r, "p1", "bao"), Decision::Standby);
-    }
-
-    #[test]
-    fn only_bao_claims_even_with_dangling_winner() {
-        // the winner's row was pruned — "the device doesn't exist"
-        let r = reply(
-            json!([dev("p1", json!({"bao": {}}))]),
-            json!({"bao": "gone"}),
-        );
-        assert_eq!(decide(&r, "p1", "bao"), Decision::Claim);
-        // ... and a plain empty registry claims too
-        assert_eq!(decide(&json!({}), "p1", "bao"), Decision::Claim);
-    }
-
-    #[test]
-    fn winner_row_without_the_app_does_not_block_a_claim() {
-        // p2 exists but uninstalled bao (row kept, apps.bao gone/null)
-        let r = reply(
-            json!([
-                dev("p1", json!({"bao": {}})),
-                dev("p2", json!({"bao": null}))
-            ]),
-            json!({"bao": "p2"}),
-        );
-        assert_eq!(decide(&r, "p1", "bao"), Decision::Claim);
-    }
-
-    #[test]
-    fn dead_winner_with_live_others_claims() {
-        // active device's row deleted; another bao row exists — the
-        // first booted survivor claims (concurrent claims converge
-        // server-side)
-        let r = reply(
-            json!([dev("p1", json!({"bao": {}})), dev("p2", json!({"bao": {}}))]),
-            json!({}),
-        );
-        assert_eq!(decide(&r, "p1", "bao"), Decision::Claim);
-    }
-
-    #[test]
-    fn foreign_devices_without_bao_dont_block() {
-        let r = reply(
-            json!([
-                dev("p1", json!({"bao": {}})),
-                dev("p2", json!({"other": {}}))
-            ]),
-            json!({}),
-        );
-        assert_eq!(decide(&r, "p1", "bao"), Decision::Claim);
-    }
-
-    #[test]
-    fn peer_id_key_variant_accepted() {
-        let r = json!({"devices": [{"peerId": "p2", "apps": {"bao": {}}}],
-                       "active": {"bao": "p2"}});
-        assert_eq!(decide(&r, "p1", "bao"), Decision::Standby);
     }
 
     // --- self peer discovery ---
@@ -433,103 +333,92 @@ mod tests {
         (Client::with_transport(Box::new(stub)), log)
     }
 
+    fn paths(log: &crate::testutil::CallLog) -> Vec<String> {
+        let calls = log.lock().unwrap();
+        calls.iter().map(|(m, p, _)| format!("{m} {p}")).collect()
+    }
+
     #[test]
     fn boot_404_disables_election_and_stays_active() {
         let (c, log) = scripted(&[(
             404,
-            json!({"error": {"code": "not_found", "message": "no route"}}),
+            json!({"error": {"code": "request.not_found", "message": "Not Found"}}),
         )]);
-        let e = boot(&c, "0.1.0");
+        let e = boot(&c, "0.1.0").unwrap();
         assert!(!e.enabled);
         assert!(e.verdict.active);
         assert_eq!(e.self_peer, None);
-        assert_eq!(log.lock().unwrap().len(), 1); // PUT only, no GET
+        assert_eq!(paths(&log), ["PUT /v1/devices/me"]);
     }
 
     #[test]
-    fn boot_standby_when_live_foreign_winner() {
-        let registry = reply(
-            json!([
-                dev("me", json!({"bao": {}})),
-                dev("mac", json!({"bao": {}}))
-            ]),
-            json!({"bao": "mac"}),
-        );
-        let (c, log) = scripted(&[
-            (200, json!({"id": "me"})), // PUT /me
-            (200, registry.clone()),    // GET (self peer discovery)
-            (200, registry),            // GET (reconcile)
+    fn boot_registers_and_reads_the_verdict() {
+        let rows = json!([
+            dev("me", json!({"bao": {}})),
+            dev("mac", json!({"bao": {}}))
         ]);
-        let e = boot(&c, "0.1.0");
-        assert!(e.enabled);
-        assert!(!e.verdict.active);
-        assert_eq!(e.self_peer.as_deref(), Some("me"));
-        assert_eq!(e.verdict.winner.as_deref(), Some("mac")); // the beat names it
-        let calls = log.lock().unwrap();
-        let paths: Vec<&str> = calls.iter().map(|(_, p, _)| p.as_str()).collect();
-        assert_eq!(paths, ["/v1/devices/me", "/v1/devices", "/v1/devices"]);
-        assert_eq!(
-            calls[0].2,
-            Some(json!({"apps": {"bao": {"version": "0.1.0"}}}))
-        );
+        for (active, winner) in [
+            (json!({"bao": "me"}), Some("me")),
+            (json!({"bao": "mac"}), Some("mac")),
+            (json!({}), None),
+        ] {
+            let (c, log) = scripted(&[
+                (200, json!({"id": "me"})),
+                (200, reply(rows.clone(), active)),
+            ]);
+            let e = boot(&c, "0.1.0").unwrap();
+            assert!(e.enabled);
+            assert_eq!(e.verdict.active, winner == Some("me"));
+            assert_eq!(e.verdict.winner.as_deref(), winner); // the beat names it
+            assert_eq!(e.self_peer.as_deref(), Some("me"));
+            // no claim in any case, also with no holder at all
+            assert_eq!(paths(&log), ["PUT /v1/devices/me", "GET /v1/devices"]);
+            assert_eq!(
+                log.lock().unwrap()[0].2,
+                Some(json!({"apps": {"bao": {"version": "0.1.0"}}}))
+            );
+        }
     }
 
     #[test]
-    fn boot_first_bao_claims_and_verifies() {
-        let empty = reply(json!([dev("me", json!({"bao": {}}))]), json!({}));
-        let won = reply(json!([dev("me", json!({"bao": {}}))]), json!({"bao": "me"}));
-        let (c, log) = scripted(&[
-            (200, json!({"id": "me"})), // PUT /me
-            (200, empty.clone()),       // GET (self peer)
-            (200, empty),               // GET (reconcile → Claim)
-            (200, json!({})),           // POST activate
-            (200, won),                 // GET (verify)
-        ]);
-        let e = boot(&c, "0.1.0");
-        assert!(e.enabled && e.verdict.active);
-        assert_eq!(e.verdict.winner.as_deref(), Some("me"));
-        let calls = log.lock().unwrap();
-        assert_eq!(calls[3].0, "POST");
-        assert_eq!(calls[3].1, "/v1/devices/activate");
-        assert_eq!(calls[3].2, Some(json!({"app": "bao"})));
+    fn boot_pruned_is_permanent_standby() {
+        // an excommunicated device must NOT degrade to always-active
+        let (c, log) = scripted(&[(
+            409,
+            json!({"error": {"code": "device.pruned", "message": "row tombstoned"}}),
+        )]);
+        let e = boot(&c, "0.1.0").unwrap();
+        assert!(!e.enabled && e.pruned);
+        assert!(!e.verdict.active); // gate FALSE, unlike 404
+        assert_eq!(e.self_peer, None);
+        assert_eq!(paths(&log).len(), 1);
     }
 
     #[test]
-    fn reconcile_lost_tiebreak_stands_down() {
-        // claim posted, but verify shows a live foreign winner
-        let no_winner = reply(
-            json!([
-                dev("me", json!({"bao": {}})),
-                dev("mac", json!({"bao": {}}))
-            ]),
-            json!({}),
-        );
-        let lost = reply(
-            json!([
-                dev("me", json!({"bao": {}})),
-                dev("mac", json!({"bao": {}}))
-            ]),
-            json!({"bao": "mac"}),
-        );
-        let (c, _) = scripted(&[(200, no_winner), (200, json!({})), (200, lost)]);
+    fn boot_fails_when_the_registry_does_not_answer() {
+        // never active on a guess: the supervisor retries the boot
+        let newer = json!({"error": {"code": "sdk.crdt_version_newer", "message": "read-only"}});
+        let other_404 = json!({"error": {"code": "space.not_found", "message": "gone"}});
+        for replies in [
+            vec![(409, newer)],
+            vec![(404, other_404)],
+            vec![(500, json!({}))],
+            vec![(200, json!({"id": "me"})), (500, json!({}))],
+            vec![(200, json!({})), (200, json!({}))], // no self peer id
+        ] {
+            let (c, _) = scripted(&replies);
+            assert!(boot(&c, "0.1.0").is_err(), "{replies:?}");
+        }
+    }
+
+    #[test]
+    fn reconcile_reads_and_never_claims() {
+        let r = reply(json!([dev("me", json!({"bao": {}}))]), json!({}));
+        let (c, log) = scripted(&[(200, r)]);
         let v = reconcile(&c, "me", "bao").unwrap();
         assert!(!v.active);
-        assert_eq!(v.winner.as_deref(), Some("mac")); // from the VERIFY read
-    }
-
-    #[test]
-    fn verdict_describe_names_the_winner() {
-        let won = reply(json!([dev("me", json!({"bao": {}}))]), json!({"bao": "me"}));
-        assert_eq!(Verdict::of(true, &won, "bao").describe(), "ACTIVE");
-        let lost = reply(json!([]), json!({"bao": "mac"}));
-        assert_eq!(
-            Verdict::of(false, &lost, "bao").describe(),
-            "standby (the active bao is peer mac)"
-        );
-        assert_eq!(
-            Verdict::of(false, &json!({}), "bao").describe(),
-            "standby (no claim holder in the registry)"
-        );
+        assert_eq!(v.winner, None);
+        assert_eq!(paths(&log), ["GET /v1/devices"]);
     }
 
     #[test]
@@ -538,58 +427,31 @@ mod tests {
         assert_eq!(reconcile(&c, "me", "bao"), None);
     }
 
-    fn pruned_reply() -> (u16, Value) {
-        (
-            409,
-            json!({"error": {"code": "device.pruned",
-                             "message": "row tombstoned"}}),
-        )
+    #[test]
+    fn setup_claims_for_this_device() {
+        let (c, log) = scripted(&[(204, json!({}))]);
+        claim_at_setup(&c, true);
+        assert_eq!(paths(&log), ["POST /v1/devices/activate"]);
+        assert_eq!(log.lock().unwrap()[0].2, Some(json!({"app": "bao"})));
+        // a space that existed: a holder keeps the role …
+        let held = reply(json!([]), json!({"bao": "mac"}));
+        let (c, log) = scripted(&[(200, held)]);
+        claim_at_setup(&c, false);
+        assert_eq!(paths(&log), ["GET /v1/devices"]);
+        // … and with no holder the setup claims
+        let (c, log) = scripted(&[(200, reply(json!([]), json!({}))), (204, json!({}))]);
+        claim_at_setup(&c, false);
+        assert_eq!(paths(&log).last().unwrap(), "POST /v1/devices/activate");
     }
 
     #[test]
-    fn boot_pruned_is_permanent_standby() {
-        // an excommunicated device must NOT degrade to always-active
-        let (c, log) = scripted(&[pruned_reply()]);
-        let e = boot(&c, "0.1.0");
-        assert!(!e.enabled);
-        assert!(!e.verdict.active); // gate FALSE, unlike 404
-        assert_eq!(e.self_peer, None);
-        assert_eq!(log.lock().unwrap().len(), 1); // no retries on pruned
-    }
-
-    #[test]
-    fn boot_transient_error_retries_then_succeeds() {
-        let won = reply(json!([dev("me", json!({"bao": {}}))]), json!({"bao": "me"}));
-        let (c, log) = scripted(&[
-            (500, json!({})),           // PUT attempt 1 — transient
-            (200, json!({"id": "me"})), // PUT attempt 2
-            (200, won.clone()),         // GET (self peer)
-            (200, won),                 // GET (reconcile → Active)
-        ]);
-        let e = boot_with(&c, "0.1.0", std::time::Duration::ZERO);
-        assert!(e.enabled && e.verdict.active);
-        assert_eq!(e.self_peer.as_deref(), Some("me"));
-        assert_eq!(log.lock().unwrap().len(), 4);
-    }
-
-    #[test]
-    fn boot_persistent_error_disables_active() {
-        // availability over strictness once the retries are spent
-        let (c, log) = scripted(&[(500, json!({})), (500, json!({})), (500, json!({}))]);
-        let e = boot_with(&c, "0.1.0", std::time::Duration::ZERO);
-        assert!(!e.enabled);
-        assert!(e.verdict.active);
-        assert_eq!(log.lock().unwrap().len(), 3);
-    }
-
-    #[test]
-    fn reconcile_pruned_claim_stands_down() {
-        // pruned mid-run: the claim can never land — Some(false), not
-        // the keep-last-state None
-        let no_winner = reply(json!([dev("me", json!({"bao": {}}))]), json!({}));
-        let (c, _) = scripted(&[(200, no_winner), pruned_reply()]);
-        let v = reconcile(&c, "me", "bao").unwrap();
-        assert!(!v.active);
-        assert_eq!(v.winner, None);
+    fn verdict_describe_names_the_winner() {
+        let of = |active: Value| Verdict::of(&reply(json!([]), active), "me", "bao").describe();
+        assert_eq!(of(json!({"bao": "me"})), "ACTIVE");
+        assert_eq!(
+            of(json!({"bao": "mac"})),
+            "standby (the active bao is peer mac)"
+        );
+        assert!(of(json!({})).starts_with("standby (no device holds the bao claim"));
     }
 }

@@ -410,7 +410,8 @@ signal.
   units, then from the laptop `any devices remove <server-peer> --yes`.
   Then delete `$STACK/data`. Deleting the dir without the prune leaves
   a dead row; a dead row that holds the active claim leaves chat
-  unanswered everywhere until another device claims.
+  unanswered everywhere until the user switches bao to a live device
+  (§7).
 
 ## 10. Troubleshooting
 
@@ -421,8 +422,9 @@ signal.
 | health stays `bootstrapping: true` | the first sync is still running | wait; check the `any` log for network errors |
 | `space … has no programs` in the serve log | `any` on the server is older than the build that wrote the overlay | upgrade `any` to the current release (§2) |
 | serve logs `standby` forever, no `Use server` button | the server's bao is not beating in the UI | confirm `anyrt serve` is up; reopen the Devices screen (it re-reads the registry on open) |
-| nobody answers chat, every device says standby | the active claim names a device whose row still exists but is gone | from a live device `any devices remove <dead-peer> --yes`, then the survivors claim |
+| nobody answers chat, every device says standby | the active claim names a device whose row still exists but is gone | switch bao to a live device (§7); `any devices remove <dead-peer> --yes` clears the dead row |
 | `election: … chat is not answered here` while `active: true` | the `chat-watch` trigger is paused or pinned to another device | the `_any` skill / UI triggers: enable it, or unpin |
+| `/election` answers `the agent is not running (state: waiting)` | a boot step fails and is retried, for example the device registration | `curl -s http://127.0.0.1:7010/state` has the error |
 | `/election` or `/status` does not answer on 7010 | another process holds the control port; the bind failure is silent | `ss -ltnp 'sport = :7010'`; stop the stale `anyrt`, or set `[agent] control_port` |
 | `any run` exits: lock held | another `any run` on the same data dir | `ps aux \| grep 'any run'`; stop the stale one |
 | two answers to one message right after a switch | the ≤ 10 s election overlap | wait one poll between switches |
