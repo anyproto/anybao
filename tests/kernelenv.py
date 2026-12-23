@@ -60,12 +60,14 @@ class JudgeUnavailable(Exception):
     pass
 
 
-def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
+def chat(messages, system="", tier="codegen", tools=None, max_tokens=None,
+         tool_choice=None):
     # a failing fake (llm_chat raised) reads as the provider failing
     try:
         return effect("test.llm", {"messages": messages, "system": system,
                                    "tier": tier, "tools": tools,
-                                   "max_tokens": max_tokens})
+                                   "max_tokens": max_tokens,
+                                   **({"tool_choice": tool_choice} if tool_choice else {})})
     except EffectError as e:
         raise LlmError(str(e)) from e
 
