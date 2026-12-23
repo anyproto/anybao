@@ -166,26 +166,39 @@ pub fn reconcile(client: &Client, self_peer: &str, app: &str) -> Option<Verdict>
 }
 
 /// The bootstrap's claim (ADR-015 §2, ADR-006 §0): the user sets bao up
-/// on this device, so this device answers. The runtime's ONLY claim. A
-/// server without the devices API has no role to claim.
-pub fn claim_at_setup(client: &Client) -> Result<()> {
+/// on this device, so this device answers. The runtime's ONLY claim.
+///
+/// - `new_space: false` = the bootstrap completes a space that existed.
+///   It may be one that another device set up and that is still syncing
+///   here, so a holder keeps the role.
+/// - A claim that fails does not fail the setup: with no holder the UI
+///   offers the switch, but a space without its responder record would
+///   leave every device waiting.
+pub fn claim_at_setup(client: &Client, new_space: bool) {
+    if !new_space {
+        let holder = client
+            .list_devices()
+            .ok()
+            .and_then(|r| r["active"][APP_SLUG].as_str().map(str::to_string));
+        if let Some(peer) = holder {
+            info!("election: the bao role stays with peer {peer}");
+            return;
+        }
+    }
     match client.activate_device(APP_SLUG) {
-        Ok(_) => {
-            info!("election: this device claims the bao role — bao is set up here");
-            Ok(())
-        }
-        Err(e) if e.status == 404 => {
-            info!("election: devices API unavailable — nothing to claim");
-            Ok(())
-        }
-        Err(e) => Err(e).context("claiming the bao role for this device"),
+        Ok(_) => info!("election: this device claims the bao role — bao is set up here"),
+        Err(e) => warn!(
+            "election: the setup could not claim the bao role ({e}) — pick this \
+             device in Settings ▸ Agent ▸ Devices"
+        ),
     }
 }
 
 /// Boot registration + initial verdict (ADR-015 §1/§4).
 ///
-/// - 404 = server predates the devices API → election disabled, gate
-///   true.
+/// - 404 `request.not_found` (no such route) = server predates the
+///   devices API → election disabled, gate true. Any other 404 is a
+///   failure like the rest.
 /// - 409 `device.pruned` = this device was pruned from the registry
 ///   (sticky tombstone) → PERMANENT standby, gate false: an
 ///   excommunicated device answering as the active bao is exactly the
@@ -198,7 +211,7 @@ pub fn boot(client: &Client, version: &str) -> Result<Election> {
     let body = json!({"apps": {APP_SLUG: {"version": version}}});
     let put_reply = match client.upsert_self_device(&body) {
         Ok(r) => r,
-        Err(e) if e.status == 404 => {
+        Err(e) if e.status == 404 && e.code == "request.not_found" => {
             info!("devices API unavailable (server predates SYN-165) — election disabled, this instance stays active");
             return Ok(Election::disabled());
         }
@@ -250,8 +263,9 @@ mod tests {
         for (r, active, winner) in [
             (reply(both.clone(), json!({"bao": "p1"})), true, Some("p1")),
             (reply(both.clone(), json!({"bao": "p2"})), false, Some("p2")),
-            // the holder's row was deleted: nobody answers until a
-            // user picks a device
+            // no claim qualifies any more (the holder's row was deleted
+            // and no older claim is left): nobody answers until a user
+            // picks a device
             (reply(both, json!({})), false, None),
             // the only bao of the account waits for the user too
             (reply(alone.clone(), json!({})), false, None),
@@ -328,7 +342,7 @@ mod tests {
     fn boot_404_disables_election_and_stays_active() {
         let (c, log) = scripted(&[(
             404,
-            json!({"error": {"code": "not_found", "message": "no route"}}),
+            json!({"error": {"code": "request.not_found", "message": "Not Found"}}),
         )]);
         let e = boot(&c, "0.1.0").unwrap();
         assert!(!e.enabled);
@@ -384,8 +398,10 @@ mod tests {
     fn boot_fails_when_the_registry_does_not_answer() {
         // never active on a guess: the supervisor retries the boot
         let newer = json!({"error": {"code": "sdk.crdt_version_newer", "message": "read-only"}});
+        let other_404 = json!({"error": {"code": "space.not_found", "message": "gone"}});
         for replies in [
             vec![(409, newer)],
+            vec![(404, other_404)],
             vec![(500, json!({}))],
             vec![(200, json!({"id": "me"})), (500, json!({}))],
             vec![(200, json!({})), (200, json!({}))], // no self peer id
@@ -414,15 +430,18 @@ mod tests {
     #[test]
     fn setup_claims_for_this_device() {
         let (c, log) = scripted(&[(204, json!({}))]);
-        claim_at_setup(&c).unwrap();
-        let calls = log.lock().unwrap();
-        assert_eq!(calls[0].1, "/v1/devices/activate");
-        assert_eq!(calls[0].2, Some(json!({"app": "bao"})));
-        // a server without the API: nothing to claim, setup goes on
-        let (c, _) = scripted(&[(404, json!({}))]);
-        claim_at_setup(&c).unwrap();
-        let (c, _) = scripted(&[(500, json!({}))]);
-        assert!(claim_at_setup(&c).is_err());
+        claim_at_setup(&c, true);
+        assert_eq!(paths(&log), ["POST /v1/devices/activate"]);
+        assert_eq!(log.lock().unwrap()[0].2, Some(json!({"app": "bao"})));
+        // a space that existed: a holder keeps the role …
+        let held = reply(json!([]), json!({"bao": "mac"}));
+        let (c, log) = scripted(&[(200, held)]);
+        claim_at_setup(&c, false);
+        assert_eq!(paths(&log), ["GET /v1/devices"]);
+        // … and with no holder the setup claims
+        let (c, log) = scripted(&[(200, reply(json!([]), json!({}))), (204, json!({}))]);
+        claim_at_setup(&c, false);
+        assert_eq!(paths(&log).last().unwrap(), "POST /v1/devices/activate");
     }
 
     #[test]

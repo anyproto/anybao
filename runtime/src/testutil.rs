@@ -1115,6 +1115,7 @@ impl Transport for FakeSpace {
                 s.bao_claims += 1;
                 json!({})
             }
+            ("PUT", ["v1", "devices", "me"]) => json!({}),
             ("GET", ["v1", "devices"]) => {
                 let (claims, active) = match s.bao_claims {
                     0 => (json!({}), json!({})),

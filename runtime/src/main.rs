@@ -123,8 +123,8 @@ enum Cmd {
         secrets_file: Option<PathBuf>,
     },
     /// create the account's agent space and set it up: the general
-    /// chat, the stores, the default config, the chat responder
-    /// (ADR-006 §0). The one create path — `serve` never creates.
+    /// chat, the stores, the default config, the bao role for this
+    /// device (ADR-015 §2), the chat responder (ADR-006 §0). The one create path — `serve` never creates.
     /// Prints the space id. On an account that already has an agent
     /// space it creates nothing.
     Bootstrap {

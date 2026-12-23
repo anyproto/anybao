@@ -19,9 +19,8 @@ target and the claim lands on the claimer's own row, so `active` is
 the device the winning claim names, not the row holding it; SYN-273),
 amended 2026-12-09 (§3: a renewed claim — "use this device" on the
 device that is active already — runs the takeover's stamps again),
-amended 2026-12-23 (§2: the role moves only by a user action — the
-election loop never claims, the bootstrap claims for the device that
-sets bao up; §4: a registration that fails is a failed boot, retried,
+amended 2026-12-23 (§2: the election loop never claims, the bootstrap claims for the
+device that sets bao up; §4: a registration that fails is a failed boot, retried,
 never disabled-active)
 Date: 2026-08-17
 Builds on: ADR-006 §4 (triggers: single-owner, missed-occurrence
@@ -30,7 +29,7 @@ the catch-up mechanism takeover reuses)
 Companion: SYN-165 (`any` + SDK: tech-space `devices` dataset,
 `/v1/devices` API, server-computed winner) — the runtime side is this
 ADR; the registry model, election contract, and decision matrix are
-documented in the `any` repo (`docs/21-devices.md`).
+documented in the `any` repo (`docs/23-devices.md`).
 
 ## Context
 
@@ -74,30 +73,34 @@ handshake:
 Per reconcile (one `GET /v1/devices`): `active["bao"] == self` →
 **active**; anything else → **standby**. Anything else is another
 device that holds the claim, online or not, and also a registry that
-names no holder: a new device row, or the holder's row deleted.
+names no holder.
 
-**The role moves only by a user action** (amended 2026-12-23). The
-election loop reads and never claims. The claims are:
+**`anyrt` never takes the role on its own** (amended 2026-12-23). The
+election loop reads and never claims. A claim is `POST
+/v1/devices/activate {"app": "bao"}`, and a user act is behind each:
 
 - **The setup.** `serve::bootstrap` (ADR-006 §0) claims for the device
   the user sets bao up on, before it writes the chat-responder record.
   No device serves the space until that record exists, so the first
-  boot reads the claim. A claim that fails fails the bootstrap, and
-  the bootstrap can run again. A bootstrap that finds an agent space
-  already set up, or the older derived one, claims nothing.
+  boot reads the claim. Two limits: a bootstrap that completes a space
+  that existed leaves the role with a holder, if there is one; and a
+  claim that fails is logged and does not fail the setup, because an
+  account with no holder has a way out in the UI and a half-made space
+  has none.
 - **The switch.** The user picks a device in a UI, or runs
   `any devices activate bao`.
 
 With no holder nothing answers chat. That is a visible state, not a
 fault to repair here: the UI shows that bao does not run, and offers
-the switch (ADR-025 §6). Before this amendment the loop claimed when
-no other row carried bao, or when the holder's row was gone. So a
-registry read that missed a row could move the role with nobody
-asking.
+the switch (ADR-025 §6).
 
-A **claim** is `POST /v1/devices/activate {"app": "bao"}`. Claims and
-row deletions are the only things that change the holder (decision
-matrix, SYN-165).
+**A deleted row can move the role.** The winner rule is the server's:
+the best claim that still qualifies. When the holder's row is deleted,
+or the row its claim stands on, the server falls back to the next
+claim, an earlier choice of the user, and that device becomes active.
+Only with no other claim is there no holder. A rule that leaves the
+role empty instead is a change of `space.ActiveDevice` in the SDK, not
+of this consumer.
 
 ### 3. The gate
 
@@ -168,7 +171,7 @@ verdict (a transient read failure must not flap the gate).
 
 Degrade, three distinct verdicts at boot:
 
-- **404** on `PUT /v1/devices/me` (server predates SYN-165): election
+- **404 `request.not_found`** on `PUT /v1/devices/me` (server predates SYN-165): election
   disabled for the run — gate permanently true, no thread, one log
   line. Today's single-device behavior, unchanged.
 - **409 `device.pruned`** (this device's row was tombstoned — sticky,
@@ -178,8 +181,8 @@ Degrade, three distinct verdicts at boot:
   pruned must never fall into the 404 degrade. A row deleted mid-run
   ends the claim it held, so the next reconcile stands down.
 - **Other errors** (amended 2026-12-23) — `PUT /v1/devices/me` or the
-  first registry read fails: the boot fails, and the supervisor
-  retries it (2 s, growing to 30 s; the state stays `waiting`,
+  first registry read fails, or a 404 that is not the missing route:
+  the boot fails before its first write, and the supervisor retries it (2 s, growing to 30 s; the state stays `waiting`,
   ADR-006 §0). A device that cannot read who holds the role does not
   answer: `409 sdk.crdt_version_newer` and a login that is still open
   both land here, and both can last while another device answers.
@@ -234,8 +237,8 @@ another one (§4 cadence); no guest `activate` exists (§2).
 - Split-brain becomes a ≤ poll-interval race window instead of a
   standing state; the survivable-collision stance (concurrent claims,
   server tiebreak) is inherited from SYN-165, not re-decided here.
-- Deleting the holder's row leaves the account with no active bao
-  until the user picks a device.
+- Deleting the holder's row hands the role to the device of the next
+  best claim, or to nobody (§2).
 - A standby serve is cheap: no SSE stream, no trigger runs, one
   registry read per 10s.
 - The runtime trusts the server's `active` map blindly — by design

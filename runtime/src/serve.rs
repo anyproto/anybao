@@ -2641,9 +2641,11 @@ pub fn bootstrap(cfg: &Config) -> Result<String> {
 }
 
 fn bootstrap_with(c: &Client, cfg: &Config) -> Result<String> {
+    let mut new_space = false;
     let space = match resolve_agent_space(c, cfg.agent_space.as_deref())? {
         Some(space) => space,
         None => {
+            new_space = true;
             let name = cfg.agent_space.as_deref().unwrap_or(AGENT_SPACE_NAME);
             match c.create_agent_space(name) {
                 Ok(created) => created["id"]
@@ -2690,9 +2692,8 @@ fn bootstrap_with(c: &Client, cfg: &Config) -> Result<String> {
     );
     // The user set bao up on this device, so it answers here (ADR-015
     // §2). Before the last step: no device serves this space until the
-    // responder record exists, so the first boot reads this claim, and
-    // a bootstrap that fails here can run again.
-    crate::election::claim_at_setup(c)?;
+    // responder record exists, so the first boot reads this claim.
+    crate::election::claim_at_setup(c, new_space);
     // ownerless: the active device stamps it (ADR-018 §3)
     seed_chat_watch(c, &space, &stores.triggers, &stores.triggers_ds, &chat, "")?;
     info!("bootstrap: agent space {space} is set up");
@@ -2741,6 +2742,16 @@ fn boot_on_space(
         )?;
     let anchor = stores.triggers.clone();
     let runs_anchor = stores.runs.clone();
+
+    // Single-active election (ADR-015): register this device in the
+    // tech-space registry and take the gate's boot verdict. Standby ⇒
+    // chat watch and ticker stay idle (and the standing-trigger records
+    // below aren't stamped) until the election thread flips the gate.
+    // A registry that does not answer fails the boot — the supervisor
+    // retries it; this device never answers on a guess (§4). Before the
+    // first write of the boot, so a retry repeats none.
+    let election = crate::election::boot(&client, env!("CARGO_PKG_VERSION"))?;
+    step("election settled");
 
     // Config store (ADR-006 §3): seed the config child (hard, then
     // soft), then read through to it — the host keeps no copy.
@@ -2893,15 +2904,6 @@ fn boot_on_space(
             pending.keys().collect::<Vec<_>>()
         );
     }
-
-    // Single-active election (ADR-015): register this device in the
-    // tech-space registry and take the gate's boot verdict. Standby ⇒
-    // chat watch and ticker stay idle (and the standing-trigger records
-    // below aren't stamped) until the election thread flips the gate.
-    // A registry that does not answer fails the boot — the supervisor
-    // retries it; this device never answers on a guess (§4).
-    let election = crate::election::boot(&client, env!("CARGO_PKG_VERSION"))?;
-    step("election settled");
 
     // trace storage (ADR-001 §8 / ADR-023 §1): local-store collections
     // of the bao space, raw blobs in `traces_dir` beside them (ADR-026
@@ -4741,12 +4743,13 @@ fn election_thread(
                 }
                 (true, false) => {
                     takeover(&shared, &ctx);
+                    let claim = verdict.claim_seq.unwrap_or(0);
                     // the snapshot moves AFTER re-arm, gate and winner
                     // together: a beat in the takeover window still
                     // says standby + the old winner, never standby
                     // naming this very device
                     *ctx.verdict.lock().unwrap() = verdict;
-                    info!("election: TAKEOVER — this device is now the active bao");
+                    info!("election: TAKEOVER — this device is now the active bao (claim {claim})");
                 }
                 (false, true) => {
                     *ctx.verdict.lock().unwrap() = verdict.clone();
@@ -6181,22 +6184,30 @@ mod tests {
     }
 
     #[test]
-    fn a_bootstrap_whose_claim_fails_is_not_finished_and_runs_again() {
+    fn the_first_boot_after_a_bootstrap_is_active() {
+        let c = fake_client();
+        bootstrap_with(&c, &Config::default()).unwrap();
+        let e = crate::election::boot(&c, "0.1.0").unwrap();
+        assert!(e.enabled && e.verdict.active);
+    }
+
+    #[test]
+    fn a_bootstrap_whose_claim_fails_still_completes_and_the_boot_is_standby() {
+        // no holder is a state the UI has a way out of; a space with no
+        // responder record is not
         let fake = crate::testutil::FakeSpace::new();
         fake.fail_next_claim();
         let c = Client::with_transport(Box::new(fake));
-        let err = bootstrap_with(&c, &Config::default()).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("claiming the bao role"),
-            "{err:#}"
-        );
-        let space = resolve_agent_space(&c, None).unwrap().unwrap();
+        let space = bootstrap_with(&c, &Config::default()).unwrap();
         let stores = provision_agent_stores(&c, &space).unwrap();
-        let watch = || find_chat_watch(&c, &space, &stores.triggers, &stores.triggers_ds).unwrap();
-        assert_eq!(watch(), None, "no device serves a half-made space");
-        assert_eq!(bootstrap_with(&c, &Config::default()).unwrap(), space);
-        assert!(watch().is_some());
-        assert_eq!(fake_claims(&c), 1);
+        assert!(
+            find_chat_watch(&c, &space, &stores.triggers, &stores.triggers_ds)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(fake_claims(&c), 0);
+        let e = crate::election::boot(&c, "0.1.0").unwrap();
+        assert!(e.enabled && !e.verdict.active);
     }
 
     #[test]
