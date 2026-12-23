@@ -136,8 +136,8 @@ reads the registry.
   break_hard | length | error` (ADR-005 outcomes — every invocation
   ends in a recorded, distinguishable way) + boolean `interrupted`.
 - **`llm` scalars completed**: `cacheRead`/`cacheWrite` populated from
-  usage (dead fields today); plus `costUsd` (computed from tier
-  pricing), `fuelUsed`, `cells` (count) — the ADR-003 metrics rollup at
+  usage (dead fields today); plus `costUsd` (the sum of the
+  recorded call costs, §8), `fuelUsed`, `cells` (count) — the ADR-003 metrics rollup at
   turn level.
 - **`llm` prompt provenance (ADR-005 §5, 2026-09-07)**:
   `promptFingerprint` (16 hex — sha256 of the system block as sent) and
@@ -168,9 +168,7 @@ reads the registry.
   blob-resolved, `--full` lifts clips, `--system` prints the system
   prompt, and `--stats` renders the per-turn metrics table (stop /
   tokens / cacheRead+Write / cells / effects / llm ms, with totals and
-  costUsd — priced offline from an embedded model-pricing table keyed
-  by the model the trace recorded; amended 2026-07-17. The turn-record
-  costUsd scalar stays unpopulated until pricing moves guest-side).
+  costUsd, the sum of the costs the calls recorded (§8)).
   Turn 1's boot channel is announced in a `boot:` header line (system
   prompt size, boot-window message count, tool names) with `--boot`
   dumping the window verbatim; content clips carry their hidden size
@@ -628,6 +626,130 @@ through `instant`; the `any@v1` client refuses a bare literal against
 such a key. The trigger spec's `{at: <epoch seconds>}` (§4) and the
 other host-authored numbers in `dynamic` datasets are not instants
 and stay numbers. Contract and rationale: ADR-019.
+
+### 8. Run cost (amendment 2026-12-23)
+
+**Why.** A price table inside the binary, applied when somebody reads a
+run, needs a runtime release for each price change and gives an old run
+a new cost. A match by prefix gives a new model the price of an older
+one, and the number looks right. So the cost is recorded once, when the
+call happens, and a price is found by exact model id or not at all.
+
+**8.1 The cost is recorded with the call.** `llm@v1.chat` adds `cost`
+to the reply's `usage`, so it lands on the `llm.chat` span end:
+
+```python
+usage["cost"] = {
+  "usd":    0.0123,       # None when source is "unknown"
+  "source": "provider",   # "provider" | "estimate" | "unknown"
+  "prices": "2026-12-23", # estimate only: the check date of the row used
+}
+```
+
+- `provider` — the response carried a cost. A backend declares the
+  field it reads (OpenRouter: `usage.cost`, sent on every response);
+  no field is guessed. A call on the user's own provider key through
+  OpenRouter (`is_byok`) is `unknown`: `usage.cost` is then only
+  OpenRouter's fee, and the provider bills the tokens.
+- `estimate` — tokens × a price row (8.2). Most providers return
+  tokens only, so an exact number does not exist for them.
+- `unknown` — any of these. Never the price of a related model, never
+  zero:
+  - there is no price row, or no usage in the response;
+  - the call went to a host that is not the backend's own (the host its
+    key is bound to, ADR-021 §8.1). The same wire on a gateway, a
+    regional host or a subscription proxy has another price;
+  - the response names a price tier that is not the standard one. A
+    backend declares the fields and their standard values: Anthropic
+    `usage.service_tier`, `usage.speed`, `usage.inference_geo`; OpenAI
+    and Gemini `service_tier`. The response decides, because an account
+    setting can change the tier of a request that names none. A tier
+    option in the request counts only when the response has no such
+    field;
+  - the call wrote to the cache with a lifetime that the row does not
+    price (Anthropic's 1 hour).
+
+A fault while pricing records `unknown`; it never fails a call that the
+provider answered. An attempt that failed before its usage arrived has
+no cost record. `llm.judge` replies carry no cost (ADR-030).
+
+**8.2 Price rows are data in the agent repo.** One program,
+`prices@v1`, holds only the table; `llm@v1` reads it through `use()`.
+A new price ships with an `_agent` deploy.
+
+```python
+{"backend": "anthropic", "model": "claude-haiku-5-5",
+ "in": 0.10, "out": 0.50, "cacheRead": 0.01, "cacheWrite": 0.125,
+ "steps": [{"over": 100000, "in": 0.50, "out": 2.50,
+            "cacheRead": 0.05, "cacheWrite": 0.625}],
+ "source": "models.dev", "checked": "2026-12-23"}
+```
+
+- The table is one plain literal, so the drift check (8.4) reads it
+  without running it.
+- USD per million tokens, at the provider's standard tier. A row
+  matches on the backend and the EXACT model id, with an optional
+  `-YYYYMMDD` at the end. No prefixes, no other suffix.
+- `steps`: when the prompt (`in + cacheRead + cacheWrite`) is over the
+  limit, the step's prices apply to the whole call.
+- `cacheWrite` is the price of the lifetime that `llm@v1` asks for
+  (Anthropic: 5 minutes, ADR-005 §1.4).
+- A row holds the price in force on its `checked` date. An announced
+  price enters the row when it starts, not before.
+- `source` names the public list the price came from (`models.dev`,
+  `litellm`), or the provider page a person read.
+- The same model on another backend is another row: the price belongs
+  to who bills it. `openrouter` needs no rows, its cost is `provider`.
+- A price that varies by the hour (DeepSeek) has no row.
+
+**8.3 Readers add, they do not price.** `--stats`, `effects.stats`,
+`agent_runs.costUsd` and `agent_turns.llm.costUsd` (§1) sum the
+recorded costs of the loop's own answered calls, as the token columns
+do: a model call that a cell or a facade makes has its cost on its own
+span only.
+
+- `costUsd` is a number, or null when no call has a cost.
+- `costSource` is the weakest source in the sum (`estimate` is weaker
+  than `provider`), and null when `costUsd` is null.
+- `costUnknownCalls` counts the loop's answered calls whose cost is
+  `unknown`.
+- A reader that shows `costUsd` shows both marks: `~0.0123` for an
+  estimate, `0.0123+` for a sum that leaves calls out, `-` for none.
+- A trace whose calls have no cost record shows `-`; it is not priced
+  later. A stored `agent_runs` row has its summary from the end of its
+  run, so a row with `costUsd` and no `costSource` holds a number from
+  a price table. A reader treats that number as absent.
+
+**8.4 Drift is a visible check.** The CI job `prices` runs on every
+pull request and compares the rows with two public price lists,
+models.dev and LiteLLM's. It is NOT a required check: red means a price
+needs attention, usually not because of that pull request, and it blocks
+neither the merge nor a release. It works like `vendored-check`.
+
+- **Red:** no list that has the model agrees with its row; or a list, or
+  the table, could not be read. A check that could not look never passes.
+- **A warning, still green:** one list agrees and the other does not, or
+  no list has the model. The lists disagree with each other for weeks at
+  a time, and a check that is always red is not read. So a price change
+  that only one list has yet is a warning, and turns red when the second
+  list follows.
+- A price is the four numbers and the steps, compared after rounding to
+  6 decimals per million tokens. A number that a list does not give is
+  not compared.
+- The job's summary shows the row beside what each list says. A person
+  reads the provider's price page and edits the row; nothing writes it.
+- OpenRouter's list is not used: its prices are its own.
+- Nothing fetches prices at run time: that would add a third party to
+  every install, and nobody would review the change.
+
+**8.5 Limits.**
+
+- An estimate can be late. A merged price reaches a user with the next
+  deploy of the channel, which follows an any-ui release. Until then a
+  changed price is wrong, from the day it starts.
+- It covers model tokens only, not a provider's search or tool fees.
+- An attempt that broke off after the provider started to answer can be
+  billed, and is not in the sum or in `costUnknownCalls`.
 
 ## Consequences
 

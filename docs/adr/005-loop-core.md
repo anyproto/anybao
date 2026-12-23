@@ -40,7 +40,7 @@ Usage     = {in, out, cacheRead, cacheWrite}    # tokens; `in` = the UNCACHED pr
                                                 # cache* the cached part (may be 0); context in use = in + cacheRead + cacheWrite
 ```
 
-`use("llm@v1").chat(messages, *, system, tier, tools)` lives in the
+`use("llm@v1").chat(messages, *, system, tier, tools, tool_choice)` lives in the
 guest: it translates the neutral messages to a provider wire and
 issues ONE `http.post` syscall (route-classified `read`/`llm.chat`),
 wrapped in an `llm.chat` span so the trace and the digest read it as
@@ -172,7 +172,8 @@ traits = {
                                                       # PDF data URI under image_url (gemini's OpenAI layer), none
   "web_search":      bool,                            # the endpoint searches natively: openai-compat sends `web_search_options`
                                                       # beside `tools`, on calls with tools only (a tool-less call carrying it
-                                                      # is a web search, webSearch@v1) (the any-ui local AI proxy → Claude/Codex search,
+                                                      # is a web search, webSearch@v1; the proxy reads `tool_choice: "none"`
+                                                      # as tool-less, so the `anyai` backend leaves it out there) (the any-ui local AI proxy → Claude/Codex search,
                                                       # OpenRouter); a tier trait, default false; on any other provider it
                                                       # is a ConfigError at resolve (no wire to carry it); the reply's
                                                       # citations are not carried into the Reply
@@ -198,9 +199,13 @@ On the `anthropic` backend `off` is a value to send, because current
 models reason when the request names no `thinking`: `disabled` where
 the model takes it, `between_tools` where that is its only off form
 (Sonnet 5.5), and nothing where reasoning cannot be turned off
-(Opus 5.5, Fable, Mythos). `on` is `adaptive`, and a token budget only
-on the models that still take one (Haiku 4.5 and the 4.5-and-earlier
-Opus and Sonnet).
+(Opus 5.5, Opus 5.6, Sonnet 5.6, Fable, Mythos). Those models get the
+least reasoning instead: `output_config: {effort: "low"}`, and a
+`max_tokens` of at least 2048, because reasoning counts toward the cap
+and could use up a small one before any text. The row's `options` win
+over both. `on` is `adaptive`,
+and a token budget only on the models that still take one (Haiku 4.5
+and the 4.5-and-earlier Opus and Sonnet).
 
 **`off` a provider refuses steps down.** Some endpoints answer an off
 spelling with a 400 ("Reasoning is mandatory for this endpoint and
@@ -209,7 +214,8 @@ among them MiniMax M3.1 Flash, GLM 5.3 and Gemini 3.8 Flash). `chat()`
 then resends with the least reasoning the wire can ask for
 (`reasoning: {effort: "minimal"}` on OpenRouter; `reasoning_effort`
 `minimal`, then `low`), and last with no reasoning parameter. Only a
-400 whose body speaks of reasoning steps down; the step that answered
+400 whose body speaks of reasoning steps down, and only a request that
+names a reasoning parameter has a step to take; the step that answered
 is kept for the run, so a model pays the refused attempt once. A row
 whose `options` spell reasoning is sent as written, with no steps.
 
@@ -604,7 +610,16 @@ drain mailbox (mailbox.drain syscall) → use("llm@v1").chat → stop?
            prefix; dropping them made the run's largest prompt a
            full cache miss. Text-only is asked, not enforced: a reply
            that still calls a tool gets its dangling result answered
-           and one more, tool-less call — amendment 2026-08-31),
+           and one more call — amendment 2026-08-31. That call sends
+           `tool_choice: "none"` and keeps the tool list as well,
+           because a Claude thinking block is bound to the `system`,
+           `tools` and messages before it, and a changed list is a 400
+           on the newest models (Opus/Sonnet 5.6, Fable 5.2). A fenced
+           or xml call in its text is dropped, the text around it
+           stays. If the wrap-up still ends with no text, because a
+           provider ignores `tool_choice` or the reply is only
+           thinking, the loop posts a fixed sentence with the plain
+           reason: a wrap-up never ends silent — amendment 2026-12-23),
            chat_send the summary (v1's max_tokens handling, kept). A truncated reply can carry a tool_call that never
            ran; the wrap-up user message MUST lead with a synthetic
            is_error ToolResult per dangling call ("not executed:
