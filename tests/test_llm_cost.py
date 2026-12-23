@@ -209,7 +209,7 @@ def test_a_row_matches_the_exact_id_or_its_dated_form():
 
 
 def test_the_table_is_a_plain_literal():
-    # the drift job reads and writes it without running it (ADR-006 §8.2)
+    # the drift check reads it without running it (ADR-006 §8.4)
     tree = ast.parse((PROGRAMS / "prices@v1.py").read_text())
     [node] = [n for n in tree.body if isinstance(n, ast.Assign)]
     assert ast.literal_eval(node.value) == PRICES.PRICES

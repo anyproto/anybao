@@ -6,8 +6,8 @@ or None. An estimate, never a bill.
 """
 
 # ADR-006 §8.2. Data only, a program of its own: a price change edits
-# this file alone. PRICES is one plain literal, which a script can read
-# and write again. A row matches the backend and the EXACT model id (or
+# this file alone. PRICES is one plain literal, which the drift check
+# reads without running it. A row matches the backend and the EXACT model id (or
 # the id plus a date, `-20260301`) — never a family prefix. It holds the
 # price in force on its `checked` date, at the standard tier. `steps`:
 # past `over` prompt tokens the step prices the whole call. No row = no
