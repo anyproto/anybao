@@ -476,7 +476,7 @@ repeat the same bad item until the breaker trips. (b) A caller that
 wants ONE object (`memory`, `reflection`, `evolution`, `deepResearch`)
 and gets several takes the first that fits its schema.
 
-**1.9 The Responses API (amendment 2026-12-23 — Proposed).**
+**1.9 The Responses API (amendment 2026-12-23).**
 
 *Why.* The newest OpenAI models do not run the loop on
 `/chat/completions` with reasoning on. GPT-6 Sol and GPT-6 Luna take

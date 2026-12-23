@@ -53,6 +53,9 @@ line a future reader would "fix" (e.g. the NUL separator note).
 | 037 | The trigger state machine — a pure crate (`anyrt-triggers`), a Quint model, and a replay that binds them | Proposed |
 | 038 | Pure machines — where the order of steps is decided, and how it is tested | Accepted |
 
+Accepted 2026-12-23: ADR-005 §1.9 (a third model wire: the OpenAI
+Responses API).
+
 Accepted 2026-12-17: ADR-038 (pure machines), and ADR-011 §14 (the
 provider machine: one pure machine for each OAuth provider).
 
