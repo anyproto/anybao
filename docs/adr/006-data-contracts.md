@@ -136,8 +136,8 @@ reads the registry.
   break_hard | length | error` (ADR-005 outcomes — every invocation
   ends in a recorded, distinguishable way) + boolean `interrupted`.
 - **`llm` scalars completed**: `cacheRead`/`cacheWrite` populated from
-  usage (dead fields today); plus `costUsd` (computed from tier
-  pricing), `fuelUsed`, `cells` (count) — the ADR-003 metrics rollup at
+  usage (dead fields today); plus `costUsd` (the sum of the
+  recorded call costs, §8), `fuelUsed`, `cells` (count) — the ADR-003 metrics rollup at
   turn level.
 - **`llm` prompt provenance (ADR-005 §5, 2026-09-07)**:
   `promptFingerprint` (16 hex — sha256 of the system block as sent) and
@@ -168,9 +168,8 @@ reads the registry.
   blob-resolved, `--full` lifts clips, `--system` prints the system
   prompt, and `--stats` renders the per-turn metrics table (stop /
   tokens / cacheRead+Write / cells / effects / llm ms, with totals and
-  costUsd — priced offline from an embedded model-pricing table keyed
-  by the model the trace recorded; amended 2026-07-17. The turn-record
-  costUsd scalar stays unpopulated until pricing moves guest-side).
+  costUsd, the sum of the costs the calls recorded (§8; the embedded
+  price table of 2026-07-17 is gone)).
   Turn 1's boot channel is announced in a `boot:` header line (system
   prompt size, boot-window message count, tool names) with `--boot`
   dumping the window verbatim; content clips carry their hidden size
@@ -629,7 +628,7 @@ such a key. The trigger spec's `{at: <epoch seconds>}` (§4) and the
 other host-authored numbers in `dynamic` datasets are not instants
 and stay numbers. Contract and rationale: ADR-019.
 
-### 8. Run cost (amendment 2026-12-23 — Proposed)
+### 8. Run cost (amendment 2026-12-23)
 
 **Why.** `anyrt` prices a run when somebody reads it, from
 `model_pricing.json`, a hand-written table inside the binary. A price
@@ -657,8 +656,9 @@ usage["cost"] = {
 - `estimate` — tokens × a price row (8.2). Most providers return
   tokens only, so an exact number does not exist for them.
 - `unknown` — no price row, a subscription or a local server (no price
-  per token), or `usage.missing`. Never the price of a related model,
-  never zero.
+  per token), a request option that changes the price
+  (`service_tier`, `speed`), or no usage in the response. Never the
+  price of a related model, never zero.
 
 An attempt that failed before its usage arrived is not counted.
 
@@ -679,7 +679,8 @@ A new price ships with an `_agent` deploy, without a new `anyrt`.
 - `steps`: when the prompt (`in + cacheRead + cacheWrite`) is over the
   limit, the step's prices apply to the whole call.
 - The same model on another backend is another row: the price belongs
-  to who bills it.
+  to who bills it. `openrouter` needs no rows, its cost is `provider`.
+- A price that varies by the hour (DeepSeek) has no row.
 
 **8.3 Readers add, they do not price.** `price_for` and
 `model_pricing.json` are removed. `--stats`, `effects.stats`,
@@ -687,7 +688,9 @@ A new price ships with an `_agent` deploy, without a new `anyrt`.
 now, §1) sum the recorded costs. `costUsd` keeps its shape, a number or
 null. Beside it, `costSource` is the weakest source in the sum, and
 `costUnknownCalls` counts the calls left out. The table shows an
-estimate as `~0.0123` and marks a sum with unknown calls. A trace from
+estimate as `~0.0123` and a sum that leaves calls out as `0.0123+`.
+A run's rows are the loop's own calls, as for the token columns: a
+model call a cell makes has its cost on its own span only. A trace from
 before this amendment has no cost and shows `-`; it is not priced
 later.
 
@@ -695,7 +698,7 @@ later.
 lists, in the way `model-nightly` works:
 
 - models.dev is the main source, LiteLLM's list the second opinion.
-  OpenRouter's own list is used for `openrouter` rows only.
+  OpenRouter's list is not used: its prices are its own.
 - A changed price opens ONE pull request that edits the rows; while it
   is open, new changes update it. A person merges it. The lists
   disagree in practice (2026-12-23: Gemini 3.7 Flash is 1.50 / 7.50 on
