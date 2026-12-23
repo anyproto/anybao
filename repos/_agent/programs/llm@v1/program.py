@@ -995,12 +995,15 @@ def _thinking_reasoning_effort(req, traits):
 # think when the request names no `thinking`, so off is a value to
 # send: `disabled` where the model takes it, `between_tools` where that
 # is its only off form, nothing where thinking cannot be turned off
-# (first match).
+# (first match). Those models get the least reasoning instead: `low`
+# effort, and an output cap that leaves room for it, because reasoning
+# counts toward `max_tokens` and could use up a small one.
 _ANTHROPIC_THINKING_OFF = (
-    (r"fable|mythos|opus-5-5", None),
+    (r"fable|mythos|opus-5-[56]|sonnet-5-6", None),
     (r"sonnet-5-5", {"type": "between_tools"}),
     (r"", {"type": "disabled"}),
 )
+_ALWAYS_THINKS_MIN_TOKENS = 2048
 
 
 # `thinking: "on"`: the models that take a token budget. Every later
@@ -1015,6 +1018,9 @@ def _finish_anthropic(req, traits):
             if re.search(pattern, model):
                 if value:
                     req["thinking"] = dict(value)
+                else:
+                    req["output_config"] = {"effort": "low"}
+                    req["max_tokens"] = max(req["max_tokens"], _ALWAYS_THINKS_MIN_TOKENS)
                 break
     elif traits["thinking"] == "on":
         if not re.search(_ANTHROPIC_BUDGET_MODELS, model):
@@ -1646,7 +1652,8 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
     reads). `tools`: `[{name,
     description, input_schema?}]`, empty for plain completions.
     `max_tokens` overrides the profile's output cap (lower it for
-    small classify-style calls). Returns `{parts, stop:
+    small classify-style calls; a model that always reasons gets at
+    least 2048 when thinking is off). Returns `{parts, stop:
     "done"|"tool"|"length", usage: {in, out, cacheRead, cacheWrite}}`
     — `usage.missing: true` when the provider streamed no usage (the
     zeros are no count; `stream: false` on the tier row restores
@@ -1692,8 +1699,10 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None):
     if cred:
         payload["credential"] = cred
     fold = lambda body: _fold(adapter, body, stream)  # noqa: E731
-    # an `off` the row's own `options` spell is the row's word: sent as is
-    if traits["thinking"] == "off" and not set(_OFF_KEYS) & set(prov.get("options") or {}):
+    # an `off` the row's own `options` spell is the row's word: sent as is;
+    # a request that names no reasoning has no softer step to take
+    if traits["thinking"] == "off" and set(_OFF_KEYS) & set(req) \
+            and not set(_OFF_KEYS) & set(prov.get("options") or {}):
         raw = _post_off(payload, fold, (backend, prov["model"]))
     else:
         raw = _post(payload, fold)
