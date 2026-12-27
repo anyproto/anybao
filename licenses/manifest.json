@@ -4,8 +4,8 @@
     "licenses/about-kernel.toml": "7e2c509b1f099b014a57b8f014bfd7cfcd7f605994455a3293f250c15fb29c33",
     "licenses/about.hbs": "5a6477fb92658777d465d9dc678d2b600fc7850f11fc9d05f66c24bf9bf657f2",
     "licenses/about.toml": "6c814523766c0c07dc422085e4a140f08213a120f7412ac4cf513eb74fedc1ce",
-    "runtime/Cargo.lock": "00279ee0a136b1938bdcfced94053e3596161deeaef35a2c93fb7ad0c4bc958d",
-    "runtime/Cargo.toml": "7189ce676991fee98c34814afbba426399ae38000a422ae2ec2c86173a152c1b",
+    "runtime/Cargo.lock": "de6f518c37f9d7921b444a603c5d57de18ac226ed748d03c610078a99e8e9e42",
+    "runtime/Cargo.toml": "acf271f5563a1847a4b34fc574f7dcfa1f0ee97f6ab21afdcddd6152e75ccb98",
     "runtime/guest/VENDORED.md": "9baaa7395c6ba0c8b90de561d32284addaf8ef2a93879c03e59ab6128c264222"
   },
   "notices": {
@@ -14,7 +14,7 @@
     "licenses/KERNEL_COMPONENTS.md": "2bc6ee369350ae8e416cdd47b9e49ed93668b1c2466854b1ed7a1e82c70e22b4",
     "licenses/KERNEL_RUST_DEPENDENCIES.md": "abf02f44ebfb52247ad06ec92ed373bec31062746c5162f0eac199441fd86eb3",
     "licenses/README.md": "1474ee10ef8c3a83432242704f43ad00f36d333b79a0411ae32bd6a900a5ff77",
-    "licenses/RUST_DEPENDENCIES.md": "2cd019477fc2ae0e4a63f06cfabfc9d65dc587733d375b0873de911a88daf19b",
+    "licenses/RUST_DEPENDENCIES.md": "bedc54136a7561520b97269eabcea9bdb7f8ab91800869cad7fc7b47876ead32",
     "licenses/about-kernel.hbs": "ecd4a921b62d8d702e36018371955e071d19d5d0fa909ffdcb504c93cb052b16",
     "licenses/about-kernel.toml": "7e2c509b1f099b014a57b8f014bfd7cfcd7f605994455a3293f250c15fb29c33",
     "licenses/about.hbs": "5a6477fb92658777d465d9dc678d2b600fc7850f11fc9d05f66c24bf9bf657f2",
