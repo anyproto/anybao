@@ -161,8 +161,9 @@ All six pattern-1 token connectors ported from bobrik-watch (any PR
 figma@v1, intercom@v1 (read-only). Live-verified: linear, github.
 Unverified against live APIs (no test keys yet): granola (young API,
 endpoint-shape caveat in its docstring), attio, figma, intercom.
-notion@v1 (read-only) is written against the Notion API docs of
-2026-12-28, version 2026-03-11, and is not live-verified yet either.
+notion@v1 (read-only, API version 2026-03-11): live-verified 2026-12-28
+with a personal token, except comments (the workspace had none) and an
+internal connection's token.
 Google family landed with ADR-011 (host-held OAuth): googleAuth@v1 +
 gmail@v1, googleCalendar@v1, googleDrive@v1 (Meet transcripts),
 googleSheets@v1 — endpoint shapes ported from the bobrik branch, all

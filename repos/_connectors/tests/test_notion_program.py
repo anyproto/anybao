@@ -1,7 +1,8 @@
 """programs/notion@v1 through the REAL guest kernel. Replies are
 modeled on the Notion API reference read 2026-12-28 (version
-2026-03-11), NOT recorded off the live API: re-check the shapes on the
-first live run (testing-flow.md). Pinned here: the credential and
+2026-03-11), not recorded. A read-only live run the same day confirmed
+the shapes, filters and cursors; it met no comments, so the comment
+shape rests on the reference alone. Pinned here: the credential and
 version plumbing, id parsing from pasted URLs, the trimmed shapes (C1:
 Notion's names and nesting), cursors, backoff, and the error contract.
 """
@@ -111,6 +112,7 @@ def test_missing_secret_maps_to_connect_help():
 @pytest.mark.parametrize(("status", "code", "says"), [
     (401, "unauthorized", "expired"),
     (403, "restricted_resource", "capability"),
+    (403, "restricted_resource", "closed to the API"),
     (404, "object_not_found", "get_database"),
     (400, "validation_error", "HTTP 400"),
 ])

@@ -89,8 +89,9 @@ def _err(resp):
         hint = (f"Notion rejected the token — it is wrong, revoked or expired. Create a new "
                 f"one at {_TOKEN_URL} and re-enter connector.key.notion.")
     elif resp.status == 403:
+        # live 2026-12-28: a page Notion itself manages also answers 403
         hint = ("Notion denied access — the token lacks a capability for this read "
-                "(comments need \"read comments\").")
+                "(comments need \"read comments\"), or Notion keeps this page closed to the API.")
     elif resp.status == 404:
         hint = ("Not found, or the token cannot see it. An internal connection must be added "
                 "to the page in Notion. A database id is not a data source id: "
