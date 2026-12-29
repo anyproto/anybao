@@ -1,4 +1,4 @@
-# connectors — external-service connectors for the any agent: Linear (issues, read/write), GitHub (issues/PRs/commits/repos/notifications/files + raw API), Granola (meeting notes), Attio (CRM), Figma (design files), Intercom (support), Google via googleAuth OAuth (Gmail, Calendar, Drive/Meet transcripts, Sheets) — all read-only except Linear and GitHub's raw request()
+# connectors — external-service connectors for the any agent: Linear (issues, read/write), GitHub (issues/PRs/commits/repos/notifications/files + raw API), Granola (meeting notes), Attio (CRM), Figma (design files), Intercom (support), Todoist (tasks), Google via googleAuth OAuth (Gmail, Calendar, Drive/Meet transcripts, Sheets) — all read-only except Linear and GitHub's raw request()
 
 An overlay repo (anybao ADR-009): guest programs that connect the
 agent to external services. The repo tree is published to an `any`
@@ -73,6 +73,7 @@ Every connector names an http-effect credential ref (anybao ADR-008):
 | `connector.key.attio` | Authorization, Bearer |
 | `connector.key.figma` | X-Figma-Token |
 | `connector.key.intercom` | Authorization, Bearer |
+| `connector.key.todoist` | Authorization, Bearer |
 | `connector.oauth.google` | Authorization, Bearer (managed — see below) |
 
 The host injects the header after recording — secrets never enter
@@ -160,6 +161,8 @@ All six pattern-1 token connectors ported from bobrik-watch (any PR
 figma@v1, intercom@v1 (read-only). Live-verified: linear, github.
 Unverified against live APIs (no test keys yet): granola (young API,
 endpoint-shape caveat in its docstring), attio, figma, intercom.
+todoist@v1 (read-only) is written against the Todoist API v1 OpenAPI
+file of 2026-12-28 and is not live-verified yet either.
 Google family landed with ADR-011 (host-held OAuth): googleAuth@v1 +
 gmail@v1, googleCalendar@v1, googleDrive@v1 (Meet transcripts),
 googleSheets@v1 — endpoint shapes ported from the bobrik branch, all

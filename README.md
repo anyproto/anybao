@@ -62,7 +62,7 @@ space. When several devices are online, they elect one to handle the job.
 
 **Composable connectors.** Connectors are guest programs Bao can combine with
 its own code. They cover GitHub, Linear, Gmail, Google Calendar, Drive, Sheets,
-Granola, Attio, Figma, and Intercom.
+Granola, Attio, Figma, Intercom, and Todoist.
 
 **Model choice.** Bao supports Anthropic and OpenAI-compatible backends,
 including OpenRouter, DeepSeek, Ollama, and vLLM. Each model has a profile,
@@ -177,7 +177,7 @@ Then read the run it produced:
 The agent is just a repo folder: [`repos/_agent`](repos/_agent)
 (the conversation loop, tool and cron programs, skills) and
 [`repos/_connectors`](repos/_connectors) (GitHub, Linear, Gmail, Google
-Calendar/Drive/Sheets, Granola, Attio, Figma, Intercom). To run a
+Calendar/Drive/Sheets, Granola, Attio, Figma, Intercom, Todoist). To run a
 modified copy, publish it to a space you own and point the overlay at
 it:
 
