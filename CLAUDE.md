@@ -53,6 +53,11 @@ uv run pytest          # guest-module + wire tests; rt_e2e skips w/o kernel+bina
 uv run ruff check .
 ```
 
+`nix build .#anyrt` is the packaged build (`nix/`, the `any` server as
+the flake input `any`, the NixOS module): [`docs/nix.md`](docs/nix.md).
+A new compile-time file of the runtime outside `runtime/src` goes into
+the file set of `nix/anyrt.nix`.
+
 `make test` chains kernel + cargo test + the trigger model + pytest;
 `make test-runtime` is the cargo leg alone;
 `make lint` = ruff +
