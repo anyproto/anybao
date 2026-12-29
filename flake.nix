@@ -10,9 +10,13 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # The `any` server, for `nix run .#any` and the NixOS module. It
+    # builds with its own nixpkgs pin. Another version:
+    # `--override-input any github:anyproto/any/<tag or commit>`.
+    any.url = "github:anyproto/any";
   };
 
-  outputs = { self, nixpkgs, flake-utils, rust-overlay }:
+  outputs = { self, nixpkgs, flake-utils, rust-overlay, any }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = import nixpkgs {
@@ -38,8 +42,40 @@
             hash = "sha256-wd7c8daUHqnmp830KwiGoTwMcwAbhyl3ZP6Psi092kg=";
           };
         });
+
+        # The packages build with the same channel, without the editor
+        # components of the dev shell.
+        rustChannel = (pkgs.lib.importTOML ./rust-toolchain.toml).toolchain.channel;
+        rustMinimal = pkgs.rust-bin.stable.${rustChannel}.minimal;
+        kernel = pkgs.callPackage ./nix/kernel.nix {
+          version = (pkgs.lib.importTOML ./runtime/Cargo.toml).package.version;
+        };
+        anyrt = pkgs.callPackage ./nix/anyrt.nix {
+          inherit kernel;
+          rustPlatform = pkgs.makeRustPlatform { cargo = rustMinimal; rustc = rustMinimal; };
+        };
+        # `anyrt serve` with the prod config of the package; the blob
+        # store goes to the user's state directory, not beside the config
+        bao = pkgs.writeShellApplication {
+          name = "bao";
+          text = ''
+            exec ${pkgs.lib.getExe anyrt} serve \
+              --config-file ${anyrt}/share/anybao/anybao.toml \
+              --traces-dir "''${XDG_STATE_HOME:-$HOME/.local/state}/anybao/traces" \
+              "$@"
+          '';
+        };
       in
       {
+        # `nix run github:anyproto/anybao/<tag or commit>#anyrt -- <args>`
+        # runs that version; docs/nix.md has the recipes
+        packages = {
+          inherit anyrt kernel bao;
+          default = anyrt;
+        } // nixpkgs.lib.optionalAttrs (any ? packages.${system}.any) {
+          any = any.packages.${system}.any;
+        };
+
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [
             uv
@@ -71,5 +107,7 @@
             echo "anybao dev shell — uv $(uv --version 2>/dev/null | cut -d' ' -f2), $(python3 --version), $(rustc --version 2>/dev/null)"
           '';
         };
-      });
+      }) // {
+      nixosModules.default = import ./nix/module.nix self any;
+    };
 }

@@ -110,6 +110,11 @@ make kernel     # componentized CPython guest -> bin/kernel.wasm
 make runtime    # runtime/target/release/anyrt (embeds the kernel)
 ```
 
+With nix there is no checkout to build: `nix run
+github:anyproto/anybao/<tag or commit>#anyrt -- <args>` runs that
+version, and the flake has a NixOS module that keeps bao running as a
+service. See [`docs/nix.md`](docs/nix.md).
+
 ### 3. Give bao a model key
 
 Secrets never go in the config file. Put a dotenv-style
