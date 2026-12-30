@@ -2813,20 +2813,17 @@ class _Client:
         """Add accounts to the space by identity, with no invite; returns {}; ask the user first.
 
         `accounts`: [{"identity", "permission": "reader" | "writer" |
-        "admin", "name"?}]. Each account is a member AT ONCE, also
+        "admin"}]. Each account is a member AT ONCE, also
         one that was removed before: get_member reads status
         "active" and no invite row exists. On that account's own
         devices the space shows as pending until the account
         accepts it (answer_space_invite). Identities come from
-        find_identities. It makes the space shared (409
+        find_identities; the member's name comes from the
+        account's own profile. It makes the space shared (409
         acl.limit_reached at the plan's limit).
         """
-        rows = []
-        for a in accounts or []:
-            row = {"identity": a.get("identity"), "permission": a.get("permission")}
-            if a.get("name"):
-                row["metadata"] = {"name": a["name"]}
-            rows.append(row)
+        rows = [{"identity": a.get("identity"), "permission": a.get("permission")}
+                for a in accounts or []]
         return self._acl(space, "add", {"accounts": rows})
 
     @_public('mutator', label="Changing member roles in {space}")

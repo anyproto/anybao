@@ -644,7 +644,7 @@ def test_the_access_control_writes_and_the_roster_cache():
     fx = wire(replies={"/members": {"members": [{"identity": "A1", "status": "active"}]}})
     c = client(fx)
     c.list_members("s1")
-    c.add_members("s1", [{"identity": "A2", "permission": "writer", "name": "Bo"}])
+    c.add_members("s1", [{"identity": "A2", "permission": "writer"}])
     assert "s1" not in c._members_cache            # the roster is read again
     c.set_member_permissions("s1", {"A2": "reader"})
     c.remove_members("s1", "A2")
@@ -653,8 +653,7 @@ def test_the_access_control_writes_and_the_roster_cache():
     c.stop_sharing("s1")
     posts = [(p, b) for v, p, b in fx.calls if v == "POST"]
     assert posts == [
-        (SP + "/acl/add", {"accounts": [{"identity": "A2", "permission": "writer",
-                                         "metadata": {"name": "Bo"}}]}),
+        (SP + "/acl/add", {"accounts": [{"identity": "A2", "permission": "writer"}]}),
         (SP + "/acl/permissions", {"changes": [{"identity": "A2", "permission": "reader"}]}),
         (SP + "/acl/remove", {"identities": ["A2"]}),
         (SP + "/acl/ownership", {"newOwner": "A3", "oldOwnerPerm": "admin"}),
