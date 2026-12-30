@@ -6013,16 +6013,11 @@ class _Client:
         return out
 
     def _usecase_of_bundle(self, bundle_id):
-        """(usecase row, bundle row) of an installed bundle id, or
-        (None, None). A bundle only listed in `supersedes` counts: a
-        space keeps the older generation it was set up with.
-        """
-        pairs = [(u, b) for u in self._catalog_usecases() for b in u.get("bundles") or []]
-        for u, b in pairs:
-            if b.get("id") == bundle_id:
-                return u, b
-        return next(((u, b) for u, b in pairs if bundle_id in self._bundle_ids(b)),
-                    (None, None))
+        for u in self._catalog_usecases():
+            for b in u.get("bundles") or []:
+                if b.get("id") == bundle_id:
+                    return u, b
+        return None, None
 
     def _app_row(self, space, r):
         """One `list_apps` row from a raw sidebar row."""
