@@ -53,6 +53,10 @@ line a future reader would "fix" (e.g. the NUL separator note).
 | 037 | The trigger state machine — a pure crate (`anyrt-triggers`), a Quint model, and a replay that binds them | Proposed |
 | 038 | Pure machines — where the order of steps is decided, and how it is tested | Accepted |
 
+Accepted 2026-12-30: ADR-010 §4a (program collections: `connector`,
+`plugin` and `any_ui` replace the `category` property; the source
+states them, deploy and `programs@v1` file the program).
+
 Accepted 2026-12-23: ADR-006 §8 (run cost: recorded with the call, price
 rows as data, a visible drift check), and ADR-005 §1.9 (a third model
 wire: the OpenAI Responses API).

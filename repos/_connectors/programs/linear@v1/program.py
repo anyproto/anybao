@@ -10,6 +10,7 @@ UUIDs, not "ENG-123" — fetch the issue/state/user first.
 """
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
+__any_collections__ = {"connector": {}}  # in the app's Connectors list (ADR-010 §4a)
 
 # The personal API key never enters the guest: every request names
 # `credential: {ref: "connector.key.linear"}` and the host injects

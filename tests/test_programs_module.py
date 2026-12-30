@@ -53,6 +53,9 @@ class FakeAny:
         self.typed = set()
         self.markers = {}
         self._n = 0
+        # sid -> {xKey: body}: the collections a space has (ADR-010 §4a)
+        self.collections = {s: {} for s in spaces}
+        self.calls = []
 
     def _objs(self, sid):
         if sid not in self.spaces:
@@ -66,7 +69,7 @@ class FakeAny:
         oid = f"obj{self._n}"
         self._objs(sid)[oid] = {
             "program": {"name": name, "version": version,
-                        "any_tool": False, "summary": "", "category": ""},
+                        "any_tool": False, "summary": ""},
             "code": code}
         return oid
 
@@ -119,8 +122,50 @@ class FakeAny:
         return {}
 
     def update_object(self, sid, oid, body):
-        self._objs(sid)[oid]["program"].update(body["program"])
+        o = self._objs(sid)[oid]
+        for group, values in body.items():
+            if group != "program":
+                assert group in self.collections[sid], f"no collection {group}"
+                assert group in o.get("filed", []), f"{oid} is not filed under {group}"
+            g = o.setdefault(group, {})
+            for k, v in values.items():
+                if v is None:
+                    g.pop(k, None)      # None clears ($unset)
+                else:
+                    g[k] = v
         return {"objectId": oid}
+
+    def get_object(self, sid, oid):
+        o = self._objs(sid)[oid]
+        row = {"id": oid, "any": {"type": "program",
+                                  "collections": list(o.get("filed", []))}}
+        row.update({k: dict(v) for k, v in o.items()
+                    if isinstance(v, dict)})
+        return row
+
+    def list_collections(self, sid):
+        return [{"id": f"c_{x}", "xKey": x} for x in self.collections[sid]]
+
+    def create_collection(self, sid, body):
+        self.calls.append(("create_collection", body["xKey"]))
+        if body["xKey"] in getattr(self, "type_handles", ()):
+            raise ValueError(f'"{body["xKey"]}" is already the handle of the type')
+        created = body["xKey"] not in self.collections[sid]
+        self.collections[sid].setdefault(body["xKey"], body)
+        return {"collectionId": f"c_{body['xKey']}", "created": created}
+
+    def add_to_collection(self, sid, oid, xkey):
+        self.calls.append(("file", xkey))
+        o = self._objs(sid)[oid]
+        if xkey not in o.setdefault("filed", []):
+            o["filed"].append(xkey)
+        return {}
+
+    def remove_from_collection(self, sid, oid, xkey):
+        self.calls.append(("unfile", xkey))
+        o = self._objs(sid)[oid]
+        o["filed"] = [x for x in o.get("filed", []) if x != xkey]
+        return {}
 
     def delete_object(self, sid, oid):
         del self._objs(sid)[oid]
@@ -170,30 +215,82 @@ def test_create_tool_is_live_on_use():
     # deploy's exact storage shape: derived props + program_source/main
     row = fake.spaces[SID][out["objectId"]]
     assert row["program"] == {
-        "name": "mailWatch", "version": "v1", "any_tool": True, "category": "",
+        "name": "mailWatch", "version": "v1", "any_tool": True,
         "summary": "Ping the mailbox and post a line when something matters."}
+    # a program that states no collection: the space gets none of the set
+    assert fake.collections[SID] == {} and fake.calls == []
     assert row["code"] == TOOL
     # and the saved tool answers through a real use()
     assert app.use(f"{SID}:mailWatch@v1").check("s") == {"ok": True}
 
 
-def test_create_stamps_the_declared_category():
-    # ADR-010 §4: `__any_category__ = "<word>"` lands as the `category`
-    # property, "" when undeclared; a bad word is refused before any write
+def _filed(fake, oid):
+    o = fake.spaces[SID][oid]
+    return {x: o.get(x, {}) for x in o.get("filed", [])}
+
+
+def test_create_files_the_program_under_its_collections():
+    # ADR-010 §4a: the source line decides; the write path ensures the
+    # named collections, files the program and writes the values
     fake = FakeAny()
     _, p = kernel(fake)
-    out = p.create_program(SID, {"name": "brainy", "source":
-                                 PLAIN + '\n__any_category__ = "plugin"  # grouping\n'})
+    out = p.create_program(SID, {"name": "weather", "source": PLAIN + (
+        '\n__any_collections__ = {"connector": {}, "any_ui": {"hidden": True}}'
+        "  # a helper\n")})
     assert out["ok"]
-    assert fake.spaces[SID][out["objectId"]]["program"]["category"] == "plugin"
-    assert fake.spaces[SID][out["objectId"]]["program"]["any_tool"] is False
-    with pytest.raises(ValueError, match="one lowercase word"):
-        p.create_program(SID, {"name": "bad", "source":
-                               PLAIN + '\n__any_category__ = "Plug In"\n'})
-    with pytest.raises(ValueError, match="quoted word"):
-        p.create_program(SID, {"name": "bad2", "source":
-                               PLAIN + '\n__any_category__ = plugin\n'})
-    assert all(r["program"]["name"] != "bad" for r in fake.spaces[SID].values())
+    oid = out["objectId"]
+    assert _filed(fake, oid) == {"connector": {}, "any_ui": {"hidden": True}}
+    # only the named collections enter the space, with their properties
+    assert set(fake.collections[SID]) == {"connector", "any_ui"}
+    assert [q["xKey"] for q in fake.collections[SID]["any_ui"]["properties"]] == ["hidden"]
+    assert fake.spaces[SID][oid]["program"]["any_tool"] is False
+
+    # a value the source no longer states is cleared, the filing stays
+    src = PLAIN + '\n__any_collections__ = {"connector": {}, "any_ui": {}}\n'
+    assert p.update_program(SID, "weather@v1", src)["ok"]
+    assert _filed(fake, oid) == {"connector": {}, "any_ui": {}}
+
+    # the source moves the program; no line unfiles it from the set
+    src = PLAIN + '\n__any_collections__ = {"plugin": {"name": "brain"}}\n'
+    assert p.update_program(SID, "weather@v1", src)["ok"]
+    assert _filed(fake, oid) == {"plugin": {"name": "brain"}}
+    assert p.update_program(SID, "weather@v1", PLAIN)["ok"]
+    assert _filed(fake, oid) == {}
+
+
+def test_a_hand_made_filing_lasts_until_the_next_write():
+    # the source is the truth (ADR-010 §4a); a collection outside the
+    # set is not the writer's
+    fake = FakeAny()
+    _, p = kernel(fake)
+    src = PLAIN + '\n__any_collections__ = {"connector": {}}\n'
+    oid = p.create_program(SID, {"name": "weather", "source": src})["objectId"]
+    fake.collections[SID]["mine"] = {"xKey": "mine"}
+    fake.spaces[SID][oid]["filed"] = ["mine"]
+    assert p.update_program(SID, "weather@v1", src)["ok"]
+    assert fake.spaces[SID][oid]["filed"] == ["mine", "connector"]
+
+
+def test_a_bad_collections_line_is_never_saved():
+    fake = FakeAny()
+    _, p = kernel(fake)
+    for line, why in [
+            ('__any_collections__ = {"tool": {}}', "not a program collection"),
+            ('__any_collections__ = {"any_ui": {"hidden": "yes"}}', "takes a boolean"),
+            ('__any_category__ = "plugin"', "__any_collections__")]:
+        with pytest.raises(ValueError, match=why):
+            p.create_program(SID, {"name": "bad", "source": PLAIN + "\n" + line + "\n"})
+    assert fake.spaces[SID] == {} and fake.collections[SID] == {}
+
+
+def test_a_collection_handle_that_a_type_holds_is_refused():
+    fake = FakeAny()
+    fake.type_handles = {"connector"}
+    _, p = kernel(fake)
+    with pytest.raises(Exception, match="handle of the type"):
+        p.create_program(SID, {"name": "weather", "source": PLAIN + (
+            '\n__any_collections__ = {"connector": {}}\n')})
+    assert fake.spaces[SID] == {}       # refused before the program is written
 
 
 def test_create_non_tool_and_explicit_version():
@@ -297,10 +394,10 @@ def test_update_is_live_on_next_use():
     assert app.use(f"{SID}:job@v1").main(None) == {"n": 2}
 
 
-def test_edit_migrates_a_type_declared_before_category():
-    # ADR-010 §5: a working space whose `program` type predates `category`
-    # gains the property on update/edit, not only on create — the 2026-11-02
-    # :7009 failure ("unknown property category on program")
+def test_edit_migrates_a_type_declared_before_a_property():
+    # ADR-010 §5: a working space whose `program` type predates a property
+    # gains it on update/edit, not only on create — the 2026-11-02
+    # :7009 failure ("unknown property … on program")
     fake = FakeAny()
     _, p = kernel(fake)
     fake.seed(SID, "job", "v1", PLAIN)

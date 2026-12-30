@@ -63,9 +63,10 @@ The brain's programs live in `repos/_connectors/programs/` —
 program in the folder form `programs/<name>@v1/program.py` with its
 `manifest.json` — with the `brain-core`, `brain-voice-email` and
 `brain-investor-record` skills in `repos/_connectors/skills/`. Every
-one declares `__any_category__ = "plugin"` (ADR-010 §4): the brain is
-a plugin of the connectors repo, grouped apart from the service
-connectors by that stamp. They deploy with the connectors overlay — no
+one states `__any_collections__ = {"plugin": {"name": "brain"}}`
+(ADR-010 §4a): the brain is a plugin of the connectors repo, filed
+apart from the service connectors, so a client's Connectors list does
+not show it. They deploy with the connectors overlay — no
 new space, invite or `anybao.toml` entry, and no change to the desktop
 shell, which writes the overlay list per release channel.
 

@@ -1,6 +1,6 @@
 """Brain drafter: one reply draft for a reply card, and its pending approval."""
 
-__any_category__ = "plugin"  # the AI brain is a plugin of the connectors repo (ADR-033 §1.1)
+__any_collections__ = {"plugin": {"name": "brain"}}  # the AI brain (ADR-033 §1.1)
 
 # ADR-033 §4.6. A once trigger the heartbeat arms (brain-draft-<messageId>,
 # -a2, -a3), args {space, hub, datasets, tier, cardId, signalId,

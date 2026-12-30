@@ -8,7 +8,7 @@ back in; `watch_chats()` / `stop_watching_chats()` / `scan_pages()` name
 the chats it reads for promises and asks. A trigger run does the setup.
 """
 
-__any_category__ = "plugin"  # the AI brain is a plugin of the connectors repo (ADR-033 §1.1)
+__any_collections__ = {"plugin": {"name": "brain"}}  # the AI brain (ADR-033 §1.1)
 
 # ADR-033. The contract between the chat tools here, the setup run and
 # any client that reads the answer is two agent_config rows and one

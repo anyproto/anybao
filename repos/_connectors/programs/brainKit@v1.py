@@ -1,6 +1,6 @@
 """Brain helpers: checked writes, hub records, exclusions and mail addresses."""
 
-__any_category__ = "plugin"  # the AI brain is a plugin of the connectors repo (ADR-033 §1.1)
+__any_collections__ = {"plugin": {"name": "brain"}}  # the AI brain (ADR-033 §1.1)
 
 # ADR-033 §1, §2. Shared by the brain's programs (setup's status, the
 # heartbeat, people, promises, facts, recall, tasks, the chat scan); not a

@@ -13,6 +13,7 @@ user-facing turns only; after consent_timeout poll status().
 """
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
+__any_collections__ = {"connector": {}}  # in the app's Connectors list (ADR-010 §4a)
 
 import datetime
 import inspect

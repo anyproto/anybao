@@ -11,6 +11,7 @@ or {ok: False, error}; 429 backoff built in.
 """
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
+__any_collections__ = {"connector": {}}  # in the app's Connectors list (ADR-010 §4a)
 
 # The Personal Access Token never enters the guest: every request
 # names `credential: {ref: "connector.key.figma", header:

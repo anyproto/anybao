@@ -8,7 +8,7 @@ on the user's list. No model is involved: nothing here decides by model
 whether something is broken or what to do about it.
 """
 
-__any_category__ = "plugin"  # the AI brain is a plugin of the connectors repo (ADR-033 §1.1)
+__any_collections__ = {"plugin": {"name": "brain"}}  # the AI brain (ADR-033 §1.1)
 
 # ADR-033 §6. Args {space, hub, datasets}. Repairs are record writes only: a
 # rerun once-trigger, `enabled: true` on a brain job the runtime stopped, a

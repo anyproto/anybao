@@ -58,6 +58,11 @@ def _strip_title_heading(content, title):
     return content[m.end():], True
 
 
+# The collections a program is filed under (ADR-010 §4a) — the closed
+# set that deploy and programs@v1 write; list_programs reports them.
+_PROGRAM_COLLECTIONS = ("connector", "plugin", "any_ui")
+
+
 def _slugify_xkey(name):
     """Stable snake_case programmatic key from a display name:
     "Agent Memory" -> "agent_memory", "ComicBook" -> "comic_book".
@@ -2431,12 +2436,16 @@ class _Client:
     @_public('getter')
     def list_programs(self, space, tools_only=False):
         # ADR-009 §2, ADR-010 §4
-        """Programs deployed in a space: [{name, version, anyTool, summary, category}].
+        """Programs deployed in a space: [{name, version, anyTool, summary, collections}].
 
         An overlay/repo or your own working space, sorted by name —
         `summary` is the program's one-liner;
         for depth, `use()` it and `help(mod)`. Import one from another
         space with `use("<alias-or-spaceId>:<name>@<version>")`.
+        `collections` is what the program is filed under, as its source
+        states it (`__any_collections__`): `{"connector": {}}` is an
+        integration the app lists for the user, `{"plugin": {"name":
+        "brain"}}` a part of a plugin, `{}` neither.
         """
         out = []
         if self._resolve_type_seg(space, "program") is None:
@@ -2448,10 +2457,15 @@ class _Client:
             prog = p.get("program") or {}
             if tools_only and not prog.get("any_tool"):
                 continue
+            filed = (p.get("any") or {}).get("collections") or []
             out.append({"name": prog.get("name") or "",
                         "version": prog.get("version") or "",
                         "anyTool": bool(prog.get("any_tool")),
-                        "category": prog.get("category") or "",
+                        # ADR-010 §4a: the closed set, values that are set
+                        "collections": {
+                            x: {k: v for k, v in (p.get(x) or {}).items()
+                                if v is not None}
+                            for x in _PROGRAM_COLLECTIONS if x in filed},
                         "summary": (prog.get("summary") or "").strip()})
         return sorted(out, key=lambda r: (r["name"], r["version"]))
 

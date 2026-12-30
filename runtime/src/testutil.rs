@@ -500,6 +500,38 @@ impl State {
         json!({"records": records})
     }
 
+    /// /modify on the `objects` dataset: per-path ops on the object's
+    /// own property record, path `<groupId>.<propId>` — the unset
+    /// route of a property value.
+    fn modify_object(&mut self, space: &str, oid: &str, body: &Value) -> (u16, Value) {
+        let Some(props) = self.objects.get_mut(&(space.to_string(), oid.to_string())) else {
+            return err(404, "object.not_found", format!("no object {oid}"));
+        };
+        for rec in body["records"].as_array().cloned().unwrap_or_default() {
+            for op in rec["ops"].as_array().cloned().unwrap_or_default() {
+                let Some((group, prop)) = op["path"].as_str().and_then(|p| p.split_once('.'))
+                else {
+                    return err(400, "request.invalid_field", "path: <group>.<property>");
+                };
+                match op["type"].as_str() {
+                    Some("$unset") => {
+                        if let Some(g) = props.get_mut(group).and_then(Value::as_object_mut) {
+                            g.remove(prop);
+                        }
+                    }
+                    Some("$set") => {
+                        if props.get(group).is_none() {
+                            props[group] = json!({});
+                        }
+                        props[group][prop] = op["value"].clone();
+                    }
+                    _ => return err(400, "request.invalid_field", "op type"),
+                }
+            }
+        }
+        (200, json!({"ok": true}))
+    }
+
     /// The write gate: the collection must be a records dataset some
     /// type of the space declares (else `dataset.unknown`) and the
     /// object's type must declare it (else `dataset.not_declared`).
@@ -507,6 +539,9 @@ impl State {
     fn modify(&mut self, space: &str, body: &Value) -> (u16, Value) {
         let oid = body["objectId"].as_str().unwrap_or("").to_string();
         let dataset = body["dataset"].as_str().unwrap_or("").to_string();
+        if dataset == "objects" {
+            return self.modify_object(space, &oid, body);
+        }
         if !self.records_collection_known(space, &dataset) {
             return err(
                 400,

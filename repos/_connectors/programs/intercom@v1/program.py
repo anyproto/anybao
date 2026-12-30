@@ -10,6 +10,7 @@ are not yet supported.
 """
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
+__any_collections__ = {"connector": {}}  # in the app's Connectors list (ADR-010 §4a)
 
 # The Access Token never enters the guest: every request names
 # `credential: {ref: "connector.key.intercom", prefix: "Bearer "}`

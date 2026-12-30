@@ -31,8 +31,10 @@ repo offers; per-tool docs live in the space (`program_description` /
   index by name and one line and load with `get_skill`; `_`-system
   skills still live only in the agent overlay (ADR-009 §3).
 - `programs/brain*@v1` — the AI brain, a plugin of this repo
-  (`__any_category__ = "plugin"`, ADR-033 §1.1), not a service
-  connector.
+  (`__any_collections__ = {"plugin": {"name": "brain"}}`, ADR-033
+  §1.1), not a service connector. Every other program is a service
+  connector and states `__any_collections__ = {"connector": {}}`
+  (ADR-010 §4a): a client lists exactly those as connectors.
 
 ## Deploy
 
