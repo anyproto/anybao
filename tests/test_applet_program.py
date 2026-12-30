@@ -1,10 +1,14 @@
-"""programs/applet@v1 — the runtime-script guard (ADR-008 §6),
-tested host-side by exec-ing the guest source with the `use`/`span`
-globals stubbed. Only the pure normalization is covered here; the
-object/dataset surface goes through the live server.
+"""programs/applet@v1 (ADR-008 §6). The runtime-script guard is pure:
+tested by exec-ing the guest source with the `use`/`span` globals
+stubbed. The object surface runs under the real kernel with the real
+any@v1; only the any server behind `http.*` is faked.
 """
 
+import json
 from pathlib import Path
+
+import pytest
+from kernelenv import load_kernel
 
 SRC = (Path(__file__).resolve().parents[1]
        / "repos" / "_agent" / "programs" / "applet@v1" / "program.py").read_text()
@@ -100,3 +104,297 @@ def test_hostile_source_is_guarded_in_linear_time():
         start = time.perf_counter()
         guard(src)
         assert time.perf_counter() - start < 0.2
+
+
+# --- the object surface --------------------------------------------------------
+
+SID = "bafyreibij6sy5ruc5qobzx3bbfznrsttptcd6rtxwb3i4sqebx3juopor4.28llrna4aa8p0"
+DESC = "Counts down from a time the user picks; one screen; the time is in its state."
+DESC2 = "Counts down and up; two screens, Timer and Stopwatch; both keep their state."
+GLYPH = {"glyph": "timer"}
+CATALOG = {"usecases": [
+    {"id": "wiki", "name": "Wiki", "description": "Pages", "guide": "# Wiki",
+     "bundles": [{"id": "system:wiki/v1", "miniapp": {}}]}]}
+
+
+class Server:
+    """The any routes the two programs use, over dicts."""
+
+    def __init__(self):
+        self.types, self.datasets, self.objects, self.records = {}, {}, {}, {}
+        self.reads = []      # the projection of every record read (None = whole)
+        self.fail = None     # a path suffix the server refuses
+        self.n = 0
+
+    def new_id(self):
+        self.n += 1
+        return "bafyrei" + f"{self.n:02d}".translate(str.maketrans("0189", "abcd")) * 26
+
+    def add(self, name, record=None, xkey="applet", **anyg):
+        """An object as another writer left it."""
+        if xkey == "applet" and not self.types:
+            self.declare()
+        oid = self.new_id()
+        tid = next((t for t, x in self.types.items() if x == xkey), xkey)
+        self.objects[oid] = {"id": oid, "any": {"name": name, "type": tid,
+                                                "collections": [], **anyg}}
+        if record is not None:
+            self.records[oid] = {"id": "main", **record}
+        return oid
+
+    def declare(self):
+        tid = self.new_id()
+        self.types[tid] = "applet"
+        self.datasets[tid] = [{"id": "d1", "key": "applet", "collection": f"{tid}_applet",
+                               "fields": []}]
+
+    def __call__(self, name, payload):
+        if name == "runtime.get":
+            if payload["key"] == "any.base_url":
+                return {"value": "http://any"}
+            raise KeyError(payload["key"])
+        assert name.startswith("http."), name
+        path = payload["url"].removeprefix("http://any").partition("?")[0]
+        if self.fail and path.endswith(self.fail):
+            return {"status": 500, "headers": {}, "body": "{}"}
+        out = self.route(name[5:], path, payload.get("json") or {})
+        return {"status": 200, "headers": {}, "body": json.dumps(out)}
+
+    def route(self, verb, path, body):
+        if path == "/v1/catalog":
+            return CATALOG
+        if path == f"/v1/spaces/{SID}":
+            return {"id": SID, "name": "Garden"}
+        seg = path.removeprefix(f"/v1/spaces/{SID}/").split("/")
+        match (verb, *seg):
+            case ("get", "types"):
+                return {"types": [{"id": t, "xKey": x, "name": x} for t, x in self.types.items()]}
+            case ("post", "types"):
+                tid = self.new_id()
+                self.types[tid] = body["xKey"]
+                self.datasets[tid] = []
+                return {"typeId": tid}
+            case ("get", "types", tid, "datasets"):
+                return {"datasets": self.datasets.get(tid, [])}
+            case ("post", "types", tid, "parts"):
+                self.datasets[tid] += [{**d, "id": "d1", "collection": f"{tid}_{d['key']}"}
+                                       for d in body["datasets"]]
+                return {}
+            case ("get", "types" | "collections", _, "properties"):
+                return {"properties": []}
+            case ("get", "collections"):
+                return {"collections": [{"id": x, "xKey": x, "hidden": True, "builtIn": True}
+                                        for x in ("miniapp", "bin")]}
+            case ("get", "bundles"):
+                return {"bundles": []}
+            case ("post", "objects"):
+                oid = self.new_id()
+                self.objects[oid] = {"id": oid, "any": {
+                    "type": body["type"], "collections": body.get("collections", []),
+                    **body["initialProperties"]["any"]}}
+                return {"objectId": oid}
+            case ("post", "objects", "query"):
+                return {"records": self.query(body)}
+            case ("post", "query"):
+                proj = body.get("projection")
+                self.reads.append(proj)
+                rec = self.records.get(body["objectId"])
+                if rec and proj:
+                    rec = {k: v for k, v in rec.items() if k == "id" or proj.get(k) == 1}
+                return {"records": [rec] if rec else []}
+            case ("post", "modify"):
+                rec = self.records.setdefault(body["objectId"], {"id": "main"})
+                for op in body["records"][0]["ops"]:
+                    rec[op["path"]] = op["value"]
+                return {}
+            case ("post", "properties", oid, "set", group):
+                self.objects[oid].setdefault(group, {}).update(body["patch"])
+                return {}
+            case ("post", "properties", oid, "collections", cid):
+                self.objects[oid]["any"]["collections"].append(cid)
+                return {}
+        raise AssertionError((verb, path, body))
+
+    def query(self, body):
+        f = body.get("filter") or {}
+        rows = list(self.objects.values())
+        if "id" in f:
+            return [r for r in rows if r["id"] == f["id"]]
+        if "any.type" in f:
+            return [r for r in rows if r["any"]["type"] == f["any.type"]]
+        assert f == {"$and": [{"any.collections": "miniapp"},
+                              {"any.collections": {"$nin": ["bin"]}}]}, f
+        return sorted((r for r in rows if "miniapp" in r["any"]["collections"]
+                       and "bin" not in r["any"]["collections"]),
+                      key=lambda r: r.get("miniapp", {}).get("pos") or "")
+
+
+@pytest.fixture
+def world():
+    srv = Server()
+    app = load_kernel(effect=srv)
+    return srv, app.use("applet@v1"), app.use("any@v1")
+
+
+def make(ma, name="timer", source="<div>v1</div>", **kw):
+    out = ma.create(SID, name, source, **{"description": DESC, "icon": GLYPH, **kw})
+    assert out["ok"], out
+    return out["id"]
+
+
+def test_create_stores_title_description_icon_and_slug(world):
+    srv, ma, _ = world
+    oid = make(ma, title="Kitchen timer", state={"n": 1})
+    anyg = srv.objects[oid]["any"]
+    assert (anyg["name"], anyg["description"]) == ("Kitchen timer", DESC)
+    assert json.loads(anyg["icon"].removeprefix("icon:v2:"))["assignment"] == {
+        "kind": "pack", "ref": {"packId": "io.anyproto.lucide", "glyphId": "timer"}}
+    assert srv.records[oid]["slug"] == "timer"
+    got = ma.get(SID, "timer")
+    assert {k: got[k] for k in ("id", "name", "title", "description", "descriptionStale",
+                                "icon", "state")} == {
+        "id": oid, "name": "timer", "title": "Kitchen timer", "description": DESC,
+        "descriptionStale": False, "icon": GLYPH, "state": {"n": 1}}
+    # the title is no address, and the error names the slug
+    assert ma.get(SID, "Kitchen timer") is None
+    assert '"timer"' in ma.edit(SID, "Kitchen timer", "v1", "v2")["error"]
+    assert "already exists" in ma.create(SID, "timer", "<p/>", DESC, GLYPH)["error"]
+
+
+@pytest.mark.parametrize("description", [None, "", "  ", "A timer", 7])
+def test_create_refuses_a_missing_or_short_description(world, description):
+    srv, ma, _ = world
+    out = ma.create(SID, "timer", "<div></div>", description, GLYPH)
+    assert out["ok"] is False
+    for word in ("what the mini app is for", "screens", "flows", "data lives"):
+        assert word in out["error"]
+    assert not srv.objects
+
+
+@pytest.mark.parametrize("icon", [None, "", {}, "🌱", {"glyph": ""}, {"glyph": "no spaces!"},
+                                  {"glyph": "timer", "emoji": "🌱"}, {"emoji": "abc"}])
+def test_create_refuses_a_missing_or_bad_icon(world, icon):
+    srv, ma, _ = world
+    out = ma.create(SID, "timer", "<div></div>", DESC, icon)
+    assert out["ok"] is False and "icon" in out["error"]
+    assert not srv.objects
+
+
+@pytest.mark.parametrize("icon", [{"emoji": "🌱"}, {"picture": "any://f/s/f1"}])
+def test_an_emoji_or_a_picture_is_an_icon_too(world, icon):
+    _, ma, _ = world
+    make(ma, icon=icon)
+    assert ma.get(SID, "timer")["icon"] == icon
+    assert ma.update(SID, "timer", icon=GLYPH)["ok"]
+    assert ma.list(SID)[0]["icon"] == GLYPH
+
+
+def test_the_icon_contract_of_plain_objects_does_not_widen(world):
+    _, _, any_ = world
+    with pytest.raises(ValueError, match="emoji"):
+        any_.create_object(SID, {"name": "x", "icon": GLYPH})
+
+
+def test_a_title_equal_to_another_slug_never_takes_its_address(world):
+    srv, ma, _ = world
+    a = make(ma, "notes", title="timer")
+    b = make(ma, "timer", title="Timer two")
+    ma._slugs.clear()      # a later run
+    assert ma.get(SID, "timer")["id"] == b
+    assert ma.get(SID, "notes")["id"] == a
+    # a new title keeps the address
+    assert ma.update(SID, "notes", title="Scratchpad")["ok"]
+    assert ma.get(SID, "notes")["title"] == "Scratchpad"
+    assert [(r["name"], r["title"]) for r in ma.list(SID)] == [
+        ("notes", "Scratchpad"), ("timer", "Timer two")]
+
+
+def test_a_lookup_reads_no_source(world):
+    srv, ma, _ = world
+    for n in ("a", "b", "c"):
+        make(ma, n, title=f"App {n}")
+    ma._slugs.clear()
+    srv.reads.clear()
+    assert ma.set_state(SID, "c", {"n": 1})["ok"]
+    assert srv.reads and all(p and "source" not in p for p in srv.reads)
+    # a slug is read once per run
+    srv.reads.clear()
+    assert ma.set_state(SID, "c", {"n": 2})["ok"]
+    assert len(srv.reads) == 1
+
+
+def test_an_applet_with_no_slug_is_addressed_by_its_name(world):
+    srv, ma, _ = world
+    oid = srv.add("old-app", {"source": "<div>v1</div>", "readme": ""})
+    assert ma.get(SID, "old-app")["id"] == oid
+    row = {"id": oid, "name": "old-app", "title": "old-app", "description": "",
+           "descriptionStale": False, "icon": None}
+    assert ma.list(SID) == [row]
+    # no description: nothing goes stale, nothing warns, nothing is backfilled
+    out = ma.edit(SID, "old-app", "v1", "v2")
+    assert out["ok"] and "description may be stale" not in out.get("warnings", [])
+    assert "slug" not in srv.records[oid] and "descriptionFor" not in srv.records[oid]
+    # a new title pins the address it had
+    assert ma.update(SID, "old-app", title="New title")["ok"]
+    assert ma.get(SID, "old-app")["title"] == "New title"
+    assert ma.get(SID, "New title") is None
+
+
+def test_a_source_write_marks_the_description_stale_and_a_description_clears_it(world):
+    _, ma, _ = world
+    make(ma)
+    out = ma.edit(SID, "timer", "v1", "v2")
+    assert out["ok"] and out["warnings"] == ["description may be stale"]
+    assert ma.get(SID, "timer")["descriptionStale"] is True
+    assert ma.list(SID)[0]["descriptionStale"] is True
+    # a description alone is written for the current source
+    assert ma.update(SID, "timer", description=DESC2) == {
+        "ok": True, "id": ma.get(SID, "timer")["id"], "name": "timer"}
+    got = ma.get(SID, "timer")
+    assert got["description"] == DESC2 and got["descriptionStale"] is False
+    # update(source) warns too, next to the script-guard warnings
+    out = ma.update(SID, "timer", source="<div>v3</div>")
+    assert out["ok"] and out["warnings"][-1] == "description may be stale"
+    assert len(out["warnings"]) == 2
+    # source and description in one call; an edit takes one too
+    out = ma.update(SID, "timer", source="<div>v4</div>", description=DESC)
+    assert "description may be stale" not in out["warnings"]
+    assert ma.get(SID, "timer")["descriptionStale"] is False
+    assert "warnings" not in ma.edit(SID, "timer", "v4", "v5", description=DESC2)
+    assert ma.get(SID, "timer")["descriptionStale"] is False
+    # state is not source
+    assert "warnings" not in ma.update(SID, "timer", state={"n": 1})
+
+
+def test_a_nul_in_the_source_is_not_a_change(world):
+    _, ma, _ = world
+    make(ma, source="<div>a\x00b</div>")
+    assert ma.get(SID, "timer")["descriptionStale"] is False
+
+
+def test_a_short_description_never_fails_a_source_write(world):
+    _, ma, _ = world
+    make(ma)
+    for out in (ma.update(SID, "timer", source="<div>v2</div>", description="Timer"),
+                ma.edit(SID, "timer", "v2", "v3", description="")):
+        assert out["ok"]
+        assert any(w.startswith("description not changed") for w in out["warnings"])
+        assert "description may be stale" in out["warnings"]
+    assert ma.get(SID, "timer")["description"] == DESC
+    # with nothing else to write it is an error
+    assert ma.update(SID, "timer", description="Timer")["ok"] is False
+
+
+def test_a_failed_source_write_never_leaves_an_undescribed_source_fresh(world):
+    srv, ma, _ = world
+    make(ma)
+    srv.fail = "/modify"
+    with pytest.raises(Exception, match="500"):
+        ma.update(SID, "timer", source="<div>v2</div>", description=DESC2)
+    srv.fail = None
+    assert "v1" in ma.get(SID, "timer")["source"]
+    srv.fail = "/set/any"
+    with pytest.raises(Exception, match="500"):
+        ma.update(SID, "timer", source="<div>v2</div>", description=DESC2)
+    srv.fail = None
+    assert "v1" in ma.get(SID, "timer")["source"]

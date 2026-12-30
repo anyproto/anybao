@@ -1,9 +1,11 @@
-"""Author and manage applets — bao-written, embeddable HTML/JS apps.
+"""Write and manage custom mini apps — embeddable HTML/JS apps of your own.
 
-One applet = one `applet` object addressed by NAME (lowercase, no
-spaces, e.g. "coin-flipper"); `source` (full HTML), persisted `state`
-(JSON), and `readme` live as separate fields, so state updates never
-rewrite source. Prefer `edit()` for small changes and
+To the user it is a "mini app"; "applet" is only the code's word. One
+applet = one object addressed by NAME, a slug that never changes
+(lowercase, no spaces, e.g. "coin-flipper"); the user sees its `title`
+and `icon`, agents read its `description`. `source` (full HTML),
+`state` (JSON) and `readme` are separate fields: a state write never
+rewrites the source. Prefer `edit()` for small changes and
 `get_source(..., frm=, to=)` for big reads. Authoring contract:
 `help(ma.create)`.
 """
@@ -20,7 +22,13 @@ __any_tool__ = True  # agent-callable (ADR-010 §4)
 # copies of the react/react-dom/useAnytypeState tags are stripped and
 # all three are prepended in load order (they must precede the
 # author's inline script).
+#
+# The object's `any` group holds what a client draws and `list_apps`
+# reads (name = the title, description, icon); the record holds `slug`
+# (the address) and `descriptionFor` (the digest of the source the
+# description was written for).
 
+import hashlib
 import json
 import re
 
@@ -34,8 +42,21 @@ _DATASET_DECL = {
     "idRule": "user", "deleteBy": "anyone", "dynamic": True,
     "fields": [{"key": "source", "kind": "string", "mutableBy": "any"},
                {"key": "state", "kind": "string", "mutableBy": "any"},
-               {"key": "readme", "kind": "string", "mutableBy": "any"}]}
+               {"key": "readme", "kind": "string", "mutableBy": "any"},
+               {"key": "slug", "kind": "string", "mutableBy": "any"},
+               {"key": "descriptionFor", "kind": "string", "mutableBy": "any"}]}
 _ensured = set()
+_slugs = {}   # object id -> its slug; a slug never changes
+
+_DESCRIPTION_MIN = 40
+_DESCRIPTION_RULE = (
+    f"a description (at least {_DESCRIPTION_MIN} characters) is required. It is for "
+    "agents: say what the mini app is for, its screens, its main flows, and where "
+    "its data lives")
+_STALE_WARNING = "description may be stale"
+_ICON_RULE = ('an icon is required: {"glyph": "<Lucide icon name, e.g. timer>"}, or '
+              '{"emoji": "🌱"} / {"picture": "<any://f/… link of an image>"} when the '
+              'user asks for one')
 
 # the embed loads these by relative src; they must precede the
 # author's inline <script>, react before react-dom
@@ -100,22 +121,156 @@ def _ensure_store(c, space):
     _ensured.add(key)
 
 
-def _find(c, space, name):
+def _any(row):
+    return row.get("any") or {}
+
+
+def _text(v):
+    return v if isinstance(v, str) else ""
+
+
+def _rows(c, space):
     if not _has_store(c, space):
-        return None   # no applet type = no applets here yet
-    for row in c.query_objects(space, filter={"any.type": _TYPE}):
-        if ((row.get("any") or {}).get("name")) == name:
-            return row["id"]
+        return []   # no applet type = no applets here yet
+    return c.query_objects(space, filter={"any.type": _TYPE})
+
+
+def _record(c, space, oid, *fields):
+    """The record `main` ({} = none); `fields` narrows what is read."""
+    opts = {"projection": {**dict.fromkeys(fields, 1), "_ver": -1}} if fields else {}
+    recs = c.query(space, oid, _DATASET, **opts)
+    return next((r for r in recs if r.get("id") == _RECORD), recs[0] if recs else {})
+
+
+def _find(c, space, name):
+    """The applet `name` addresses → {id, any, slug, descriptionFor}, or
+    None. The slug decides; a record without one is addressed by its
+    `any.name` (ADR-008 §6). Rows named `name` are read first (a title
+    defaults to the slug), and no read here carries a source.
+    """
+    rows = _rows(c, space)
+    named = [r for r in rows if _any(r).get("name") == name]
+    old = None
+    for row in named:
+        rec = _slug_record(c, space, row["id"], name)
+        if rec and rec.get("slug"):
+            return _hit(row, rec)
+        if rec is not None and old is None:
+            old = _hit(row, rec)
+    if old:
+        return old
+    for row in rows:
+        if _any(row).get("name") != name:
+            rec = _slug_record(c, space, row["id"], name)
+            if rec and rec.get("slug"):
+                return _hit(row, rec)
     return None
 
 
+def _slug_record(c, space, oid, name):
+    """The {slug?, descriptionFor?} of an applet whose slug is `name` or
+    that has none; None when its slug is another.
+    """
+    if _slugs.get(oid, name) != name:
+        return None
+    rec = _record(c, space, oid, "slug", "descriptionFor")
+    if _text(rec.get("slug")):
+        _slugs[oid] = rec["slug"]
+        if rec["slug"] != name:
+            return None
+    return rec
+
+
+def _hit(row, rec):
+    return {"id": row["id"], "any": _any(row), "slug": _text(rec.get("slug")),
+            "descriptionFor": rec.get("descriptionFor")}
+
+
+def _missing(c, space, name):
+    """The not-found result; a title in place of the name is told apart."""
+    error = f"mini app not found: {name}"
+    for row in _rows(c, space):
+        slug = _slugs.get(row["id"])
+        if slug and _text(_any(row).get("name")).casefold() == str(name).casefold():
+            error += f'; the one titled "{_any(row)["name"]}" has the name "{slug}"'
+    return {"ok": False, "error": error}
+
+
 def _parts(c, space, oid):
-    recs = c.query(space, oid, _DATASET)
-    rec = next((r for r in recs if r.get("id") == _RECORD),
-               recs[0] if recs else {})
-    return {"source": rec.get("source") if isinstance(rec.get("source"), str) else "",
-            "state": rec.get("state"),
-            "readme": rec.get("readme") if isinstance(rec.get("readme"), str) else ""}
+    rec = _record(c, space, oid)
+    return {"source": _text(rec.get("source")), "state": rec.get("state"),
+            "readme": _text(rec.get("readme")),
+            "descriptionFor": rec.get("descriptionFor")}
+
+
+def _digest(source):
+    # NUL as any@v1 stores it, so the digest is that of the stored text
+    text = source.replace("\x00", "\ufffd")
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _stale(description, source, described_for):
+    return bool(description) and _digest(source) != described_for
+
+
+def _describes(description):
+    return isinstance(description, str) and len(description.strip()) >= _DESCRIPTION_MIN
+
+
+def _icon_value(c, icon):
+    """The stored `any.icon` string of an icon argument; ValueError
+    names the shape. The formatters are any@v1's: a glyph takes the
+    form of a type's icon (ADR-029 §3).
+    """
+    keys = set(icon) if isinstance(icon, dict) else set()
+    if keys == {"glyph"}:
+        return c._format_type_icon(icon, "mini app")
+    if keys in ({"emoji"}, {"picture"}) and icon[next(iter(keys))]:
+        return c._format_object_icon(icon)
+    raise ValueError(_ICON_RULE)
+
+
+def _icon_of(value):
+    """The icon argument a stored string stands for; None when absent
+    or of a kind `create` does not write.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    if value.startswith("any://f/"):
+        return {"picture": value}
+    try:
+        a = json.loads(value.removeprefix("icon:v2:"))["assignment"]
+        return ({"emoji": a["grapheme"]} if a["kind"] == "emoji"
+                else {"glyph": a["ref"]["glyphId"]})
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _card(anyg, source, described_for):
+    """What `get` and `list` say of an applet beside its content."""
+    description = _text(anyg.get("description"))
+    return {"title": anyg.get("name"), "description": description,
+            "descriptionStale": _stale(description, source, described_for),
+            "icon": _icon_of(anyg.get("icon"))}
+
+
+def _describe(space, ref):
+    """For any@v1.describe_app: the applet with the object id, name or
+    title `ref` → {id, title, description, descriptionStale}, or None.
+    """
+    c = _client()
+    row = next((r for r in _rows(c, space) if r["id"] == ref), None)
+    if row is None:
+        row = _find(c, space, ref)
+    if row is None:
+        row = next((r for r in _rows(c, space)
+                    if _text(_any(r).get("name")).casefold() == ref.casefold()), None)
+    if row is None:
+        return None
+    rec = _record(c, space, row["id"], "source", "descriptionFor")
+    card = _card(_any(row), _text(rec.get("source")), rec.get("descriptionFor"))
+    return {"id": row["id"], **{k: card[k] for k in ("title", "description",
+                                                     "descriptionStale")}}
 
 
 def _set_fields(c, space, oid, fields):
@@ -197,11 +352,18 @@ def _slice(text, frm, to):
 
 
 @span(kind="mutator")  # noqa: F821 - guest global
-def create(space, name, source, state=None, readme=""):
-    """Create an applet; returns {ok, id, name, warnings?}.
+def create(space, name, source, description, icon, title=None, state=None, readme=""):
+    """Create a mini app; returns {ok, id, name, warnings?}.
 
-    Errors (as {ok: False, error}) if the name is taken — names are
-    the addressing key; use `update` to change an existing app.
+    Errors (as {ok: False, error}) if the name is taken — use `update`
+    to change an existing one — and without a description or an icon.
+    `title` is what the user sees (default: the name).
+
+    `description` is for agents, at least 40 characters: what the mini
+    app is for, its screens, its main flows, and where its data lives.
+    `readme` is the text for the user. `icon`: `{"glyph": "<Lucide icon
+    name>"}`; `{"emoji": "🌱"}` or `{"picture": "<any://f/… link>"}`
+    only when the user asks for one.
 
     Writing an app: the iframe preloads `React`, `ReactDOM`, and
     `useAnytypeState(initial)` — the persistent `React.useState` (it
@@ -218,10 +380,16 @@ def create(space, name, source, state=None, readme=""):
         return {"ok": False, "error": "name is required"}
     if not source or not isinstance(source, str):
         return {"ok": False, "error": "source is required (full HTML)"}
+    if not _describes(description):
+        return {"ok": False, "error": _DESCRIPTION_RULE}
     c = _client()
+    try:
+        stored_icon = _icon_value(c, icon)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
     if _find(c, space, name):
         return {"ok": False,
-                "error": f"applet '{name}' already exists. Use update()."}
+                "error": f"mini app '{name}' already exists. Use update()."}
     html, warnings = _guard(source)
     st = _ser_state(state)
     if not st["ok"]:
@@ -229,11 +397,15 @@ def create(space, name, source, state=None, readme=""):
     _ensure_store(c, space)
     oid = c.create_object(space, {
         "type": _TYPE,
-        "initialProperties": {"any": {"name": name}}})["objectId"]
-    fields = {"source": html, "readme": readme or ""}
+        "initialProperties": {"any": {
+            "name": title or name, "description": description.strip(),
+            "icon": stored_icon}}})["objectId"]
+    fields = {"slug": name, "source": html, "readme": readme or "",
+              "descriptionFor": _digest(html)}
     if st["text"] is not None:
         fields["state"] = st["text"]
     _set_fields(c, space, oid, fields)
+    _slugs[oid] = name
     out = {"ok": True, "id": oid, "name": name}
     if warnings:
         out["warnings"] = warnings
@@ -241,21 +413,27 @@ def create(space, name, source, state=None, readme=""):
 
 
 @span(kind="mutator")  # noqa: F821 - guest global
-def update(space, name, source=None, state=None, readme=None, title=None):
-    """Update any subset of source/state/readme → {ok, id, name, warnings?}.
+def update(space, name, source=None, state=None, readme=None, title=None,
+           description=None, icon=None):
+    """Update any subset of the fields → {ok, id, name, warnings?}.
 
     None/omitted fields stay untouched (so update cannot CLEAR state —
-    that's `set_state(space, name, None)`). `title` renames the
-    OBJECT — avoid: name is the addressing key, lookups by the old
-    name break.
+    that's `set_state(space, name, None)`). `title` and `icon` change
+    what the user sees; the name never changes. Pass `description` with
+    every `source` change that alters what the mini app does: without
+    one the write succeeds with the warning `description may be stale`.
+    A `description` alone marks it as written for the current source.
+    One under 40 characters is not stored (a warning says so).
     """
     c = _client()
-    oid = _find(c, space, name)
-    if not oid:
-        return {"ok": False, "error": f"applet not found: {name}"}
-    fields, warnings = {}, None
+    app = _find(c, space, name)
+    if not app:
+        return _missing(c, space, name)
+    oid = app["id"]
+    fields, props, warnings = {}, {}, []
     if source is not None:
-        fields["source"], warnings = _guard(source)
+        fields["source"], found = _guard(source)
+        warnings += found or []
     if state is not None:
         st = _ser_state(state)
         if not st["ok"]:
@@ -263,32 +441,72 @@ def update(space, name, source=None, state=None, readme=None, title=None):
         fields["state"] = st["text"]
     if readme is not None:
         fields["readme"] = readme
-    _set_fields(c, space, oid, fields)
+    if icon is not None:
+        try:
+            props["icon"] = _icon_value(c, icon)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
     if title:
-        c.update_object(space, oid, {"name": title})
+        props["name"] = title
+    if description is not None and not _describes(description):
+        if not fields and not props:
+            return {"ok": False, "error": _DESCRIPTION_RULE}
+        warnings.append(f"description not changed: {_DESCRIPTION_RULE}")
+        description = None
+    if title and not app["slug"]:
+        # addressed by `any.name` until now: keep the address first
+        _set_fields(c, space, oid, {"slug": name})
+        _slugs[oid] = name
+    warnings += _apply(c, space, app, fields, props, description)
     out = {"ok": True, "id": oid, "name": name}
     if warnings:
         out["warnings"] = warnings
     return out
 
 
+def _apply(c, space, app, fields, props, description):
+    """Write the record `fields` and the object's `any` values `props`,
+    with the stale guard (ADR-008 §6) → its warnings. The description
+    goes before the source: a failure between the two writes leaves the
+    old source, never a new source that counts as described.
+    """
+    warnings = []
+    if description is not None:
+        props = {**props, "description": description.strip()}
+        source = fields.get("source")
+        if source is None:
+            source = _text(_record(c, space, app["id"], "source").get("source"))
+        fields = {**fields, "descriptionFor": _digest(source)}
+    elif "source" in fields and _stale(_text(app["any"].get("description")),
+                                       fields["source"], app["descriptionFor"]):
+        warnings.append(_STALE_WARNING)
+    if props:
+        c.update_object(space, app["id"], {"any": props})
+    _set_fields(c, space, app["id"], fields)
+    return warnings
+
+
 @span(kind="mutator")  # noqa: F821 - guest global
-def edit(space, name, old_string, new_string, replace_all=False, block="source"):
+def edit(space, name, old_string, new_string, replace_all=False, block="source",
+         description=None):
     """Surgical string replacement in `source` or `state` — the cheap path.
 
     For small changes: no full-source round-trip through tokens.
 
     `old_string` must match exactly once unless `replace_all=True`
-    (ambiguity errors tell you the match count). Returns `{ok, id,
-    name, block, replacements, length_before, length_after,
-    warnings?}`; failures carry `{ok: False, error, length_before?}`.
+    (ambiguity errors tell you the match count). `description` as in
+    `update`: pass it when the edit alters what the mini app does.
+    Returns `{ok, id, name, block, replacements, length_before,
+    length_after, warnings?}`; failures carry `{ok: False, error,
+    length_before?}`.
     """
     if block not in ("source", "state"):
         return {"ok": False, "error": "block must be 'source' or 'state'"}
     c = _client()
-    oid = _find(c, space, name)
-    if not oid:
-        return {"ok": False, "error": f"applet not found: {name}"}
+    app = _find(c, space, name)
+    if not app:
+        return _missing(c, space, name)
+    oid = app["id"]
     parts = _parts(c, space, oid)
     current = parts[block]
     if not current:
@@ -299,10 +517,14 @@ def edit(space, name, old_string, new_string, replace_all=False, block="source")
     if new_block is None:
         return {"ok": False, "name": name, "block": block,
                 "error": count_or_err, "length_before": len(current)}
-    warnings = None
+    warnings = []
     if block == "source":
-        new_block, warnings = _guard(new_block)
-    _set_fields(c, space, oid, {block: new_block})
+        new_block, found = _guard(new_block)
+        warnings += found or []
+    if description is not None and not _describes(description):
+        warnings.append(f"description not changed: {_DESCRIPTION_RULE}")
+        description = None
+    warnings += _apply(c, space, app, {block: new_block}, {}, description)
     out = {"ok": True, "id": oid, "name": name, "block": block,
            "replacements": count_or_err, "length_before": len(current),
            "length_after": len(new_block)}
@@ -313,16 +535,21 @@ def edit(space, name, old_string, new_string, replace_all=False, block="source")
 
 @span(kind="getter")  # noqa: F821 - guest global
 def get(space, name, frm=None, to=None):
-    """The whole app {id, name, source, state, readme}, or None.
+    """The whole mini app, or None when no applet has the name.
 
+    → {id, name, title, description, descriptionStale, icon, source,
+    state, readme}. `descriptionStale` True = the source changed since
+    the description was written: rewrite it with `update`. `icon` has
+    the shape `create` takes (None = no icon).
     `state` comes back parsed (raw string if unparseable, None if
     absent); frm/to slice the source (1-indexed, inclusive) and add a
     `range: {from, to, totalLines}` descriptor.
     """
     c = _client()
-    oid = _find(c, space, name)
-    if not oid:
+    app = _find(c, space, name)
+    if not app:
         return None
+    oid = app["id"]
     parts = _parts(c, space, oid)
     state = None
     if parts["state"] is not None:
@@ -330,8 +557,9 @@ def get(space, name, frm=None, to=None):
             state = json.loads(parts["state"])
         except ValueError:
             state = parts["state"]
-    out = {"id": oid, "name": name, "source": parts["source"],
-           "state": state, "readme": parts["readme"]}
+    out = {"id": oid, "name": name,
+           **_card(app["any"], parts["source"], parts["descriptionFor"]),
+           "source": parts["source"], "state": state, "readme": parts["readme"]}
     if frm is not None or to is not None:
         out["source"], out["range"] = _slice(parts["source"], frm, to)
     return out
@@ -345,9 +573,10 @@ def get_source(space, name, frm=None, to=None):
     `range` descriptor — read a big app in windows instead of whole.
     """
     c = _client()
-    oid = _find(c, space, name)
-    if not oid:
+    app = _find(c, space, name)
+    if not app:
         return None
+    oid = app["id"]
     src = _parts(c, space, oid)["source"]
     if frm is None and to is None:
         return {"name": name, "source": src}
@@ -357,13 +586,23 @@ def get_source(space, name, frm=None, to=None):
 
 @span(kind="getter")  # noqa: F821 - guest global
 def list(space):  # noqa: A001 - the tool surface name (ADR-008 §6)
-    """Every applet in the space: [{id, name}], name-sorted."""
+    """Every custom mini app in the space, sorted by name.
+
+    → [{id, name, title, description, descriptionStale, icon}]. `name`
+    is the address the other functions take, `title` what the user sees.
+    """
     c = _client()
-    if not _has_store(c, space):
-        return []
-    apps = [{"id": row["id"], "name": (row.get("any") or {}).get("name")}
-            for row in c.query_objects(space, filter={"any.type": _TYPE})]
-    return sorted([a for a in apps if a["name"]], key=lambda a: a["name"])
+    out = []
+    for row in _rows(c, space):
+        # only a described applet can be stale: its source is read
+        wanted = ("source", "descriptionFor") if _any(row).get("description") else ()
+        rec = _record(c, space, row["id"], "slug", *wanted)
+        slug = _text(rec.get("slug"))
+        if slug:
+            _slugs[row["id"]] = slug
+        out.append({"id": row["id"], "name": slug or _any(row).get("name"),
+                    **_card(_any(row), _text(rec.get("source")), rec.get("descriptionFor"))})
+    return sorted([a for a in out if a["name"]], key=lambda a: a["name"])
 
 
 @span(kind="mutator")  # noqa: F821 - guest global
@@ -373,9 +612,10 @@ def set_state(space, name, state):
     `None` clears it; anything else is JSONified.
     """
     c = _client()
-    oid = _find(c, space, name)
-    if not oid:
-        return {"ok": False, "error": f"applet not found: {name}"}
+    app = _find(c, space, name)
+    if not app:
+        return _missing(c, space, name)
+    oid = app["id"]
     st = _ser_state(state)
     if not st["ok"]:
         return {"ok": False, "error": st["error"]}
@@ -391,9 +631,10 @@ def get_state(space, name):
     isn't valid JSON.
     """
     c = _client()
-    oid = _find(c, space, name)
-    if not oid:
+    app = _find(c, space, name)
+    if not app:
         return None
+    oid = app["id"]
     raw = _parts(c, space, oid)["state"]
     if raw is None:
         return None
@@ -409,16 +650,17 @@ def upsert_readme(space, name, readme):
     if not isinstance(readme, str):
         return {"ok": False, "error": "readme must be a string ('' clears)"}
     c = _client()
-    oid = _find(c, space, name)
-    if not oid:
-        return {"ok": False, "error": f"applet not found: {name}"}
+    app = _find(c, space, name)
+    if not app:
+        return _missing(c, space, name)
+    oid = app["id"]
     _set_fields(c, space, oid, {"readme": readme})
     return {"ok": True, "id": oid, "name": name}
 
 
 def main(args):
     if args and args.get("space") and args.get("name"):
-        return get(args["space"], args["name"]) or f"applet not found: {args['name']}"
+        return get(args["space"], args["name"]) or f"mini app not found: {args['name']}"
     if args and args.get("space"):
         return list(args["space"])
     return {"ok": False, "error": "space arg required"}
