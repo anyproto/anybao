@@ -483,12 +483,16 @@ def approx_tokens(text):
 
 
 APPS_CAP = 15
+# an applet's description names its screens, flows and data: its head is
+# enough to know the app, `describe_app` returns the whole
+APP_DESCRIPTION_CAP = 240
 
 
 def _apps_lines(c, space, ui_ctx, which=("agent space", "user's space")):
     """The installed apps of the agent space and of the user's current
-    space (ADR-027 §5) — one `name (usecase): description` per app,
-    capped; beyond the cap the model calls `list_apps`. Apps are data:
+    space (ADR-027 §5) — one `name (usecase): description` per app
+    (`(applet)` for a custom one), capped; beyond the cap the model
+    calls `list_apps`. Apps are data:
     the line is what lets the model know a wiki or a CRM exists
     without guessing. A space whose list cannot be read contributes
     nothing (the model can still ask). `which` picks the lines: the
@@ -517,8 +521,13 @@ def _apps_lines(c, space, ui_ctx, which=("agent space", "user's space")):
             item = a.get("name") or a.get("bundleId") or "?"
             if a.get("usecase"):
                 item += f" ({a['usecase']})"
-            if a.get("description"):
-                item += f": {a['description']}"
+            elif a.get("kind") == "applet":
+                item += " (applet)"
+            desc = " ".join((a.get("description") or "").split())
+            if len(desc) > APP_DESCRIPTION_CAP:
+                desc = desc[:APP_DESCRIPTION_CAP].rstrip() + "… (`describe_app`)"
+            if desc:
+                item += f": {desc}"
             items.append(item)
         more = f"; +{len(apps) - APPS_CAP} more (`list_apps`)" if len(apps) > APPS_CAP else ""
         out.append(f"- apps in the {label}: " + "; ".join(items) + more)
