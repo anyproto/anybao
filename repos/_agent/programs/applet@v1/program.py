@@ -25,8 +25,9 @@ __any_tool__ = True  # agent-callable (ADR-010 §4)
 #
 # The object's `any` group holds what a client draws and `list_apps`
 # reads (name = the title, description, icon); the record holds `slug`
-# (the address) and `descriptionFor` (the digest of the source the
-# description was written for).
+# (the address), `sourceDigest` (the digest of the current source,
+# written with every source write) and `descriptionFor` (the digest of
+# the source the description was written for).
 
 import hashlib
 import json
@@ -44,6 +45,7 @@ _DATASET_DECL = {
                {"key": "state", "kind": "string", "mutableBy": "any"},
                {"key": "readme", "kind": "string", "mutableBy": "any"},
                {"key": "slug", "kind": "string", "mutableBy": "any"},
+               {"key": "sourceDigest", "kind": "string", "mutableBy": "any"},
                {"key": "descriptionFor", "kind": "string", "mutableBy": "any"}]}
 _ensured = set()
 _slugs = {}   # object id -> its slug; a slug never changes
@@ -209,8 +211,16 @@ def _digest(source):
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _stale(description, source, described_for):
-    return bool(description) and _digest(source) != described_for
+def _source_digest(c, space, oid, rec):
+    """The digest of the current source: the one `rec` stores; without
+    one (a record another writer made) the source is read.
+    """
+    return _text(rec.get("sourceDigest")) or _digest(
+        _text(_record(c, space, oid, "source").get("source")))
+
+
+def _stale(description, digest, described_for):
+    return bool(description) and digest != described_for
 
 
 def _describes(description):
@@ -246,11 +256,13 @@ def _icon_of(value):
         return None
 
 
-def _card(anyg, source, described_for):
-    """What `get` and `list` say of an applet beside its content."""
+def _card(anyg, digest, described_for):
+    """What `get` and `list` say of an applet beside its content;
+    `digest` is that of its current source.
+    """
     description = _text(anyg.get("description"))
     return {"title": anyg.get("name"), "description": description,
-            "descriptionStale": _stale(description, source, described_for),
+            "descriptionStale": _stale(description, digest, described_for),
             "icon": _icon_of(anyg.get("icon"))}
 
 
@@ -267,8 +279,10 @@ def _describe(space, ref):
                     if _text(_any(r).get("name")).casefold() == ref.casefold()), None)
     if row is None:
         return None
-    rec = _record(c, space, row["id"], "source", "descriptionFor")
-    card = _card(_any(row), _text(rec.get("source")), rec.get("descriptionFor"))
+    rec = _record(c, space, row["id"], "sourceDigest", "descriptionFor")
+    digest = (_source_digest(c, space, row["id"], rec)
+              if _any(row).get("description") else "")
+    card = _card(_any(row), digest, rec.get("descriptionFor"))
     return {"id": row["id"], **{k: card[k] for k in ("title", "description",
                                                      "descriptionStale")}}
 
@@ -401,8 +415,9 @@ def create(space, name, source, description, icon, title=None, state=None, readm
         "initialProperties": {"any": {
             "name": title or name, "description": description.strip(),
             "icon": stored_icon}}})["objectId"]
+    digest = _digest(html)
     fields = {"slug": name, "source": html, "readme": readme or "",
-              "descriptionFor": _digest(html)}
+              "sourceDigest": digest, "descriptionFor": digest}
     if st["text"] is not None:
         fields["state"] = st["text"]
     _set_fields(c, space, oid, fields)
@@ -472,15 +487,17 @@ def _apply(c, space, app, fields, props, description):
     old source, never a new source that counts as described.
     """
     warnings = []
-    if description is not None:
-        props = {**props, "description": description.strip()}
-        source = fields.get("source")
-        if source is None:
-            source = _text(_record(c, space, app["id"], "source").get("source"))
-        fields = {**fields, "descriptionFor": _digest(source)}
-    elif "source" in fields and _stale(_text(app["any"].get("description")),
-                                       fields["source"], app["descriptionFor"]):
-        warnings.append(_STALE_WARNING)
+    source = fields.get("source")
+    if source is None and description is not None:
+        source = _text(_record(c, space, app["id"], "source").get("source"))
+    if source is not None:
+        digest = _digest(source)
+        fields = {**fields, "sourceDigest": digest}
+        if description is not None:
+            props = {**props, "description": description.strip()}
+            fields["descriptionFor"] = digest
+        elif _stale(_text(app["any"].get("description")), digest, app["descriptionFor"]):
+            warnings.append(_STALE_WARNING)
     if props:
         c.update_object(space, app["id"], {"any": props})
     _set_fields(c, space, app["id"], fields)
@@ -559,7 +576,7 @@ def get(space, name, frm=None, to=None):
         except ValueError:
             state = parts["state"]
     out = {"id": oid, "name": name,
-           **_card(app["any"], parts["source"], parts["descriptionFor"]),
+           **_card(app["any"], _digest(parts["source"]), parts["descriptionFor"]),
            "source": parts["source"], "state": state, "readme": parts["readme"]}
     if frm is not None or to is not None:
         out["source"], out["range"] = _slice(parts["source"], frm, to)
@@ -595,14 +612,15 @@ def list(space):  # noqa: A001 - the tool surface name (ADR-008 §6)
     c = _client()
     out = []
     for row in _rows(c, space):
-        # only a described applet can be stale: its source is read
-        wanted = ("source", "descriptionFor") if _any(row).get("description") else ()
-        rec = _record(c, space, row["id"], "slug", *wanted)
+        rec = _record(c, space, row["id"], "slug", "sourceDigest", "descriptionFor")
+        # only a described applet can be stale
+        digest = (_source_digest(c, space, row["id"], rec)
+                  if _any(row).get("description") else "")
         slug = _text(rec.get("slug"))
         if slug:
             _slugs[row["id"]] = slug
         out.append({"id": row["id"], "name": slug or _any(row).get("name"),
-                    **_card(_any(row), _text(rec.get("source")), rec.get("descriptionFor"))})
+                    **_card(_any(row), digest, rec.get("descriptionFor"))})
     return sorted([a for a in out if a["name"]], key=lambda a: a["name"])
 
 

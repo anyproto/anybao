@@ -323,6 +323,38 @@ def test_a_lookup_reads_no_source(world):
     assert len(srv.reads) == 1
 
 
+def test_a_listing_reads_no_source(world):
+    srv, ma, any_ = world
+    for n in ("a", "b", "c"):
+        make(ma, n)
+    ma.edit(SID, "b", "v1", "v2")
+    ma.update(SID, "c", source="<div>v2</div>", description=DESC2)
+    ma._slugs.clear()
+    srv.reads.clear()
+    assert [r["descriptionStale"] for r in ma.list(SID)] == [False, True, False]
+    assert any_.describe_app(SID, "b")["descriptionStale"] is True
+    assert srv.reads and all(p and "source" not in p for p in srv.reads)
+
+
+def test_a_described_applet_with_no_source_digest_is_read_once_per_listing(world):
+    srv, ma, any_ = world
+    make(ma, "new")
+    fresh = make(ma, "fresh")
+    del srv.records[fresh]["sourceDigest"]
+    srv.add("other", {"source": "<div>v1</div>"}, description=DESC)   # another writer
+    srv.add("plain", {"source": "<div>v1</div>"})     # no description: never read
+    srv.reads.clear()
+    assert [(r["name"], r["descriptionStale"]) for r in ma.list(SID)] == [
+        ("fresh", False), ("new", False), ("other", True), ("plain", False)]
+    assert len([p for p in srv.reads if "source" in p]) == 2
+    assert any_.describe_app(SID, "other")["descriptionStale"] is True
+    # a description write stores the digest
+    assert ma.update(SID, "other", description=DESC2)["ok"]
+    srv.reads.clear()
+    assert [r["descriptionStale"] for r in ma.list(SID)] == [False] * 4
+    assert len([p for p in srv.reads if "source" in p]) == 1
+
+
 def test_an_applet_with_no_slug_is_addressed_by_its_name(world):
     srv, ma, _ = world
     oid = srv.add("old-app", {"source": "<div>v1</div>", "readme": ""})
