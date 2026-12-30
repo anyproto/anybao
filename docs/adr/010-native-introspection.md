@@ -8,7 +8,8 @@ any@v1 surface — BOB-160), 2026-08-04 (§8
 flat tool surface — `any@v1` drops the `client()` binder for
 module-level functions with a `spaceConfig` first arg + bound space
 globals; handle methods were invisible to §3's inventory and the
-skill hand-copy drifted)
+skill hand-copy drifted); §4a added 2026-12-30 (program collections
+replace the `category` property)
 Date: 2026-07-28
 Builds on: ADR-001 §4d (kind vocabulary), ADR-002 (kernel namespace —
 amends §3/§4), ADR-004 (module loading), ADR-005 §5 (prompt assembly —
@@ -143,25 +144,134 @@ DECLARED.)
 - `summary` (new string property): the module docstring's first
   line, derived for every program that has one. This is what listing
   surfaces show WITHOUT exec'ing source — `list_programs` returns
-  `{name, version, anyTool, summary, category}`, so browsing a connectors repo
+  `{name, version, anyTool, summary, collections}`, so browsing a connectors repo
   reads as an annotated inventory; the flow stays list → `use()` →
   `help(mod)` for depth.
-- `category` (string property, amended 2026-10-27): the word of a
-  module-level `__any_category__ = "<word>"` — one lowercase word,
-  `[a-z][a-z0-9_-]*`, at most 32 chars — and `""` when undeclared. It
-  is a grouping label for inventories (any-ui's Connectors list, a
-  repo listing): `plugin` for the AI brain's programs, `connector` for
-  a service connector, and so on. It is never a behavior switch —
-  `any_tool` alone decides toolhood, and the two are independent.
-  Deploy refuses a malformed declaration and writes nothing. Like
-  `credentials`, the property is ensured by deploy and OPTIONAL at
-  lookup: a space deployed before it reads every program as
-  uncategorized until redeployed.
+- What a program is for a client (a connector, a part of a plugin)
+  is not a property: the program is filed under collections (§4a).
 
 Derivation is a static source scan (first statement string literal;
 the marker line; `@span(` above a `def`) — a convention check, not a
 parser; a program that defeats the scan is breaking §3's top-level
 convention anyway.
+
+### 4a. Program collections
+
+A program object has one type, `program`, and is filed under
+collections (ADR-029). Three collections carry what a program is and
+how a client shows it. Their members hold the values as properties of
+the collection.
+
+| xKey | Name | A member is | Member properties |
+|---|---|---|---|
+| `connector` | Connector | an integration with one external service or API, for the user's use | none |
+| `plugin` | Plugin | a program of a product feature that ships in a repo | `name` (string): the plugin, `brain` for the AI brain |
+| `any_ui` | any-ui | a program with display values for any-ui | `hidden` (boolean): any-ui leaves the program out of each list that would show it |
+
+**The declaration.** A source states its collections in one
+assignment at module top level:
+
+```python
+__any_collections__ = {"plugin": {"name": "brain"}}
+__any_collections__ = {"connector": {}, "any_ui": {"hidden": True}}   # another program
+```
+
+- The literal is one JSON object: collection xKey → `{property xKey:
+  value}`. It may span lines, as `__any_credentials__` does (ADR-021
+  §8.1). `True` and `False` are read as the JSON booleans. A value is
+  a string, a number or a boolean. An empty inner object files the
+  program with no values. A `#` comment may follow.
+- The assignment is optional. A program without it is filed under
+  none of the three.
+- `connector` and `plugin` say what the program is, so a program names
+  at most one of them. `any_ui` is independent of both.
+
+**The set is closed.** The three collections and their properties are
+declared by the harness, in the same place as the `program` type (§5).
+A new collection or a new property is an amendment of this section.
+
+**The writers.** `anyrt deploy` and `programs@v1` (§7, ADR-013) do the
+same work on every program write:
+
+1. Refuse the write, and write nothing, when the literal is not valid,
+   names a collection or a property outside the set, gives a value of
+   the wrong kind, names both `connector` and `plugin`, or when the
+   source has the marker `__any_category__`, which this section
+   replaced. The error names the fix.
+2. Ensure each named collection and its properties in the target
+   space, before the program is written. Nothing is ensured for a
+   collection that no program names.
+3. File the program under each named collection, and unfile it from
+   each of the three that the source does not name.
+4. Write the stated values under the collection. A property that the
+   source does not state is cleared.
+
+The source is the truth. A change made by hand to the membership or to
+a value in one of the three collections lasts until the next write of
+that program. A writer never changes the membership of a program in a
+collection outside the set.
+
+The xKeys are plain words, and a space has one handle namespace
+(ADR-029). Where a type or another definition of the space holds one
+of them, the writer refuses the write at step 2 and names that
+definition.
+
+**Agent-made programs.** The agent states the same line in a program
+that it writes for the user in the working space; `programs@v1` files
+the program from it. The agent does not create the collections and does
+not file a program by hand. The docstring of `create_program` (§7)
+teaches the line in these terms:
+
+- A program that is an integration with an external service or API,
+  made for the user's use, names `connector`. The app then lists it
+  with the user's connectors.
+- Most programs are not connectors: a job, a helper, a tool that
+  works on the user's own data. Such a program names nothing and is
+  not listed.
+- `connector` and `__any_tool__` are independent. `__any_tool__` puts
+  the program in the agent's prompt; `connector` puts it in the user's
+  list. A connector that the agent calls sets both.
+- A connector that the user must not see as a row, such as the helper
+  of another connector, also sets `any_ui.hidden`.
+- The connectors repo is the example: `list_programs` of that repo
+  shows the `collections` of each program.
+
+`plugin` is for a program that ships in a repo; the docstring does not
+teach it.
+
+**The fingerprint** (§6) covers the membership in the three
+collections and the values. A change of the assignment redeploys the
+program; a row that differs from its source is written again. A
+program that is filed under none of the three keeps the fingerprint it
+had before this section.
+
+**The readers.**
+
+- `list_programs` returns `{name, version, anyTool, summary,
+  collections}`. `collections` is the object form of the declaration,
+  `{}` when the program is in none of the three.
+- any-ui's Connectors list shows a program when the program is filed
+  under `connector` and `any_ui.hidden` is not true. The rule is the
+  same in a connectors repo space and in the working space, where the
+  members are the connectors that the agent made for the user. A space
+  without the `connector` collection has no connectors. A tool is not
+  a connector because it is a tool: `any_tool` does not put a program
+  in the list.
+- How a client shows the other programs of the working space is not
+  decided here. No client lists them from this section.
+- A client resolves each collection and each property by xKey; the ids
+  are per-space (§5).
+
+**A collection is never a behavior switch.** The module resolver,
+`getTools` and prompt compose read no collection. `any_tool` alone
+decides toolhood. A program that is hidden in any-ui resolves, runs and
+lists for the agent as before.
+
+**The connectors repo.** Every program in `repos/_connectors` names
+`connector` or `plugin`; a test of the repo checks it. The service
+programs name `connector`. The `brain*` programs name `plugin` with
+`name: "brain"` (ADR-033 §1.1), so the Connectors list does not show
+them.
 
 ### 5. Program objects carry source, nothing else
 
@@ -172,7 +282,7 @@ convention anyway.
   no reason to know what a program is, ADR-017's stance): xKey
   `program`, display name "Program", properties
   `name`/`version`/`any_tool`/`summary` plus the optional
-  `credentials` (ADR-021 §8.1) and `category` (§4) — all `meta.index:
+  `credentials` (ADR-021 §8.1) — all `meta.index:
   none`,
   runtime datasets `program_source` (`{code}`) and `program_manifest`
   (`{manifest}`) — `idRule: user` (record `"main"`), `deleteBy:
@@ -221,9 +331,10 @@ A program is `<name>@vN.py` or `<name>@vN/program.py` — no
 `description.md`, no `schema.md`, no markdown splitting anywhere in
 the pipeline (`toolmd` deleted, with its parity tests). Deploy
 ensures the target space's `program` schema (§5, once per run), writes
-`program_source`, sets `name`/`version`/`any_tool`/`summary`/`category`
-(§4), and enforces §1's docstring budget; the fingerprint hashes the
-source and the derived properties.
+`program_source`, sets `name`/`version`/`any_tool`/`summary`
+(§4), files the program under its collections (§4a), and enforces §1's
+docstring budget; the fingerprint hashes the source, the derived
+properties and the collections.
 
 ### 7. The convention is taught where programs are authored
 

@@ -1,6 +1,6 @@
 """Brain people: one catalog person per real correspondent in Bao's mail."""
 
-__any_category__ = "plugin"  # the AI brain is a plugin of the connectors repo (ADR-033 §1.1)
+__any_collections__ = {"plugin": {"name": "brain"}}  # the AI brain (ADR-033 §1.1)
 
 # ADR-033 §2.3. A cron job the brain's setup run writes (every 900 s), args
 # {space, hub, datasets}. It reads mail that gmailSync synced into Bao's

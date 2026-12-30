@@ -1,6 +1,6 @@
 """Brain chat scan: promises and asks from the chats the user opted in."""
 
-__any_category__ = "plugin"  # the AI brain is a plugin of the connectors repo (ADR-033 §1.1)
+__any_collections__ = {"plugin": {"name": "brain"}}  # the AI brain (ADR-033 §1.1)
 
 # ADR-033 §7. A cron job the brain's setup run writes (every 1800 s, off
 # until a chat is watched), args {space, hub, datasets, tier?}. It reads

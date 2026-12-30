@@ -19,6 +19,7 @@ record, kind "cron", program "connectors:gmailSync@v1", args {"space",
 # multipart batch (>~25 concurrent parts trips Gmail's per-user limit).
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
+__any_collections__ = {"connector": {}}  # in the app's Connectors list (ADR-010 §4a)
 
 import hashlib
 import re

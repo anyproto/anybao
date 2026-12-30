@@ -962,6 +962,68 @@ impl Client {
         ))
     }
 
+    /// POST /v1/spaces/{s}/collections — `{name, xKey, description?,
+    /// hidden?, meta?}` → `201 {collectionId}`. No inline properties:
+    /// each one is `add_collection_property`. 409 when a type or a
+    /// collection holds the handle (one namespace, ADR-029 §2).
+    pub fn create_collection(&self, space_id: &str, body: &Value) -> Result<Value, AnyError> {
+        self.call(
+            "POST",
+            &format!("/v1/spaces/{space_id}/collections"),
+            Some(body),
+        )
+    }
+
+    /// A collection's property definitions, `[{id, name, xKey, kind}]`
+    /// — the columns its members carry (a supertag).
+    pub fn list_collection_properties(
+        &self,
+        space_id: &str,
+        collection_id: &str,
+    ) -> Result<Vec<Value>, AnyError> {
+        let reply = self.call(
+            "GET",
+            &format!("/v1/spaces/{space_id}/collections/{collection_id}/properties"),
+            None,
+        )?;
+        Ok(reply
+            .get("properties")
+            .and_then(Value::as_array)
+            .or_else(|| reply.as_array())
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    pub fn add_collection_property(
+        &self,
+        space_id: &str,
+        collection_id: &str,
+        body: &Value,
+    ) -> Result<Value, AnyError> {
+        self.call(
+            "POST",
+            &format!("/v1/spaces/{space_id}/collections/{collection_id}/properties"),
+            Some(body),
+        )
+    }
+
+    /// POST / DELETE /v1/spaces/{s}/properties/{o}/collections/{c} —
+    /// file an object under a collection, or unfile it; both
+    /// idempotent, and an unfiled object keeps its stored values.
+    pub fn file_object(
+        &self,
+        space_id: &str,
+        object_id: &str,
+        collection_id: &str,
+        filed: bool,
+    ) -> Result<Value, AnyError> {
+        self.call(
+            if filed { "POST" } else { "DELETE" },
+            &format!("/v1/spaces/{space_id}/properties/{object_id}/collections/{collection_id}"),
+            None,
+        )
+    }
+
     /// [{id, name, xKey, kind}] — the xKey↔propId catalog map.
     pub fn list_properties(&self, space_id: &str, type_id: &str) -> Result<Vec<Value>, AnyError> {
         let reply = self.call(

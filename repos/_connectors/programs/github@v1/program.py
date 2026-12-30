@@ -13,6 +13,7 @@ built in.
 """
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
+__any_collections__ = {"connector": {}}  # in the app's Connectors list (ADR-010 §4a)
 
 # A fine-grained Personal Access Token, never in guest code: every
 # request names `credential: {ref: "connector.key.github", prefix:

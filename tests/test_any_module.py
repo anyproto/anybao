@@ -2088,8 +2088,19 @@ _PROG_REPLIES = {
         {"id": "bafyVER", "name": "Version", "xKey": "version"},
         {"id": "bafyTOOL", "name": "Any Tool", "xKey": "any_tool"},
         {"id": "bafySUM", "name": "Summary", "xKey": "summary"}]},
+    # two of the program collections (ADR-010 §4a); the space has no `plugin`
+    "/collections": {"collections": [
+        {"id": "bafyCONN", "name": "Connector", "xKey": "connector"},
+        {"id": "bafyUI", "name": "any-ui", "xKey": "any_ui"},
+        {"id": "bafyMINE", "name": "Mine", "xKey": "mine"}]},
+    "/collections/bafyCONN/properties": {"properties": []},
+    "/collections/bafyMINE/properties": {"properties": []},
+    "/collections/bafyUI/properties": {"properties": [
+        {"id": "bafyHID", "name": "Hidden", "xKey": "hidden", "kind": "boolean"}]},
     "/objects/query": {"records": [
-        {"id": "p1", "any": {"name": "webSearch", "type": "bafyPROG"},
+        {"id": "p1", "any": {"name": "webSearch", "type": "bafyPROG",
+                             "collections": ["bafyCONN", "bafyUI", "bafyMINE"]},
+         "bafyUI": {"bafyHID": True},
          "bafyPROG": {"bafyNAME": "webSearch", "bafyVER": "v1",
                       "bafyTOOL": True,
                       "bafySUM": "Web search one-liner."}},
@@ -2106,9 +2117,12 @@ def test_list_programs_lists_a_space_sorted():
     rows = client(fx).list_programs("repo1")
     assert rows == [
         {"name": "helper", "version": "v2", "anyTool": False,
-         "summary": "", "category": ""},
+         "summary": "", "collections": {}},
+        # the program collections it is filed under, with their values;
+        # a collection outside the set (`mine`) is not reported
         {"name": "webSearch", "version": "v1", "anyTool": True,
-         "summary": "Web search one-liner.", "category": ""}]
+         "summary": "Web search one-liner.",
+         "collections": {"connector": {}, "any_ui": {"hidden": True}}}]
     # the object query targeted the requested space with the program
     # filter minus binned objects; a definition's row never matches its
     # members (no marker clause needed — ADR-029 §2)

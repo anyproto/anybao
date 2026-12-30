@@ -19,7 +19,7 @@ __any_tool__ = True  # agent-callable (ADR-010 §4)
 # guest-only layer. All writes go through any@v1 — no new host effects.
 
 import ast
-import re
+import json
 
 _SUMMARY_MAX_CHARS = 80      # ADR-010 §1 hard caps
 _DOCSTRING_MAX_LINES = 12
@@ -76,31 +76,156 @@ def _has_tool_marker(code):
                for ln in code.splitlines())
 
 
-_CATEGORY_MAX_CHARS = 32
-_CATEGORY_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+_COLLECTIONS_MARKER = "__any_collections__"
+_CATEGORY_MARKER = "__any_category__"   # replaced by ADR-010 §4a; refused
+
+# The program collections (ADR-010 §4a) — the closed set, declared as
+# deploy declares it (runtime/src/program_schema.rs is normative).
+# `connector` / `plugin` say what a program is: at most one of them.
+_PROGRAM_COLLECTIONS = {
+    "connector": {"name": "Connector", "properties": []},
+    "plugin": {"name": "Plugin", "properties": [
+        {"name": "Name", "xKey": "name", "kind": "string",
+         "meta": {"index": "none"}}]},
+    "any_ui": {"name": "any-ui", "properties": [
+        {"name": "Hidden", "xKey": "hidden", "kind": "boolean",
+         "meta": {"index": "none"}}]},
+}
+_KIND_XKEYS = ("connector", "plugin")
+_KIND_CHECKS = {
+    "string": lambda v: isinstance(v, str),
+    "boolean": lambda v: isinstance(v, bool),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+}
 
 
-def _category_of(spec, code):
-    """The word of a module-level `__any_category__ = "<word>"`, "" when
-    undeclared — deploy.rs `declared_category`, ported (ADR-010 §4). A
-    grouping label for inventories, never a behavior switch.
+def _strip_comment(line, depth):
+    """One line of a literal without its trailing `#` comment, and the
+    bracket depth after it (strings skipped) — deploy.rs `strip_comment`.
     """
-    marker = "__any_category__"
-    line = next((ln for ln in code.splitlines() if ln.startswith(marker)), None)
-    if line is None:
-        return ""
-    rest = line[len(marker):].lstrip()
-    if not rest.startswith("="):
-        raise ValueError(f"{spec}: {marker} must be assigned a quoted word (ADR-010 §4)")
-    literal = rest[1:].split("#", 1)[0].strip()
-    if len(literal) < 2 or literal[0] not in "\"'" or literal[-1] != literal[0]:
-        raise ValueError(f'{spec}: {marker} must be a quoted word, e.g. "plugin" (ADR-010 §4)')
-    word = literal[1:-1]
-    if not _CATEGORY_RE.match(word) or len(word) > _CATEGORY_MAX_CHARS:
+    in_str = escape = False
+    out = []
+    for c in line:
+        if in_str:
+            if escape:
+                escape = False
+            elif c == "\\":
+                escape = True
+            elif c == '"':
+                in_str = False
+            out.append(c)
+            continue
+        if c == '"':
+            in_str = True
+        elif c in "[{":
+            depth += 1
+        elif c in "]}":
+            depth -= 1
+        elif c == "#":
+            break
+        out.append(c)
+    return "".join(out), depth
+
+
+def _python_bools_to_json(text):
+    """`True` / `False` outside a string become the JSON booleans —
+    deploy.rs `python_bools_to_json`.
+    """
+    out, word = [], []
+    in_str = escape = False
+
+    def flush():
+        w = "".join(word)
+        if w in ("true", "false", "null"):
+            w = "?" + w     # JSON's own words are not Python names
+        out.append({"True": "true", "False": "false"}.get(w, w))
+        word.clear()
+
+    for c in text:
+        if in_str:
+            if escape:
+                escape = False
+            elif c == "\\":
+                escape = True
+            elif c == '"':
+                in_str = False
+            out.append(c)
+        elif (c.isascii() and c.isalnum()) or c == "_":
+            word.append(c)
+        else:
+            flush()
+            in_str = c == '"'
+            out.append(c)
+    flush()
+    return "".join(out)
+
+
+def _collections_of(spec, code):
+    """The collections a module states (ADR-010 §4a): a module-level
+    `__any_collections__ = {"<collection>": {"<property>": value}}`,
+    `{}` when it states nothing — deploy.rs `declared_collections`,
+    ported. A collection is a label for clients, never a behavior switch.
+    """
+    marker = _COLLECTIONS_MARKER
+    src = code.splitlines()
+    if any(ln.startswith(_CATEGORY_MARKER) for ln in src):
         raise ValueError(
-            f"{spec}: {marker}: {word!r} — one lowercase word ([a-z][a-z0-9_-]*, at most "
-            f'{_CATEGORY_MAX_CHARS} chars), e.g. "plugin" (ADR-010 §4)')
-    return word
+            f"{spec}: {_CATEGORY_MARKER} is gone — state the collections "
+            f'instead, e.g. `{marker} = {{"plugin": {{"name": "brain"}}}}` '
+            "(ADR-010 §4a)")
+    at = next((i for i, ln in enumerate(src) if ln.startswith(marker)), None)
+    if at is None:
+        return {}
+    rest = src[at][len(marker):].lstrip()
+    if not rest.startswith("="):
+        raise ValueError(
+            f"{spec}: {marker} must be assigned a JSON object literal (ADR-010 §4a)")
+    text, depth = _strip_comment(rest[1:].lstrip(), 0)
+    while depth > 0:
+        at += 1
+        if at >= len(src):
+            raise ValueError(
+                f"{spec}: {marker}: unbalanced brackets — the object literal "
+                "never closes")
+        more, depth = _strip_comment(src[at], depth)
+        text += "\n" + more
+    try:
+        named = json.loads(_python_bools_to_json(text.strip()))
+    except ValueError as e:
+        raise ValueError(
+            f"{spec}: {marker} must be a JSON object literal — double-quoted "
+            f"strings, no trailing comma, True/False for booleans ({e}; "
+            "ADR-010 §4a)") from None
+    if not isinstance(named, dict):
+        raise ValueError(
+            f'{spec}: {marker} must be an object: '
+            '{"<collection>": {"<property>": value}}')
+    for xkey, values in named.items():
+        decl = _PROGRAM_COLLECTIONS.get(xkey)
+        if decl is None:
+            raise ValueError(
+                f'{spec}: {marker}: "{xkey}" is not a program collection — '
+                f"the set is {', '.join(_PROGRAM_COLLECTIONS)} (ADR-010 §4a)")
+        if not isinstance(values, dict):
+            raise ValueError(
+                f'{spec}: {marker}: "{xkey}" takes an object of its '
+                "properties, `{}` for none")
+        kinds = {p["xKey"]: p["kind"] for p in decl["properties"]}
+        for pkey, v in values.items():
+            if pkey not in kinds:
+                has = (f"it has {', '.join(kinds)}" if kinds else "it has none")
+                raise ValueError(
+                    f'{spec}: {marker}: "{xkey}" has no property "{pkey}" — '
+                    f"{has} (ADR-010 §4a)")
+            if not _KIND_CHECKS[kinds[pkey]](v):
+                raise ValueError(
+                    f"{spec}: {marker}: {xkey}.{pkey} takes a {kinds[pkey]}, "
+                    f"not {json.dumps(v)}")
+    if all(k in named for k in _KIND_XKEYS):
+        raise ValueError(
+            f"{spec}: {marker}: a program is a {_KIND_XKEYS[0]} or a "
+            f"{_KIND_XKEYS[1]}, not both (ADR-010 §4a)")
+    return named
 
 
 def _has_public_span_def(code):
@@ -225,7 +350,7 @@ def _validate_source(spec, code):
             f"{_DOCSTRING_MAX_CHARS} chars (ADR-010 §1; move depth into "
             "method docstrings)")
     _check_imports(spec, tree)
-    _category_of(spec, code)            # a bad declaration is never saved
+    _collections_of(spec, code)         # a bad declaration is never saved
     if _has_tool_marker(code):
         _check_tool_shape(spec, code, tree)
     return summary
@@ -250,8 +375,6 @@ _PROGRAM_TYPE = {
         {"name": "Any Tool", "xKey": "any_tool", "kind": "boolean",
          "meta": {"index": "none"}},
         {"name": "Summary", "xKey": "summary", "kind": "string",
-         "meta": {"index": "none"}},
-        {"name": "Category", "xKey": "category", "kind": "string",
          "meta": {"index": "none"}}]}
 _PROGRAM_DATASETS = [
     {"module": "editor"},
@@ -279,6 +402,57 @@ def _ensure_store(sid):
     for d in _PROGRAM_DATASETS:
         a._create_dataset(sid, "program", d)
     _ensured.add(sid)
+
+
+_ensured_collections = set()
+
+
+def _ensure_collections(sid, declared):
+    """Ensure the collections a source names, BEFORE the program is
+    written: a handle that a type of the space holds refuses the whole
+    write (one namespace, ADR-029 §2). Idempotent; cached per run.
+    """
+    for xkey in declared:
+        if (sid, xkey) in _ensured_collections:
+            continue
+        # idempotent by xKey, adds a missing property; raises with the
+        # holder named when the handle is taken
+        _any().create_collection(sid, {"xKey": xkey, **_PROGRAM_COLLECTIONS[xkey]})
+        _ensured_collections.add((sid, xkey))
+
+
+def _sync_collections(sid, oid, declared):
+    """Make the object's place in the program collections what its
+    source states (ADR-010 §4a, deploy's `sync_collections`): file each
+    named collection, write the stated values, clear the others, unfile
+    the collections of the set the source does not name. A collection
+    outside the set is never touched.
+    """
+    a = _any()
+    have = {c.get("xKey") for c in a.list_collections(sid)}
+    present = [x for x in _PROGRAM_COLLECTIONS if x in have]
+    if not present:
+        return   # the space has none of the set and the source names none
+    row = a.get_object(sid, oid) or {}
+    filed = set((row.get("any") or {}).get("collections") or [])
+    patch = {}
+    for xkey in present:
+        if xkey not in declared:
+            if xkey in filed:
+                a.remove_from_collection(sid, oid, xkey)
+            continue
+        if xkey not in filed:
+            a.add_to_collection(sid, oid, xkey)
+        stated, stored = declared[xkey], row.get(xkey) or {}
+        group = dict(stated)
+        for prop in _PROGRAM_COLLECTIONS[xkey]["properties"]:
+            k = prop["xKey"]
+            if k not in stated and stored.get(k) is not None:
+                group[k] = None   # no longer stated: $unset
+        if group:
+            patch[xkey] = group
+    if patch:
+        a.update_object(sid, oid, patch)
 
 
 def _has_store(sid):
@@ -336,13 +510,15 @@ def _probe(sid, spec):
 
 def _write_and_probe(sid, oid, spec, code, summary):
     a = _any()
-    _ensure_store(sid)   # a type declared before `category` gains it here (ADR-010 §5)
+    _ensure_store(sid)   # a type declared before a property gains it here (ADR-010 §5)
+    declared = _collections_of(spec, code)
+    _ensure_collections(sid, declared)
     a.upsert_record(sid, oid, "program_source", "main", {"code": code})
     probe_err = _probe(sid, spec)
     any_tool = _has_tool_marker(code) and probe_err is None
     a.update_object(sid, oid, {"program": {"any_tool": any_tool,
-                                           "summary": summary,
-                                           "category": _category_of(spec, code)}})
+                                           "summary": summary}})
+    _sync_collections(sid, oid, declared)
     out = {"ok": probe_err is None, "objectId": oid, "spec": spec,
            "anyTool": any_tool, "probe": "ok" if probe_err is None else probe_err}
     if probe_err is not None:
@@ -413,6 +589,17 @@ def create_program(spaceConfig, body):
     trigger's `args`): define `def main(args)`; a non-tool program
     without one comes back with a hint.
 
+    Where the app lists it: `__any_tool__` puts a program in YOUR
+    prompt; a line `__any_collections__ = {"connector": {}}` puts it in
+    the user's Connectors list. The two are independent. Name
+    `connector` only for an integration with an external service or API
+    made for the user's use (a connector you call sets both); a job, a
+    helper or a tool over the user's own data names nothing and is not
+    listed. A connector the user must not see as a row adds
+    `"any_ui": {"hidden": True}`. One JSON object, double quotes;
+    examples: list_programs of the connectors repo shows each
+    program's `collections`.
+
     A program imports nothing of the runtime: `use`, `span`, `effect`,
     `http`, `now`, `print`, … are globals in a program module exactly as
     in a cell, and other programs come in with `use("agent:any@v1")`
@@ -445,11 +632,12 @@ def create_program(spaceConfig, body):
             "edit_program to change it, or bump the version")
     _shadow_guard(sid, name, version)
     _ensure_store(sid)
+    _ensure_collections(sid, _collections_of(spec, body["source"]))
     oid = _any().create_object(sid, {
         "type": "program",
         "name": name,
         "initialProperties": {"program": {"name": name, "version": version,
-                                          "any_tool": False, "category": "",
+                                          "any_tool": False,
                                           "summary": summary}},
     })["objectId"]
     return _write_and_probe(sid, oid, spec, body["source"], summary)

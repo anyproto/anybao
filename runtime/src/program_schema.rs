@@ -2,14 +2,18 @@
 //! ADR-017 §1, ADR-027 §2/§3, ADR-029 §7): one LISTED type per space
 //! keyed by xKey `program` — a class with a body that a picker may
 //! offer; a hand-made object is inert — four properties (`name`, `version`, `any_tool`,
-//! `summary` — none indexed) plus two optional ones deploy ensures
-//! (`credentials`, `category`), a canonical editor part (`body` — the
+//! `summary` — none indexed) plus the optional `credentials` that
+//! deploy ensures, a canonical editor part (`body` — the
 //! program object's docs body, held through the type) and two records
 //! datasets, `program_source` and `program_manifest` (single record
 //! "main"; declared WITHOUT a `search` mapping, so the server never
 //! indexes them — source is code, not knowledge). Their collections
 //! are read off the declaration (`source` / `manifest`), never
 //! composed.
+//!
+//! A program is also FILED UNDER collections (ADR-010 §4a): the closed
+//! set `connector` / `plugin` / `any_ui`, declared here beside the
+//! type (`PROGRAM_COLLECTIONS`, `ProgramCollections`).
 //!
 //! Deploy is the writer that ENSURES the store (`ensure`, idempotent);
 //! the module resolver only LOOKS it up (`lookup` — a space that never
@@ -48,11 +52,43 @@ const PROPS: [(&str, &str, &str); 4] = [
 /// resolves (its programs simply declare nothing until redeployed).
 pub const CREDENTIALS_PROP: (&str, &str, &str) = ("credentials", "Credentials", "string");
 
-/// The category a program declares (ADR-010 §4): the word of its
-/// `__any_category__ = "<word>"`, derived by deploy — a grouping label
-/// for inventories (`plugin`, `connector`, …), empty when undeclared.
-/// Ensured by deploy, OPTIONAL at lookup like `credentials`.
-pub const CATEGORY_PROP: (&str, &str, &str) = ("category", "Category", "string");
+/// One collection a program may be filed under (ADR-010 §4a): its
+/// xKey, its display name, and the properties its members carry as
+/// (xKey, display name, kind).
+pub struct CollectionDecl {
+    pub xkey: &'static str,
+    pub name: &'static str,
+    pub props: &'static [(&'static str, &'static str, &'static str)],
+}
+
+/// The closed set (ADR-010 §4a). `connector` and `plugin` say what a
+/// program is, so a program names at most one of them (`KIND_XKEYS`);
+/// `any_ui` holds display values for any-ui. `programs@v1` carries
+/// the same declaration for the working space.
+pub const PROGRAM_COLLECTIONS: [CollectionDecl; 3] = [
+    CollectionDecl {
+        xkey: "connector",
+        name: "Connector",
+        props: &[],
+    },
+    CollectionDecl {
+        xkey: "plugin",
+        name: "Plugin",
+        props: &[("name", "Name", "string")],
+    },
+    CollectionDecl {
+        xkey: "any_ui",
+        name: "any-ui",
+        props: &[("hidden", "Hidden", "boolean")],
+    },
+];
+
+/// The two collections that say what a program IS.
+pub const KIND_XKEYS: [&str; 2] = ["connector", "plugin"];
+
+pub fn collection_decl(xkey: &str) -> Option<&'static CollectionDecl> {
+    PROGRAM_COLLECTIONS.iter().find(|d| d.xkey == xkey)
+}
 
 /// The parts the type declares: the canonical body first (the docs body
 /// every program object holds through its type — no per-object
@@ -128,11 +164,7 @@ impl ProgramSchema {
             }
         };
         let mut props = prop_map(c, space, &tid)?;
-        for (xkey, name, kind) in PROPS
-            .iter()
-            .copied()
-            .chain([CREDENTIALS_PROP, CATEGORY_PROP])
-        {
+        for (xkey, name, kind) in PROPS.iter().copied().chain([CREDENTIALS_PROP]) {
             if props.contains_key(xkey) {
                 continue;
             }
@@ -189,12 +221,6 @@ impl ProgramSchema {
         self.props.get(CREDENTIALS_PROP.0).map(String::as_str)
     }
 
-    /// The optional `category` property's id (None on a space deployed
-    /// before the property existed — its programs read as uncategorized).
-    pub fn category_prop(&self) -> Option<&str> {
-        self.props.get(CATEGORY_PROP.0).map(String::as_str)
-    }
-
     /// The id-keyed property group `{propId: value}` for a write.
     pub fn group(&self, fields: &[(&str, Value)]) -> Value {
         let mut m = Map::new();
@@ -205,7 +231,7 @@ impl ProgramSchema {
     }
 
     /// The xKey-keyed `program` group read back from an objects row
-    /// (`{name, version, any_tool, summary, credentials?, category?}`;
+    /// (`{name, version, any_tool, summary, credentials?}`;
     /// missing → `{}`).
     pub fn read(&self, row: &Value) -> Value {
         let mut m = Map::new();
@@ -218,6 +244,155 @@ impl ProgramSchema {
         }
         Value::Object(m)
     }
+}
+
+/// One of the program collections as a space holds it: its id and
+/// the xKey→propId map of its properties.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedCollection {
+    pub id: String,
+    props: BTreeMap<String, String>,
+}
+
+/// The program collections of one space (ADR-010 §4a): those of the
+/// closed set that the space HAS. A collection enters a space only
+/// when a program names it (`ensure`); `lookup` creates nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProgramCollections {
+    by_xkey: BTreeMap<String, ResolvedCollection>,
+}
+
+impl ProgramCollections {
+    pub fn lookup(c: &Client, space: &str) -> Result<Self, AnyError> {
+        let mut by_xkey = BTreeMap::new();
+        for row in c.list_collections(space)? {
+            let (Some(xkey), Some(id)) = (row["xKey"].as_str(), row["id"].as_str()) else {
+                continue;
+            };
+            if row["builtIn"] == json!(true) || collection_decl(xkey).is_none() {
+                continue;
+            }
+            let props = collection_prop_map(c, space, id)?;
+            by_xkey.insert(
+                xkey.to_string(),
+                ResolvedCollection {
+                    id: id.to_string(),
+                    props,
+                },
+            );
+        }
+        Ok(ProgramCollections { by_xkey })
+    }
+
+    pub fn get(&self, xkey: &str) -> Option<&ResolvedCollection> {
+        self.by_xkey.get(xkey)
+    }
+
+    /// Ensure one collection of the set and its declared properties;
+    /// only MISSING pieces are created. A handle that a type of the
+    /// space holds is refused with that type named (one namespace,
+    /// ADR-029 §2).
+    pub fn ensure(&mut self, c: &Client, space: &str, xkey: &str) -> anyhow::Result<()> {
+        let decl = collection_decl(xkey)
+            .ok_or_else(|| anyhow::anyhow!("{xkey:?} is not a program collection"))?;
+        if !self.by_xkey.contains_key(xkey) {
+            if let Some(t) = c.list_types(space)?.into_iter().find(|t| t["xKey"] == xkey) {
+                anyhow::bail!(
+                    "the handle {xkey:?} is held by the type {} ({}) of this space — a \
+                     program collection needs it; rename or remove that type (ADR-010 §4a)",
+                    t["name"],
+                    t["id"].as_str().unwrap_or("?")
+                );
+            }
+            let res = c.create_collection(space, &json!({"name": decl.name, "xKey": xkey}))?;
+            let id = res["collectionId"]
+                .as_str()
+                .or_else(|| res["id"].as_str())
+                .ok_or_else(|| anyhow::anyhow!("create_collection reply has no id: {res}"))?
+                .to_string();
+            self.by_xkey.insert(
+                xkey.to_string(),
+                ResolvedCollection {
+                    id,
+                    props: BTreeMap::new(),
+                },
+            );
+        }
+        let coll = self.by_xkey.get_mut(xkey).expect("inserted above");
+        for (pkey, name, kind) in decl.props {
+            if coll.props.contains_key(*pkey) {
+                continue;
+            }
+            // a display value, never a search target
+            let res = c.add_collection_property(
+                space,
+                &coll.id,
+                &json!({"name": name, "xKey": pkey, "kind": kind,
+                        "meta": {"index": "none"}}),
+            )?;
+            let pid = res["propId"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("add property reply has no propId: {res}"))?;
+            coll.props.insert(pkey.to_string(), pid.to_string());
+        }
+        Ok(())
+    }
+
+    /// What an objects row holds in the set, as the declaration reads:
+    /// `{xKey: {property xKey: value}}` for each collection the row is
+    /// filed under. An unset or null value is absent.
+    pub fn read(&self, row: &Value) -> Value {
+        let filed: Vec<&str> = row["any"]["collections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let mut out = Map::new();
+        for (xkey, coll) in &self.by_xkey {
+            if !filed.contains(&coll.id.as_str()) {
+                continue;
+            }
+            let mut values = Map::new();
+            if let Some(g) = row.get(&coll.id).and_then(Value::as_object) {
+                for (pkey, pid) in &coll.props {
+                    match g.get(pid) {
+                        None | Some(Value::Null) => {}
+                        Some(v) => {
+                            values.insert(pkey.clone(), v.clone());
+                        }
+                    }
+                }
+            }
+            out.insert(xkey.clone(), Value::Object(values));
+        }
+        Value::Object(out)
+    }
+}
+
+impl ResolvedCollection {
+    /// Property id for a declared xKey of this collection.
+    pub fn prop(&self, xkey: &str) -> Option<&str> {
+        self.props.get(xkey).map(String::as_str)
+    }
+
+    pub fn prop_xkeys(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.props.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+}
+
+fn collection_prop_map(
+    c: &Client,
+    space: &str,
+    cid: &str,
+) -> Result<BTreeMap<String, String>, AnyError> {
+    let mut out = BTreeMap::new();
+    for p in c.list_collection_properties(space, cid)? {
+        if let (Some(x), Some(id)) = (p["xKey"].as_str(), p["id"].as_str()) {
+            out.insert(x.to_string(), id.to_string());
+        }
+    }
+    Ok(out)
 }
 
 /// The `program` type's row, by xKey (hidden rows included).
@@ -287,10 +462,9 @@ mod tests {
             .collect();
         assert_eq!(user_types.len(), 1);
         // the four required props + the optional `credentials` (ADR-021
-        // §8.1) and `category` (ADR-010 §4)
-        assert_eq!(c.list_properties("sp", &s.type_id).unwrap().len(), 6);
+        // §8.1)
+        assert_eq!(c.list_properties("sp", &s.type_id).unwrap().len(), 5);
         assert!(s.credentials_prop().is_some());
-        assert!(s.category_prop().is_some());
         let ds = c.list_datasets("sp", &s.type_id).unwrap();
         let keys: Vec<&str> = ds.iter().filter_map(|d| d["key"].as_str()).collect();
         // the canonical body (held through the type) + the two stores

@@ -9,6 +9,7 @@ a meeting appears only after summary + transcript finish generating.
 """
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
+__any_collections__ = {"connector": {}}  # in the app's Connectors list (ADR-010 §4a)
 
 # The grn_ key never enters the guest: every request names
 # `credential: {ref: "connector.key.granola", prefix: "Bearer "}`;

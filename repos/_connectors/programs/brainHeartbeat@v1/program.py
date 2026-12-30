@@ -1,6 +1,6 @@
 """Brain heartbeat: notice mail, stale threads, promises, meetings, sent replies; ask in cards."""
 
-__any_category__ = "plugin"  # the AI brain is a plugin of the connectors repo (ADR-033 §1.1)
+__any_collections__ = {"plugin": {"name": "brain"}}  # the AI brain (ADR-033 §1.1)
 
 # ADR-033 §4 (the decision layer) and §5 (the reply hand-off). The cron
 # job the brain's setup run writes (every 600 s), args {space, hub,

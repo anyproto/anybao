@@ -7,7 +7,7 @@ app; `create_all()` does every suggestion. Create only after the user
 said yes; show the deadline and let them change it.
 """
 
-__any_category__ = "plugin"  # the AI brain is a plugin of the connectors repo (ADR-033 §1.1)
+__any_collections__ = {"plugin": {"name": "brain"}}  # the AI brain (ADR-033 §1.1)
 
 # ADR-033 §2.5. Deadlines come from one deterministic rule table, never a model
 # (design record §4.15), in this order:

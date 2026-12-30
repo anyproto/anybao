@@ -12,6 +12,7 @@ Every method takes account="a@b.c" (googleAuth.accounts()); none = default.
 """
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
+__any_collections__ = {"connector": {}}  # in the app's Connectors list (ADR-010 §4a)
 
 # Auth rides googleAuth@v1 (one consent covers the Google family):
 # tokens never enter guest code — every request names the managed

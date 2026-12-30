@@ -12,6 +12,7 @@ account="a@b.c" (googleAuth.accounts()); none = the default account.
 """
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
+__any_collections__ = {"connector": {}}  # in the app's Connectors list (ADR-010 §4a)
 
 # Tokens never enter guest code: every request names the managed
 # `credential: {ref: "connector.oauth.google", ...}` (from

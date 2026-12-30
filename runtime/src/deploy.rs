@@ -15,9 +15,10 @@
 //! properties from a static source scan (ADR-010 §4): `summary` = the
 //! module docstring's first line; `any_tool` = the source declares
 //! `__any_tool__ = True`, validated to carry the tool shape (docstring
-//! within budget + ≥1 public `@span`-tagged def); `category` = the word
-//! of `__any_category__ = "<word>"`, a grouping label for inventories
-//! (empty when undeclared). A program is
+//! within budget + ≥1 public `@span`-tagged def). The source also
+//! states the collections the program is filed under
+//! (`__any_collections__`, ADR-010 §4a); deploy ensures them, files
+//! the program and writes the member values. A program is
 //! `<name>@<version>` (filename `name@vN.py` or `name@vN/program.py`).
 //! Optional capability manifest (sidecar `name@vN.manifest.json`) is
 //! stored in `program_manifest`/"main" and mixed into the fingerprint —
@@ -28,7 +29,9 @@
 #![allow(dead_code)]
 
 use crate::anyapi::{AnyError, Client};
-use crate::program_schema::ProgramSchema;
+use crate::program_schema::{
+    collection_decl, ProgramCollections, ProgramSchema, KIND_XKEYS, PROGRAM_COLLECTIONS,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -292,49 +295,144 @@ pub fn has_any_tool_marker(code: &str) -> bool {
         .any(|l| l.trim_start().starts_with("__any_tool__ = True"))
 }
 
-/// ADR-010 §4 cap for a declared category word.
-const CATEGORY_MAX_CHARS: usize = 32;
+const COLLECTIONS_MARKER: &str = "__any_collections__";
+/// The marker ADR-010 §4a replaced; a source that still has it is
+/// refused, so that no label is lost without a word.
+const CATEGORY_MARKER: &str = "__any_category__";
 
-/// The category a module declares (ADR-010 §4): a module-level
-/// `__any_category__ = "<word>"` — one word, `[a-z][a-z0-9_-]*`, at most
-/// 32 chars, double or single quotes. Ok(None) when undeclared; Err
-/// names the fix. The word is a grouping label for inventories
-/// (`plugin`, `connector`, …), never a behavior switch.
-pub fn declared_category(code: &str) -> anyhow::Result<Option<String>> {
-    const MARKER: &str = "__any_category__";
-    let Some(line) = code.lines().find(|l| l.starts_with(MARKER)) else {
-        return Ok(None);
+/// `True` / `False` outside a string become the JSON booleans: the
+/// literal is Python that the kernel executes, and JSON for this scan.
+fn python_bools_to_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut in_str, mut escape) = (false, false);
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        match word.as_str() {
+            "True" => out.push_str("true"),
+            "False" => out.push_str("false"),
+            // JSON's own words are names the kernel does not have:
+            // keep them out of the parse, so the error says so
+            "true" | "false" | "null" => {
+                out.push('?');
+                out.push_str(word);
+            }
+            w => out.push_str(w),
+        }
+        word.clear();
     };
-    let rest = line[MARKER.len()..].trim_start();
-    let Some(rest) = rest.strip_prefix('=') else {
-        anyhow::bail!("{MARKER} must be assigned a quoted word (ADR-010 §4)");
-    };
-    let (literal, _) = strip_comment(rest.trim_start(), 0);
-    let literal = literal.trim();
-    let word = literal
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| {
-            literal
-                .strip_prefix('\'')
-                .and_then(|s| s.strip_suffix('\''))
-        })
-        .ok_or_else(|| {
-            anyhow::anyhow!("{MARKER} must be a quoted word, e.g. \"plugin\" (ADR-010 §4)")
-        })?;
-    let ok = !word.is_empty()
-        && word.len() <= CATEGORY_MAX_CHARS
-        && word.starts_with(|c: char| c.is_ascii_lowercase())
-        && word
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
-    if !ok {
+    for c in text.chars() {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if c == '\\' {
+                escape = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            out.push(c);
+        } else if c.is_ascii_alphanumeric() || c == '_' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            in_str = c == '"';
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+/// The collections a module states (ADR-010 §4a): a module-level
+/// `__any_collections__ = {"<collection>": {"<property>": value}}`,
+/// a JSON object literal in which `True` / `False` are the booleans.
+/// The set of collections and properties is closed
+/// (`PROGRAM_COLLECTIONS`). → the object, `{}` when the module states
+/// nothing; Err names the fix. A collection is a label for clients,
+/// never a behavior switch.
+pub fn declared_collections(code: &str) -> anyhow::Result<Value> {
+    const MARKER: &str = COLLECTIONS_MARKER;
+    if code.lines().any(|l| l.starts_with(CATEGORY_MARKER)) {
         anyhow::bail!(
-            "{MARKER}: {word:?} — one lowercase word ([a-z][a-z0-9_-]*, at most \
-             {CATEGORY_MAX_CHARS} chars), e.g. \"plugin\" (ADR-010 §4)"
+            "{CATEGORY_MARKER} is gone — state the collections instead, e.g. \
+             `{MARKER} = {{\"plugin\": {{\"name\": \"brain\"}}}}` (ADR-010 §4a)"
         );
     }
-    Ok(Some(word.to_string()))
+    let mut lines = code.lines();
+    let Some(first) = lines.find(|l| l.starts_with(MARKER)) else {
+        return Ok(json!({}));
+    };
+    let Some(rest) = first[MARKER.len()..].trim_start().strip_prefix('=') else {
+        anyhow::bail!("{MARKER} must be assigned a JSON object literal (ADR-010 §4a)");
+    };
+    let (mut text, mut depth) = strip_comment(rest.trim_start(), 0);
+    while depth > 0 {
+        let Some(line) = lines.next() else {
+            anyhow::bail!("{MARKER}: unbalanced brackets — the object literal never closes");
+        };
+        let (code, d) = strip_comment(line, depth);
+        text.push('\n');
+        text.push_str(&code);
+        depth = d;
+    }
+    let parsed: Value = serde_json::from_str(&python_bools_to_json(text.trim())).map_err(|e| {
+        anyhow::anyhow!(
+            "{MARKER} must be a JSON object literal — double-quoted strings, no trailing \
+             comma, True/False for booleans ({e}; ADR-010 §4a)"
+        )
+    })?;
+    let Some(named) = parsed.as_object() else {
+        anyhow::bail!(
+            "{MARKER} must be an object: {{\"<collection>\": {{\"<property>\": value}}}}"
+        );
+    };
+    let set = || {
+        PROGRAM_COLLECTIONS
+            .iter()
+            .map(|d| d.xkey)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    for (xkey, values) in named {
+        let Some(decl) = collection_decl(xkey) else {
+            anyhow::bail!(
+                "{MARKER}: {xkey:?} is not a program collection — the set is {} (ADR-010 §4a)",
+                set()
+            );
+        };
+        let Some(values) = values.as_object() else {
+            anyhow::bail!("{MARKER}: {xkey:?} takes an object of its properties, `{{}}` for none");
+        };
+        for (pkey, v) in values {
+            let Some((_, _, kind)) = decl.props.iter().find(|(k, _, _)| k == pkey) else {
+                let known: Vec<&str> = decl.props.iter().map(|(k, _, _)| *k).collect();
+                anyhow::bail!(
+                    "{MARKER}: {xkey:?} has no property {pkey:?} — {} (ADR-010 §4a)",
+                    if known.is_empty() {
+                        "it has none".to_string()
+                    } else {
+                        format!("it has {}", known.join(", "))
+                    }
+                );
+            };
+            let ok = match *kind {
+                "string" => v.is_string(),
+                "boolean" => v.is_boolean(),
+                "number" => v.is_number(),
+                _ => false,
+            };
+            if !ok {
+                anyhow::bail!("{MARKER}: {xkey}.{pkey} takes a {kind}, not {v}");
+            }
+        }
+    }
+    if KIND_XKEYS.iter().all(|k| named.contains_key(*k)) {
+        anyhow::bail!(
+            "{MARKER}: a program is a {} or a {}, not both (ADR-010 §4a)",
+            KIND_XKEYS[0],
+            KIND_XKEYS[1]
+        );
+    }
+    Ok(parsed)
 }
 
 /// ≥1 `@span(...)`-decorated def whose name is public — any nesting
@@ -372,7 +470,7 @@ pub fn fingerprint(
     code: &str,
     summary: &str,
     any_tool: bool,
-    category: &str,
+    collections: &Value,
     manifest: &Value,
 ) -> String {
     let mut h = Sha256::new();
@@ -381,9 +479,13 @@ pub fn fingerprint(
     h.update(summary.as_bytes());
     h.update(b"\x00t\x00");
     h.update(if any_tool { b"1" } else { b"0" });
-    if !category.is_empty() {
-        h.update(b"\x00c\x00");
-        h.update(category.as_bytes());
+    // only a program that is filed somewhere mixes it in, so the
+    // fingerprint of every other program stays what it was
+    if truthy(collections) {
+        h.update(b"\x00col\x00");
+        let mut canon = String::new();
+        python_canonical_json(collections, &mut canon);
+        h.update(canon.as_bytes());
     }
     if truthy(manifest) {
         h.update(b"\x00man\x00");
@@ -497,13 +599,10 @@ impl ProgramSource {
         has_any_tool_marker(&self.code)
     }
 
-    /// The `category` property value: the declared word, "" when none
-    /// (a bad declaration is `validate()`'s to refuse).
-    pub fn category(&self) -> String {
-        declared_category(&self.code)
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+    /// The collections the source states, `{}` when none (a bad
+    /// declaration is `validate()`'s to refuse).
+    pub fn collections(&self) -> Value {
+        declared_collections(&self.code).unwrap_or_else(|_| json!({}))
     }
 
     /// The `credentials` property value: the declared list as JSON text
@@ -521,7 +620,7 @@ impl ProgramSource {
         // ADR-021 §8.1: a declared credential is validated for every
         // program, tool or not — a bad declaration never reaches a space
         declared_credentials(&self.code).map_err(|e| anyhow::anyhow!("{spec}: {e}"))?;
-        declared_category(&self.code).map_err(|e| anyhow::anyhow!("{spec}: {e}"))?;
+        declared_collections(&self.code).map_err(|e| anyhow::anyhow!("{spec}: {e}"))?;
         if let Some(icon) = &self.icon {
             if icon.bytes.len() > ICON_MAX_BYTES {
                 anyhow::bail!(
@@ -576,7 +675,7 @@ impl ProgramSource {
             &self.code,
             &self.summary(),
             self.any_tool(),
-            &self.category(),
+            &self.collections(),
             &self.manifest,
         )
     }
@@ -707,6 +806,9 @@ pub struct Deployer<'a> {
     frozen: bool,
     /// the target space's ensured `program` schema (lazy, once)
     schema: RefCell<Option<ProgramSchema>>,
+    /// the program collections the target space has (lazy; a named
+    /// one is ensured on the first program that names it)
+    collections: RefCell<Option<ProgramCollections>>,
 }
 
 impl<'a> Deployer<'a> {
@@ -716,6 +818,7 @@ impl<'a> Deployer<'a> {
             space: space.to_string(),
             frozen: false,
             schema: RefCell::new(None),
+            collections: RefCell::new(None),
         }
     }
 
@@ -728,13 +831,92 @@ impl<'a> Deployer<'a> {
         Ok(self.schema.borrow().clone().expect("ensured above"))
     }
 
+    /// The program collections the target space has (ADR-010 §4a),
+    /// looked up once; nothing is created here.
+    fn collections(&self) -> anyhow::Result<ProgramCollections> {
+        if self.collections.borrow().is_none() {
+            *self.collections.borrow_mut() =
+                Some(ProgramCollections::lookup(self.client, &self.space)?);
+        }
+        Ok(self.collections.borrow().clone().expect("looked up above"))
+    }
+
+    /// Ensure the collections a source names, BEFORE the program is
+    /// written: a handle that a type of the space holds refuses the
+    /// whole write (ADR-010 §4a).
+    fn ensure_collections(&self, declared: &Value) -> anyhow::Result<()> {
+        let mut colls = self.collections()?;
+        for xkey in declared.as_object().into_iter().flat_map(|o| o.keys()) {
+            colls
+                .ensure(self.client, &self.space, xkey)
+                .map_err(|e| anyhow::anyhow!("space {}: {e}", self.space))?;
+        }
+        *self.collections.borrow_mut() = Some(colls);
+        Ok(())
+    }
+
+    /// Make the object's membership and values in the program
+    /// collections what the source states (ADR-010 §4a): file each
+    /// named collection, write the stated values, clear the others,
+    /// unfile the collections of the set that the source does not
+    /// name. `row` is the object as it was before this deploy.
+    fn sync_collections(
+        &self,
+        oid: &str,
+        row: Option<&Value>,
+        declared: &Value,
+    ) -> anyhow::Result<()> {
+        let colls = self.collections()?;
+        let held = row.map(|r| colls.read(r)).unwrap_or_else(|| json!({}));
+        for decl in &PROGRAM_COLLECTIONS {
+            let Some(coll) = colls.get(decl.xkey) else {
+                continue; // the space has none and no program names it
+            };
+            let Some(values) = declared.get(decl.xkey).and_then(Value::as_object) else {
+                if held.get(decl.xkey).is_some() {
+                    self.client.file_object(&self.space, oid, &coll.id, false)?;
+                }
+                continue;
+            };
+            if held.get(decl.xkey).is_none() {
+                self.client.file_object(&self.space, oid, &coll.id, true)?;
+            }
+            let mut patch = serde_json::Map::new();
+            for (pkey, v) in values {
+                if let Some(pid) = coll.prop(pkey) {
+                    patch.insert(pid.to_string(), v.clone());
+                }
+            }
+            if !patch.is_empty() {
+                self.client
+                    .set_properties(&self.space, oid, &coll.id, &Value::Object(patch))?;
+            }
+            // a value the source no longer states — also one that an
+            // earlier filing left behind — must not stay in force
+            for (pkey, pid) in coll.prop_xkeys() {
+                let stored = row.and_then(|r| r.get(&coll.id)).and_then(|g| g.get(pid));
+                if values.contains_key(pkey) || matches!(stored, None | Some(Value::Null)) {
+                    continue;
+                }
+                self.client.modify(
+                    &self.space,
+                    &json!({
+                        "objectId": oid, "dataset": "objects",
+                        "records": [{"id": oid, "upsert": false, "ops": [
+                            {"type": "$unset", "path": format!("{}.{pid}", coll.id)}]}]}),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn frozen(mut self, frozen: bool) -> Self {
         self.frozen = frozen;
         self
     }
 
-    /// Existing program object by name+version: (id, program prop
-    /// group) — the props feed the in-space fingerprint.
+    /// Existing program object by name+version: (id, its row) — the
+    /// row's properties and collections feed the in-space fingerprint.
     fn find_program(&self, name: &str, version: &str) -> anyhow::Result<Option<(String, Value)>> {
         let s = self.schema()?;
         let recs = self.client.query_objects(
@@ -744,15 +926,12 @@ impl<'a> Deployer<'a> {
         )?;
         Ok(recs
             .first()
-            .and_then(|r| r["id"].as_str().map(|id| (id.to_string(), s.read(r)))))
+            .and_then(|r| r["id"].as_str().map(|id| (id.to_string(), r.clone()))))
     }
 
-    fn in_space_fingerprint(
-        &self,
-        object_id: &str,
-        props: &Value,
-    ) -> anyhow::Result<Option<String>> {
+    fn in_space_fingerprint(&self, object_id: &str, row: &Value) -> anyhow::Result<Option<String>> {
         let s = self.schema()?;
+        let props = &s.read(row);
         let src = self
             .client
             .query(&self.space, object_id, &s.source, &json!({}))?;
@@ -762,7 +941,7 @@ impl<'a> Deployer<'a> {
         let code = main["code"].as_str().unwrap_or("");
         let summary = props["summary"].as_str().unwrap_or("");
         let any_tool = props["any_tool"].as_bool().unwrap_or(false);
-        let category = props["category"].as_str().unwrap_or("");
+        let collections = self.collections()?.read(row);
         let man_recs = self
             .client
             .query(&self.space, object_id, &s.manifest, &json!({}))?;
@@ -772,7 +951,11 @@ impl<'a> Deployer<'a> {
             .cloned()
             .unwrap_or(json!({}));
         Ok(Some(fingerprint(
-            code, summary, any_tool, category, &manifest,
+            code,
+            summary,
+            any_tool,
+            &collections,
+            &manifest,
         )))
     }
 
@@ -837,8 +1020,8 @@ impl<'a> Deployer<'a> {
     /// → (object id, status).
     fn deploy_source(&self, p: &ProgramSource) -> anyhow::Result<(String, &'static str)> {
         let found = self.find_program(&p.name, &p.version)?;
-        if let Some((ref existing, ref props)) = found {
-            if self.in_space_fingerprint(existing, props)?.as_deref()
+        if let Some((ref existing, ref row)) = found {
+            if self.in_space_fingerprint(existing, row)?.as_deref()
                 == Some(p.fingerprint().as_str())
             {
                 return Ok((existing.clone(), "unchanged"));
@@ -849,8 +1032,10 @@ impl<'a> Deployer<'a> {
         }
 
         let (any_tool, summary) = (p.any_tool(), p.summary());
-        let (credentials, category) = (p.credentials_json(), p.category());
+        let (credentials, collections) = (p.credentials_json(), p.collections());
         let s = self.schema()?;
+        self.ensure_collections(&collections)?;
+        let before = found.as_ref().map(|(_, row)| row.clone());
         let (oid, status) = match found {
             None => {
                 let res = self.client.create_object(
@@ -862,8 +1047,7 @@ impl<'a> Deployer<'a> {
                         s.type_id.clone(): s.group(&[
                             ("name", json!(p.name)), ("version", json!(p.version)),
                             ("any_tool", json!(any_tool)), ("summary", json!(summary)),
-                            ("credentials", json!(credentials)),
-                            ("category", json!(category))]),
+                            ("credentials", json!(credentials))]),
                     }}),
                 )?;
                 let oid = res["objectId"]
@@ -881,7 +1065,6 @@ impl<'a> Deployer<'a> {
                         ("any_tool", json!(any_tool)),
                         ("summary", json!(summary)),
                         ("credentials", json!(credentials)),
-                        ("category", json!(category)),
                     ]),
                 )?;
                 (existing, "updated")
@@ -908,6 +1091,7 @@ impl<'a> Deployer<'a> {
             // (the in-space fingerprint would never converge)
             self.clear_dataset(&oid, &s.manifest)?;
         }
+        self.sync_collections(&oid, before.as_ref(), &collections)?;
         Ok((oid, status))
     }
 
@@ -1597,14 +1781,13 @@ mod tests {
             .with_manifest(json!({"capabilities": ["net.http", "chat.send"], "publisher": "acme"}));
         assert_ne!(p.fingerprint(), with_man.fingerprint());
         assert_ne!(with_man.fingerprint(), edited.fingerprint());
-        // a declared category is a derived property: it changes the hash
-        // (same code bytes otherwise would not re-deploy the stamp)
-        let tagged =
-            ProgramSource::new("t", "v1", &format!("{TOOL}__any_category__ = \"plugin\"\n"));
-        let retagged =
-            ProgramSource::new("t", "v1", &format!("{TOOL}__any_category__ = \"tool\"\n"));
+        // the stated collections are in the hash, values included
+        let filed = |line: &str| ProgramSource::new("t", "v1", &format!("{TOOL}{line}\n"));
+        let tagged = filed("__any_collections__ = {\"connector\": {}}");
+        let hidden =
+            filed("__any_collections__ = {\"connector\": {}, \"any_ui\": {\"hidden\": True}}");
         assert_ne!(p.fingerprint(), tagged.fingerprint());
-        assert_ne!(tagged.fingerprint(), retagged.fingerprint());
+        assert_ne!(tagged.fingerprint(), hidden.fingerprint());
     }
 
     #[test]
@@ -1945,55 +2128,166 @@ mod tests {
     }
 
     #[test]
-    fn declared_category_parse_validate_and_deploy_as_a_property() {
-        // ADR-010 §4: one lowercase word, double or single quotes, a
-        // trailing comment tolerated; "" when undeclared
-        let cat = |code: &str| declared_category(code).unwrap();
-        assert_eq!(cat(PROG), None);
+    fn declared_collections_parse_and_validate() {
+        // ADR-010 §4a: a JSON object literal, True/False as booleans, a
+        // trailing comment tolerated; `{}` when undeclared
+        let got = |code: &str| declared_collections(code).unwrap();
+        assert_eq!(got(PROG), json!({}));
         assert_eq!(
-            cat("__any_category__ = \"plugin\"\n"),
-            Some("plugin".into())
+            got("__any_collections__ = {\"plugin\": {\"name\": \"brain\"}}  # why\n"),
+            json!({"plugin": {"name": "brain"}})
         );
         assert_eq!(
-            cat("__any_category__ = 'connector-x_1'  # why\n"),
-            Some("connector-x_1".into())
+            got("__any_collections__ = {\"connector\": {}, \"any_ui\": {\"hidden\": True}}\n"),
+            json!({"connector": {}, "any_ui": {"hidden": true}})
         );
-        let err = |code: &str| declared_category(code).unwrap_err().to_string();
-        assert!(err("__any_category__ = plugin\n").contains("quoted word"));
-        assert!(err("__any_category__ = \"Plug In\"\n").contains("one lowercase word"));
-        assert!(err("__any_category__ = \"\"\n").contains("one lowercase word"));
-        assert!(err("__any_category__ \"plugin\"\n").contains("assigned"));
-        assert!(err(&format!("__any_category__ = \"{}\"\n", "a".repeat(33))).contains("at most"));
+        // the literal may span lines, and a word inside a string is text
+        assert_eq!(
+            got("__any_collections__ = {\n    \"plugin\": {\"name\": \"True\"}\n}\n"),
+            json!({"plugin": {"name": "True"}})
+        );
 
-        // deploy refuses a bad declaration before any write, and stamps a
-        // good one as the `category` property — "" once it is removed
+        let err = |code: &str| declared_collections(code).unwrap_err().to_string();
+        assert!(err("__any_collections__ \"x\"\n").contains("assigned"));
+        assert!(err("__any_collections__ = {'connector': {}}\n").contains("JSON object literal"));
+        assert!(err("__any_collections__ = [\"connector\"]\n").contains("must be an object"));
+        assert!(err("__any_collections__ = {\"connector\": {}\n").contains("never closes"));
+        assert!(err("__any_collections__ = {\"tool\": {}}\n").contains("not a program collection"));
+        assert!(err("__any_collections__ = {\"connector\": True}\n").contains("takes an object"));
+        assert!(err("__any_collections__ = {\"connector\": {\"x\": 1}}\n").contains("it has none"));
+        assert!(
+            err("__any_collections__ = {\"any_ui\": {\"shown\": True}}\n")
+                .contains("it has hidden")
+        );
+        assert!(
+            err("__any_collections__ = {\"any_ui\": {\"hidden\": \"yes\"}}\n")
+                .contains("takes a boolean")
+        );
+        assert!(
+            err("__any_collections__ = {\"plugin\": {\"name\": 1}}\n").contains("takes a string")
+        );
+        assert!(
+            err("__any_collections__ = {\"connector\": {}, \"plugin\": {\"name\": \"b\"}}\n")
+                .contains("not both")
+        );
+        // the replaced marker is refused, with the new line named
+        assert!(err("__any_category__ = \"plugin\"\n").contains("__any_collections__"));
+    }
+
+    /// The row of program `t` and what it holds in the program
+    /// collections of the space.
+    fn filed(c: &Client, space: &str) -> Value {
+        let s = schema(c, space);
+        let rows = c
+            .query_objects(space, &json!({"filter": {s.path("name"): "t"}}))
+            .unwrap();
+        ProgramCollections::lookup(c, space).unwrap().read(&rows[0])
+    }
+
+    fn with_line(line: &str) -> ProgramSource {
+        ProgramSource::new("t", "v1", &format!("{TOOL}{line}\n"))
+    }
+
+    #[test]
+    fn deploy_files_a_program_under_its_collections() {
         let c = client();
         let d = Deployer::new(&c, "agent");
-        let bad = ProgramSource::new("t", "v1", "__any_category__ = \"Plug In\"\n");
+        // a refused declaration writes nothing, not even the store
+        let bad = with_line("__any_collections__ = {\"tool\": {}}");
         assert!(d.deploy_one(&bad).unwrap_err().to_string().contains("t@v1"));
-        // validation runs before the schema ensure: a refused declaration
-        // writes nothing, not even the store
         assert!(ProgramSchema::lookup(&c, "agent").unwrap().is_none());
-        let tagged =
-            ProgramSource::new("t", "v1", &format!("{TOOL}__any_category__ = \"plugin\"\n"));
-        assert_eq!(d.deploy_one(&tagged).unwrap(), "created");
-        assert_eq!(d.deploy_one(&tagged).unwrap(), "unchanged");
-        let s = schema(&c, "agent");
-        assert!(
-            s.category_prop().is_some(),
-            "ensure declares the optional property"
+
+        // a program that names nothing leaves the space without the set
+        assert_eq!(d.deploy_one(&with_line("")).unwrap(), "created");
+        assert_eq!(
+            ProgramCollections::lookup(&c, "agent").unwrap(),
+            ProgramCollections::default()
         );
+
+        // naming a collection ensures it (and only it), files the
+        // program and writes the value
+        let brain = with_line("__any_collections__ = {\"plugin\": {\"name\": \"brain\"}}");
+        assert_eq!(d.deploy_one(&brain).unwrap(), "updated");
+        assert_eq!(d.deploy_one(&brain).unwrap(), "unchanged");
+        assert_eq!(filed(&c, "agent"), json!({"plugin": {"name": "brain"}}));
+        let colls = ProgramCollections::lookup(&c, "agent").unwrap();
+        assert!(colls.get("plugin").is_some());
+        assert!(colls.get("connector").is_none() && colls.get("any_ui").is_none());
+        // a fresh deployer reads the same state: the gate is in the space
+        assert_eq!(
+            Deployer::new(&c, "agent").deploy_one(&brain).unwrap(),
+            "unchanged"
+        );
+
+        // the source moves the program: unfiled from `plugin`, filed
+        // under `connector` and `any_ui`
+        let conn =
+            with_line("__any_collections__ = {\"connector\": {}, \"any_ui\": {\"hidden\": True}}");
+        assert_eq!(d.deploy_one(&conn).unwrap(), "updated");
+        assert_eq!(
+            filed(&c, "agent"),
+            json!({"connector": {}, "any_ui": {"hidden": true}})
+        );
+        assert_eq!(d.deploy_one(&conn).unwrap(), "unchanged");
+
+        // a value the source no longer states is cleared, the filing stays
+        let shown = with_line("__any_collections__ = {\"connector\": {}, \"any_ui\": {}}");
+        assert_eq!(d.deploy_one(&shown).unwrap(), "updated");
+        assert_eq!(filed(&c, "agent"), json!({"connector": {}, "any_ui": {}}));
+
+        // no line: unfiled from every collection of the set
+        assert_eq!(d.deploy_one(&with_line("")).unwrap(), "updated");
+        assert_eq!(filed(&c, "agent"), json!({}));
+        assert_eq!(d.deploy_one(&with_line("")).unwrap(), "unchanged");
+    }
+
+    #[test]
+    fn deploy_restores_a_membership_changed_by_hand() {
+        // the source is the truth (ADR-010 §4a): a row that differs
+        // from it is written again
+        let c = client();
+        let d = Deployer::new(&c, "agent");
+        let conn = with_line("__any_collections__ = {\"connector\": {}}");
+        assert_eq!(d.deploy_one(&conn).unwrap(), "created");
+        let colls = ProgramCollections::lookup(&c, "agent").unwrap();
+        let cid = colls.get("connector").unwrap().id.clone();
+        c.file_object("agent", "obj1", &cid, false).unwrap();
+        assert_eq!(filed(&c, "agent"), json!({}));
+        assert_eq!(d.deploy_one(&conn).unwrap(), "updated");
+        assert_eq!(filed(&c, "agent"), json!({"connector": {}}));
+        // a collection outside the set is not the writer's: it stays
+        let own = c
+            .create_collection("agent", &json!({"name": "Mine", "xKey": "mine"}))
+            .unwrap()["collectionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        c.file_object("agent", "obj1", &own, true).unwrap();
+        assert_eq!(d.deploy_one(&with_line("")).unwrap(), "updated");
+        let s = schema(&c, "agent");
         let rows = c
             .query_objects("agent", &json!({"filter": {s.path("name"): "t"}}))
             .unwrap();
-        assert_eq!(s.read(&rows[0])["category"], json!("plugin"));
-        assert_eq!(s.read(&rows[0])["any_tool"], json!(true));
-        let plain = ProgramSource::new("t", "v1", TOOL);
-        assert_eq!(d.deploy_one(&plain).unwrap(), "updated");
-        let rows = c
-            .query_objects("agent", &json!({"filter": {s.path("name"): "t"}}))
+        assert_eq!(rows[0]["any"]["collections"], json!([own]));
+    }
+
+    #[test]
+    fn deploy_refuses_a_collection_handle_that_a_type_holds() {
+        let c = client();
+        c.create_type("agent", &json!({"name": "Connector", "xKey": "connector"}))
             .unwrap();
-        assert_eq!(s.read(&rows[0])["category"], json!(""));
+        let d = Deployer::new(&c, "agent");
+        let e = d
+            .deploy_one(&with_line("__any_collections__ = {\"connector\": {}}"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("held by the type"), "{e}");
+        // refused before the program is written
+        let s = schema(&c, "agent");
+        assert!(c
+            .query_objects("agent", &json!({"filter": {s.path("name"): "t"}}))
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -2221,6 +2515,31 @@ mod tests {
         for entry in std::fs::read_dir(&repos).unwrap() {
             let dir = entry.unwrap().path().join(OAUTH_CLIENTS_DIR);
             assert!(!dir.exists(), "{} must not be in git", dir.display());
+        }
+    }
+
+    #[test]
+    fn every_connectors_repo_program_is_a_connector_or_a_plugin() {
+        // ADR-010 §4a: the connectors repo labels each program, so a
+        // client can list the connectors and nothing else
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../repos/_connectors/programs");
+        let programs = load_programs(&dir).unwrap();
+        assert!(programs.len() > 10, "found {}", programs.len());
+        for p in programs {
+            let named =
+                declared_collections(&p.code).unwrap_or_else(|e| panic!("{}: {e}", p.spec()));
+            assert!(
+                KIND_XKEYS.iter().any(|k| named.get(*k).is_some()),
+                "{} names neither `connector` nor `plugin`",
+                p.spec()
+            );
+            // the brain is the one plugin of the repo (ADR-033 §1.1)
+            assert_eq!(
+                p.name.starts_with("brain"),
+                named["plugin"]["name"] == "brain",
+                "{}",
+                p.spec()
+            );
         }
     }
 
