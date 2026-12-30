@@ -363,7 +363,8 @@ def create(space, name, source, description, icon, title=None, state=None, readm
     app is for, its screens, its main flows, and where its data lives.
     `readme` is the text for the user. `icon`: `{"glyph": "<Lucide icon
     name>"}`; `{"emoji": "🌱"}` or `{"picture": "<any://f/… link>"}`
-    only when the user asks for one.
+    only when the user asks for one. A new mini app is not in the
+    sidebar: `show_in_sidebar` puts it there.
 
     Writing an app: the iframe preloads `React`, `ReactDOM`, and
     `useAnytypeState(initial)` — the persistent `React.useState` (it
@@ -603,6 +604,28 @@ def list(space):  # noqa: A001 - the tool surface name (ADR-008 §6)
         out.append({"id": row["id"], "name": slug or _any(row).get("name"),
                     **_card(_any(row), _text(rec.get("source")), rec.get("descriptionFor"))})
     return sorted([a for a in out if a["name"]], key=lambda a: a["name"])
+
+
+@span(kind="mutator", label="Changing {name} in the sidebar")  # noqa: F821 - guest global
+def show_in_sidebar(space, name, show=True):
+    """Put a mini app in the space's sidebar, or hide it (`show=False`).
+
+    → {ok, id, name, shown, pos}. Do it when the user asked for an app.
+    A new entry goes after the last visible one; an entry the user
+    moved keeps its place (`pos`). Hiding keeps the mini app and its
+    state. Works in every space.
+    """
+    c = _client()
+    app = _find(c, space, name)
+    if not app:
+        return _missing(c, space, name)
+    if "bin" in (app["any"].get("collections") or []):
+        return {"ok": False, "error": f"mini app '{name}' is in the bin: "
+                                      "restore(space, id) from any@v1 first",
+                "id": app["id"]}
+    entry = c._show_in_sidebar(space, app["id"], bool(show))
+    return {"ok": True, "id": app["id"], "name": name,
+            "shown": not entry["hidden"], "pos": entry["pos"]}
 
 
 @span(kind="mutator")  # noqa: F821 - guest global

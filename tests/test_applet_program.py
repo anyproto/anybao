@@ -398,3 +398,47 @@ def test_a_failed_source_write_never_leaves_an_undescribed_source_fresh(world):
         ma.update(SID, "timer", source="<div>v2</div>", description=DESC2)
     srv.fail = None
     assert "v1" in ma.get(SID, "timer")["source"]
+
+
+def test_show_in_sidebar_places_hides_and_never_unfiles(world):
+    srv, ma, any_ = world
+    srv.add("Notebook", xkey="page", collections=["miniapp"])
+    srv.objects[next(iter(srv.objects))]["miniapp"] = {"pos": "a4"}
+    hidden = srv.add("Old", xkey="page", collections=["miniapp"])
+    srv.objects[hidden]["miniapp"] = {"pos": "z", "hidden": True}
+    oid = make(ma, title="Timer")
+    assert ma.show_in_sidebar(SID, "timer") == {
+        "ok": True, "id": oid, "name": "timer", "shown": True, "pos": "a5"}
+    row = srv.objects[oid]
+    assert row["any"]["collections"] == ["miniapp"]
+    assert row["miniapp"] == {"pos": "a5", "hidden": False}      # no bundle
+    assert [(r["name"], r["kind"], r["pinned"]) for r in any_.list_apps(SID)] == [
+        ("Notebook", "pinned", True), ("Timer", "applet", True), ("Old", "pinned", True)]
+    # the user moved it: hiding and showing keep the place and the filing
+    row["miniapp"]["pos"] = "a1"
+    assert ma.show_in_sidebar(SID, "timer", show=False)["shown"] is False
+    assert row["miniapp"] == {"pos": "a1", "hidden": True}
+    assert ma.show_in_sidebar(SID, "timer")["pos"] == "a1"
+    assert row["miniapp"]["hidden"] is False and row["any"]["collections"] == ["miniapp"]
+    # absent, and in the bin
+    assert ma.show_in_sidebar(SID, "nope")["ok"] is False
+    row["any"]["collections"].append("bin")
+    assert "in the bin" in ma.show_in_sidebar(SID, "timer")["error"]
+
+
+def test_describe_app_answers_for_an_applet(world):
+    srv, ma, any_ = world
+    oid = make(ma, title="Kitchen timer")
+    want = {"name": "Kitchen timer", "kind": "applet", "rootId": oid, "description": DESC,
+            "guide": "", "descriptionStale": False}
+    # out of the sidebar: by name (the slug), title, id or link
+    for app in ("timer", "kitchen timer", oid, f"any://o/{SID}/{oid}"):
+        assert any_.describe_app(SID, app) == want, app
+    ma.show_in_sidebar(SID, "timer")
+    ma.edit(SID, "timer", "v1", "v2")
+    want["descriptionStale"] = True
+    for app in (oid, "Kitchen timer", oid[7:17], "timer"):
+        assert any_.describe_app(SID, app) == want, app
+    assert any_.describe_app(SID, "wiki")["guide"] == "# Wiki"
+    with pytest.raises(Exception, match="app.not_found"):
+        any_.describe_app(SID, "nope")

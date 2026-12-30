@@ -5930,6 +5930,30 @@ class _Client:
         self._call("post", f"/v1/spaces/{space}/properties/{root_id}/set/{_MINIAPP}",
                    {"patch": patch})
 
+    @staticmethod
+    def _last_pos(sidebar):
+        """The `miniapp.pos` of the last VISIBLE entry ("" = none): a new
+        entry goes after it, as the UI places it.
+        """
+        return max(((r.get(_MINIAPP) or {}).get("pos") or "" for r in sidebar
+                    if not (r.get(_MINIAPP) or {}).get("hidden")), default="")
+
+    def _show_in_sidebar(self, space, object_id, show):
+        """An object with no bundle in the sidebar (ADR-008 §6): file it
+        under `miniapp`, position it when it has no position, and set
+        `hidden`. Never unfiles. → {pos, hidden}.
+        """
+        sidebar = self._sidebar_rows(space)
+        row = next((r for r in sidebar if r.get("id") == object_id), None)
+        if row is None:
+            self.add_to_collection(space, object_id, _MINIAPP)
+        pos = ((row or {}).get(_MINIAPP) or {}).get("pos")
+        patch = {"hidden": not show}
+        if not (isinstance(pos, str) and pos):
+            pos = patch["pos"] = _lexid_after(self._last_pos(sidebar))
+        self._set_miniapp(space, object_id, patch)
+        return {"pos": pos, "hidden": patch["hidden"]}
+
     def _place_apps(self, space, usecase_row, rows, show):
         """After a setup, what any-ui's `turnSpaceAppOn` does next: every
         sidebar root the reply names and that has no `miniapp.pos` gets
@@ -5945,9 +5969,7 @@ class _Client:
         except AnyError:
             return
         by_root = {r.get("id"): r for r in sidebar if r.get("id")}
-        # after the last VISIBLE entry, as the UI places it
-        last = max(((r.get(_MINIAPP) or {}).get("pos") or "" for r in sidebar
-                    if not (r.get(_MINIAPP) or {}).get("hidden")), default="")
+        last = self._last_pos(sidebar)
         wanted = {usecase_row.get("id"), *(usecase_row.get("requires") or [])}
         for row in rows:
             root = by_root.get(row.get("rootId"))
@@ -7006,6 +7028,11 @@ def _remove_dataset_index(spaceConfig, type_key, dataset_def_id, index_def_id):
     """
     return _c().remove_dataset_index(_space(spaceConfig), type_key, dataset_def_id,
                                      index_def_id)
+
+
+# `_`-private (hidden from the tool inventory): applet@v1's sidebar entry
+def _show_in_sidebar(spaceConfig, object_id, show):
+    return _c()._show_in_sidebar(_space(spaceConfig), object_id, show)
 
 
 # `_`-private (hidden from the tool inventory): progress@v1's transport
