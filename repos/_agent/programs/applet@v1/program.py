@@ -462,30 +462,36 @@ def create(space, name, source, description, icon, title=None, state=None, readm
     Writing one: no JSX, no build step, no external scripts. A mount
     div plus one inline script, `var h = React.createElement`, render
     with `ReactDOM.createRoot(document.getElementById("app")).render(h(App))`.
-    `React`, `ReactDOM`, `useAnytypeState` and `window.any` are
-    preloaded. Leave their script tags out: every source write strips
-    your copies and prepends the four in load order (`warnings`).
-    The frame has no network at all: a source that uses fetch,
-    XMLHttpRequest, WebSocket, EventSource or sendBeacon is refused.
-    It blocks forms too: no `<form>` or onSubmit (refused); a button
-    with onClick, and onKeyDown for Enter.
+    `React`, `ReactDOM`, the hooks and `window.any` are preloaded:
+    leave their script tags out (a source write puts the four in order).
+    The frame has no network: a source that uses fetch, XMLHttpRequest,
+    WebSocket, EventSource or sendBeacon is refused. So is a `<form>`
+    or onSubmit: use a button with onClick, and onKeyDown for Enter.
     Look, theme colours, sidebar: `get_skill("miniappStyles")` first.
 
     Where data goes:
     - `useAnytypeState(initial)`, a `React.useState` that survives a
       reload (the `state` field): small UI state only.
     - `any.data`: the mini app's own records, seen nowhere else.
-    - `any.objects`: real objects. Anything the user should see
-      elsewhere (tasks, contacts, notes) goes here.
+    - `any.objects`: real objects, for anything the user should see
+      elsewhere (tasks, contacts, notes).
 
-    `window.any` works in the space the mini app is in, with the rights
-    of the person who runs it. Each call returns a promise; none names
-    a space.
+    Show data with a hook by default: the list stays current with no
+    reload.
+    - useAnyQuery(query) (objects), useAnyData(query) (own records)
+      → {rows, hasNext, loading, error}; null = no query yet
+    - outside React: any.objects.subscribe(query, onPage, onError?),
+      any.data.subscribe(…) → stop(); onPage gets the whole page
+    At most 16 open (`too_many`). `query` below: a one-off read, same
+    argument.
+
+    `window.any` has the rights of the person who runs the mini app.
+    Each call returns a promise; none names a space.
     - any.types.list(), any.collections.list()
       → [{id, handle, name, description?}]
     - any.objects.query({type?, collection?, include?, filter?, sort?,
-      limit?}) → {objects: [row], hasNext}; type or collection is
-      required, `include` names more owners whose properties to read
+      limit?}) → {objects: [row], hasNext}; needs type or collection;
+      `include`: more owners whose properties to read
     - any.objects.get(id) → row
     - any.objects.create({type, name?, description?, icon?,
       collections?, properties?}), any.objects.update(id, {name?,
@@ -496,23 +502,21 @@ def create(space, name, source, description, icon, title=None, state=None, readm
     - any.records.modify(objectId, dataset, [{id, set?, unset?,
       create?}]) → {ids}
     - any.data.query({filter?, sort?, limit?}) → {records, hasNext}
-    - any.data.set(id, {field: value}) (you pick the id; null clears,
-      other fields stay), any.data.remove(id) → {id}; a removed id
-      cannot be used again
-    - any.open(id) → {id}: shows the object in the client
+    - any.data.set(id, {field: value}) (your id; null clears, other
+      fields stay), any.data.remove(id) (burns the id) → {id}
+    - any.open(id): shows the object in the client
     row: {id, type, collections, name, description?, icon?, createdAt?,
     modifiedAt?, author?, modifiedBy?, properties}.
-    properties: {<type or collection handle>: {<property>: value}}, in
-    a row and in a write; null clears a value.
-    A time is {"$date": "2026-01-31T09:00:00Z"} everywhere.
+    properties, read and write: {<type or collection handle>:
+    {<property>: value}}; null clears.
+    A time is {"$date": "2026-01-31T09:00:00Z"}.
     filter: {"task.status": {"$in": ["todo"]}, "name": {"$regex": "^A"}}
     — mongo operators, $and/$or/$nor; a path is a row field or
     <owner>.<property>, in records and data a field name. sort:
     ["-createdAt"], up to 4; limit: 1 to 200, default 50.
     A refused call rejects with an Error; show its `code` in words:
-    `forbidden` (this person may not, or never allowed), `not_found`,
-    `unavailable` (not on this device yet: offer a retry),
-    `invalid_params` (your bug).
+    `forbidden`, `not_found`, `unavailable` (not on this device yet:
+    offer a retry), `invalid_params` (your bug).
     """
     if not name or not isinstance(name, str):
         return {"ok": False, "error": "name is required"}
