@@ -1,23 +1,27 @@
 # Skill: miniappData
 
-Data in a custom mini app: value shapes, settings, live views, limits. Read this before you write one that reads or writes data.
+Data in a custom mini app: value shapes, settings, live views, limits. Read it before you write one with data.
 
 ## Shared, personal, per window
-- Shared and live: `useAnytypeState` (ONE small value: call it once) and `any.data`. The last write wins: a list
-  several people edit goes in `any.data`, one record per item.
+- Shared and live: `useAnytypeState` (ONE small value: call it once)
+  and `any.data`. The last write wins: a list several people edit is one
+  `any.data` record per item.
 - A person's settings (start screen, filters, sort): one `any.data`
-  record, id `me-<person id>`. Every member can read it: settings
-  only, nothing private. Save on a choice, not on each key.
+  record, id `me-<person id>`. Every member can read it: nothing
+  private. Read once, at open; then each window
+  keeps its own. Save every choice, also an unchanged one.
 - Drafts, a selection: `React.useState`.
 ```js
-function useMySettings(initial) { // var [mine, save] = useMySettings({view: "list"})
-  var [me, setMe] = React.useState(null), [local, setLocal] = React.useState({});
-  React.useEffect(() => { any.me.get().then(setMe, fail); }, []);
-  var saved = useAnyData(me && {filter: {id: "me-" + me.id}}).rows[0];
-  return [{...initial, ...saved, ...local}, fields => {
-    setLocal(l => ({...l, ...fields})); // `canEdit: false`: only this
+function useMySettings(initial) { // → [mine, save]
+  var [mine, setMine] = React.useState(null); // null: loading, render nothing
+  React.useEffect(() => {
+    any.me.get().then(m => any.data.query({filter: {id: "me-" + m.id}})).then(
+      r => setMine({...initial, ...r.records[0]}), e => { fail(e); setMine(initial); });
+  }, []);
+  return [mine, fields => {
+    setMine(old => ({...old, ...fields})); // `canEdit: false`: only this
     any.me.get().then(m => any.data.set("me-" + m.id, fields))
-      .catch(e => { if (e.code !== "forbidden") fail(e); });
+      .catch(e => e.code === "forbidden" || fail(e));
   }];
 }
 ```
@@ -26,7 +30,7 @@ function useMySettings(initial) { // var [mine, save] = useMySettings({view: "li
 ## Values
 Read keys and options, never guess (`fail` shows `error.code`):
 ```js
-// once → [{key, name, format, multiple?, options?, targets?, writable}]
+// → [{key, name, format, multiple?, options?, targets?, writable}]
 any.properties.list("task").then(setProps, fail);
 var p = props.find(p => p.key === "status"), v = (row.properties.task || {}).status || [];
 h("select", {value: v[0] || "", onChange: e => any.objects.update(row.id,
