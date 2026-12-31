@@ -1,21 +1,33 @@
 # Skill: miniappData
 
-Data in a custom mini app: value shapes, live views, paging, limits, what it cannot do. Read this before you write one that reads or writes objects.
+Data in a custom mini app: value shapes, settings, live views, limits. Read this before you write one that reads or writes data.
 
-## Shared or per window
-- Shared and live: `useAnytypeState` (ONE value per mini app: call it
-  once, keep it small) and `any.data`. All who have it open see a
-  change at once. The last write wins: a list several people edit goes
-  in `any.data`, one record per item.
-- View state (screen, filter, draft, selection): `React.useState`; a
-  reload resets it. Nothing can be saved per person.
+## Shared, personal, per window
+- Shared and live: `useAnytypeState` (ONE small value: call it once) and `any.data`. The last write wins: a list
+  several people edit goes in `any.data`, one record per item.
+- A person's settings (start screen, filters, sort): one `any.data`
+  record, id `me-<person id>`. Every member can read it: settings
+  only, nothing private. Save on a choice, not on each key.
+- Drafts, a selection: `React.useState`.
+```js
+function useMySettings(initial) { // var [mine, save] = useMySettings({view: "list"})
+  var [me, setMe] = React.useState(null), [local, setLocal] = React.useState({});
+  React.useEffect(() => { any.me.get().then(setMe, fail); }, []);
+  var saved = useAnyData(me && {filter: {id: "me-" + me.id}}).rows[0];
+  return [{...initial, ...saved, ...local}, fields => {
+    setLocal(l => ({...l, ...fields})); // `canEdit: false`: only this
+    any.me.get().then(m => any.data.set("me-" + m.id, fields))
+      .catch(e => { if (e.code !== "forbidden") fail(e); });
+  }];
+}
+```
+  Leave them out of lists: `{filter: {id: {"$not": {"$regex": "^me-"}}}}`.
 
 ## Values
-Read keys and options, never guess them:
+Read keys and options, never guess (`fail` shows `error.code`):
 ```js
-// once, in an effect → [{key, name, format, multiple?, options?, targets?, writable}]
+// once → [{key, name, format, multiple?, options?, targets?, writable}]
 any.properties.list("task").then(setProps, fail);
-// props is loaded; row is an object
 var p = props.find(p => p.key === "status"), v = (row.properties.task || {}).status || [];
 h("select", {value: v[0] || "", onChange: e => any.objects.update(row.id,
   {properties: {task: {status: e.target.value ? [e.target.value] : null}}}).catch(fail)},
@@ -27,19 +39,17 @@ h("select", {value: v[0] || "", onChange: e => any.objects.update(row.id,
   replaces the whole list.
 - date: midnight UTC; show `v.$date.slice(0, 10)`, not local time.
 - `NaN`, a bad date, an unknown option, a link to no object:
-  `invalid_params`. Check typed input first.
-- An empty value is absent. An ascending sort puts those rows first.
+  `invalid_params`.
+- An empty value is absent; ascending, those rows sort first.
 - icon: one emoji.
 
-People: `author`, `modifiedBy`, a message's `creator` are person ids:
-```js
-any.me.get().then(setMe, fail); // {id, name, canEdit}: no canEdit, no edit controls
-any.members.list().then(ms => // [{id, name, active}]
-  setNames(Object.fromEntries(ms.map(m => [m.id, m.name]))), fail);
-```
+People: `author`, `modifiedBy`, a message's `creator` are person ids.
+`any.me.get()` → `{id, name, canEdit}`: no `canEdit`, no edit controls.
+`any.members.list()` → `[{id, name, active}]`: map id to name.
 
 ## Live
-Until `loading` ends, `rows` can be those of the previous query.
+A changed query gives `rows: []`, `loading: true` at once; if only
+`limit` grows ("Show more"), the current rows stay.
 Records of an object (chat, page blocks) have no subscribe: watch the
 object, read again when `modifiedAt` moves:
 ```js
@@ -50,23 +60,21 @@ React.useEffect(() => { if (chat) any.records.query(chat.id, "chat_messages",
 ```
 
 ## Limits
-- 16 subscriptions (`too_many`): one query, grouped in code, not one
-  per row. `include: ["contact"]` adds an owner's properties to rows.
+- 16 subscriptions (`too_many`): one query for all rows, not one each. `include: ["contact"]` adds an owner's properties to rows.
 - 200 rows a page, no offset or count: show "200+". After `last`, with
   sort `["-createdAt"]`: `{"$or": [{createdAt: {"$lt": last.createdAt}},
   {createdAt: last.createdAt, id: {"$gt": last.id}}]}`.
-- 200 calls in 10 s, reads too. Bulk writes: a few at a time, and wait:
+- 200 calls in 10 s, reads too. Bulk writes: 4 at a time, each in
+  `paced(() => …)`:
 ```js
-async function each(items, write) {
-  var queue = items.slice();
-  await Promise.all([1, 2, 3, 4].map(async () => {
-    while (queue.length) { var item = queue.shift();
-      for (;;) try { await write(item); break; } catch (e) {
-        if (e.code !== "rate_limited") throw e;
-        await new Promise(r => setTimeout(r, 2000)); } } }));
+async function paced(write) {
+  for (;;) try { return await write(); } catch (e) {
+    if (e.code !== "rate_limited") throw e;
+    await new Promise(r => setTimeout(r, 2000));
+  }
 }
 ```
-- A malformed id: `invalid_params`; an unknown one: `not_found`. `get`
+- Malformed id: `invalid_params`; unknown: `not_found`. `get`
   still answers for an object in the bin.
 
 It cannot, so do not promise it: file an existing object under a
