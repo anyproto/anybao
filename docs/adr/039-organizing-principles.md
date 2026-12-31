@@ -359,8 +359,8 @@ the server or any-ui asks the user first. `remove_from_collection`
 takes `keep_parent=True`: an object unfiled from a nested collection is
 filed under the nearest parent first (`keptIn`). `patch_collection`
 (a move out of a parent) and `delete_collection` count the objects whose
-values go out of view and refuse until the call repeats that number
-(`confirm=<n>`; `True` is refused). A new listed definition without a
+values go out of view and refuse until the call repeats the value the
+refusal names (each owner with its count; `True` is refused). A new listed definition without a
 description carries `descriptionMissing` in its result. The Main Context
 seed writes the five headings first, as a conditional write
 (`ifVersion`; `409 markdown.conflict` = already seeded, nothing
@@ -390,8 +390,18 @@ first copy of a heading always stays, a later copy that directly
 follows a copy is deleted, lines are never touched); the rule first
 implemented ("keep the copy that has lines") let two devices delete
 each other's copy. `remove_from_collection(…, keep_parent=False)`
-refuses while values under a parent would be hidden, and a confirm
-over several owners names each owner with its count.
+refuses while values under a parent would be hidden. The confirm value
+of a nesting guard names each owner with its count, also for one owner,
+so the same count under another owner is refused. Tried and reverted
+(2027-01): refusing a confirm whose refusal was made in the same user
+message. A refusal's value lives in the tool output, which does not
+reach the next message, so the run that carries the user's yes reads it
+again and was then blocked (0 of 3 on the un-nest scenario). A turn
+between refusal and write can only be forced where refusals outlive a
+run, in the runtime, not in any@v1. `delete_property`
+on the `<xKey>_old` leftover of `change_property_kind` counts only the
+objects with no value under the new property. `note_space_context`
+names an empty Purpose in its result (`purposeEmpty`).
 
 ## Evidence
 

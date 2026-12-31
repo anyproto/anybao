@@ -4668,12 +4668,12 @@ class _Client:
         if impact["hidden"] or impact["capped"]:
             # the value is the interlock, computed from the state NOW: True, a
             # guess, or the value of an earlier refusal after the state changed
-            # is no yes to THIS impact. One owner: its count. Several: every
-            # owner with its count, so the same total over other owners fails
+            # is no yes to THIS impact. Every owner with its count, so the
+            # same total over other owners fails; past the cap, the members read
             n = impact["n"]
-            if len(impact["hidden"]) > 1:
+            if impact["hidden"] and not impact["capped"]:
                 n = ",".join(f"{k}:{c}" for k, c in sorted(impact["hidden"].items()))
-            if isinstance(confirm, bool) or confirm != n:
+            if not self._interlock((fn, what, n), confirm, n):
                 raise ValueError(
                     f"{fn}: {what} would hide values — {self._impact_text(impact)}. "
                     "Nothing was changed. Tell the user exactly this first; after their "
@@ -4695,11 +4695,20 @@ class _Client:
         return [names.get(i) or i for i in prop_ids]
 
     @staticmethod
-    def _confirm_number(fn, what, n, confirm):
+    def _interlock(key, confirm, token):
+        """True when `confirm` repeats the value the refusal named. The yes
+        itself is the model's to wait for: a refusal's value does not survive
+        to the user's next message, so the confirming run reads it again, and
+        a rule against "refused and confirmed in one message" blocks every
+        honest yes (measured: 0 of 3 on the un-nest scenario; ADR-039).
+        """
+        return not isinstance(confirm, bool) and confirm == token
+
+    def _confirm_number(self, fn, what, n, confirm):
         """The interlock of a write that hides or loses filled values:
         refused until the call repeats the number it reported.
         """
-        if n and (isinstance(confirm, bool) or confirm != n):
+        if n and not self._interlock((fn, what, n), confirm, n):
             raise ValueError(
                 f"{fn}: {what}. Nothing was changed. Copy each filled value to a new "
                 "home or name it in the plan, tell the user exactly this, and after "
@@ -4759,7 +4768,7 @@ class _Client:
         parent's values; do not use unless the user asks for a nested
         collection by that word. A move out of a parent that would
         hide values is REFUSED with the counts; list them to the user,
-        and after their yes repeat the call with `confirm=<the number
+        and after their yes repeat the call with `confirm=<the value
         the refusal names>` (True is refused); the result then carries
         `warning`. A loop or too deep a chain errors
         (collection.cycle / collection.depth_exceeded).
@@ -5452,7 +5461,9 @@ class _Client:
         the owner — a type or a collection. One query counts the objects that
         hold a value there: when any does, the call is REFUSED with the count
         until it is repeated with `confirm=<that number>` (True is refused).
-        Returns {"contextPage"?, "orphanedValues"?}.
+        The `<xKey>_old` leftover of change_property_kind counts only the
+        objects with no value under the new property: once every value has
+        moved it deletes at once. Returns {"contextPage"?, "orphanedValues"?}.
         """
         tid = self._resolve_owner_or_raise(space, type_key)
         self._props_cache.pop((space, tid), None)
@@ -5462,7 +5473,16 @@ class _Client:
         rows = self._call("post", f"/v1/spaces/{space}/objects/query",
                           {"filter": {f"{tid}.{pid}": {"$exists": True}}, "limit": 1000}
                           ).get("records") or []
-        n = len([r for r in rows if isinstance(r, dict) and pid in self._filled(r.get(tid))])
+        # the `<xKey>_old` leftover of change_property_kind: a value whose
+        # object holds one under the new property too has moved, it is not lost
+        key = next((q.get("xKey") or "" for q in self._fetch_props(space, tid)
+                    if q.get("id") == pid), "")
+        twin = key.endswith("_old") and next(
+            (q.get("id") for q in self._fetch_props(space, tid)
+             if q.get("xKey") == key[:-4]), None)
+        n = len([r for r in rows if isinstance(r, dict)
+                 and pid in self._filled(r.get(tid))
+                 and not (twin and twin in self._filled(r.get(tid)))])
         self._confirm_number(
             "delete_property", f'{n}{"+" if len(rows) >= 1000 else ""} object(s) hold a '
             f'value in "{prop_key}"; deleting the property orphans those values for good',
@@ -5516,7 +5536,7 @@ class _Client:
         under it, and — nested, or with sub-collections — the parents
         they held through it. When values would be hidden the call is
         REFUSED with the counts; list them to the user, and after
-        their yes repeat it with `confirm=<the number the refusal
+        their yes repeat it with `confirm=<the value the refusal
         names>` (True is refused). An empty collection, or one whose
         members hold no values there, deletes at once. Returns
         {"contextPage"?, "warning"?}.
@@ -5625,7 +5645,8 @@ class _Client:
                         for o in self._closure([cid], parents)
                         if o != cid and o not in after and self._filled(rec.get(o))}
                 token = ",".join(f"{k}:{c}" for k, c in sorted(lost.items()))
-                if lost and confirm != token:
+                if lost and not self._interlock(
+                        ("remove_from_collection", object_id, cid, token), confirm, token):
                     raise ValueError(
                         f'remove_from_collection: with keep_parent=False the object leaves '
                         f'"{xkey(cid)}" and its parents, and its filled values there are '
@@ -5939,6 +5960,11 @@ class _Client:
         out = {"objectId": oid, "section": name, "changed": True}
         if made.get("created"):
             out["created"] = True
+        if idx and heads and not any(
+                (r.get("text") or "").strip()
+                for r in rows[heads[0] + 1:(heads[1] if len(heads) > 1 else len(rows))]):
+            out["purposeEmpty"] = ('add what this space is for, in one line: '
+                                   'c.note_space_context(space, "purpose", "<line>")')
         words = sum(len((r.get("text") or "").split()) for r in rows)
         target = None
         if replaces:

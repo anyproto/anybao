@@ -3749,14 +3749,14 @@ def test_remove_from_a_child_keeps_the_object_in_the_parent():
 def test_un_nesting_that_hides_values_needs_confirm():
     fx = _nested_fx(["bafyENT"])
     c = client(fx)
-    with pytest.raises(ValueError, match=r"would hide values.*1 from clients.*confirm=1 "):
+    with pytest.raises(ValueError, match=r"hide values.*1 from clients.*confirm='clients:1' "):
         c.patch_collection("s1", "enterprise", {"parent": None})
-    # the number is the interlock: True, or another number, is refused the same way
-    for bad in (True, 2, "yes"):
-        with pytest.raises(ValueError, match="confirm=1 "):
+    # the value is the interlock: True, a number, or another text is refused the same way
+    for bad in (True, 1, "yes"):
+        with pytest.raises(ValueError, match="confirm='clients:1' "):
             c.patch_collection("s1", "enterprise", {"parent": None}, confirm=bad)
     assert not [1 for v, _, _ in fx.calls if v == "PATCH"]
-    out = c.patch_collection("s1", "enterprise", {"parent": None}, confirm=1)
+    out = c.patch_collection("s1", "enterprise", {"parent": None}, confirm="clients:1")
     assert "1 from clients" in out["warning"] and "no longer shown" in out["warning"]
     assert ("PATCH", "/v1/spaces/s1/collections/bafyENT", {"parentId": ""}) in fx.calls
     # members leave the parent but hold no values there: done, with the warning
@@ -3778,9 +3778,9 @@ def test_deleting_a_nested_collection_needs_confirm_a_flat_one_does_not():
     with pytest.raises(ValueError, match="delete_collection.*would hide values"):
         c.delete_collection("s1", "enterprise")
     assert not [1 for v, _, _ in fx.calls if v == "DELETE"]
-    with pytest.raises(ValueError, match="confirm=1 "):
+    with pytest.raises(ValueError, match="confirm='clients:1' "):
         c.delete_collection("s1", "enterprise", confirm=True)
-    out = c.delete_collection("s1", "enterprise", confirm=1)
+    out = c.delete_collection("s1", "enterprise", confirm="clients:1")
     assert "1 from enterprise" in out["warning"] and "1 from clients" in out["warning"]
     # the parent of a child: its members through the child leave it
     fx = _nested_fx(["bafyENT"])
@@ -3792,9 +3792,9 @@ def test_deleting_a_nested_collection_needs_confirm_a_flat_one_does_not():
     assert out["warning"].startswith("objects left collections: 1 from invoices")
     # flat, members WITH values under it: refused until the number is repeated
     fx = _nested_fx(["bafyCL"])
-    with pytest.raises(ValueError, match='deleting "clients" would hide values.*confirm=1 '):
+    with pytest.raises(ValueError, match="deleting .clients. would hide.*confirm='clients:1' "):
         client(fx).delete_collection("s1", "clients")
-    assert client(fx).delete_collection("s1", "clients", confirm=1)["warning"]
+    assert client(fx).delete_collection("s1", "clients", confirm="clients:1")["warning"]
     # empty: nothing to say
     fx = wire(replies=_NEST)
     assert client(fx).delete_collection("s1", "invoices") == {}
@@ -3922,7 +3922,11 @@ def _line(i, pos, text, kind="list_item"):
 def test_note_space_context_adds_a_bullet_at_the_end_of_its_section():
     c, fx = _page_fx([_line("w1", "a3", "Books: what we read")])
     out = c.note_space_context("s1", "where", "- Films: what we watched")
+    # an empty Purpose is named in the result of a write to another section
+    assert 'note_space_context(space, "purpose"' in out.pop("purposeEmpty")
     assert out == {"objectId": "ctx1", "section": "where", "changed": True}
+    c1, _ = _page_fx([_line("p1", "a1", "Our reading", "paragraph")])
+    assert "purposeEmpty" not in c1.note_space_context("s1", "where", "Films: watched")
     v, path, body = fx.calls[-1]
     assert (v, path.rsplit("/", 1)[-1]) == ("POST", "blocks")
     assert body["type"] == "list_item" and body["text"] == "Films: what we watched"
@@ -4128,6 +4132,24 @@ def test_delete_property_refuses_while_objects_hold_a_value_in_it():
     assert client(fx2).delete_property("s1", "invoice", "due") == {}
 
 
+def test_delete_property_of_a_kind_change_leftover_counts_only_unmoved_values():
+    props = {"/bafyINV/properties": {"properties": [
+        {"id": "pNEW", "name": "Author", "xKey": "author", "kind": "array"},
+        {"id": "pOLD", "name": "Author", "xKey": "author_old", "kind": "string"}]}}
+    moved = [{"id": "o1", "bafyINV": {"pOLD": "Herbert", "pNEW": ["a1"]}},
+             {"id": "o2", "bafyINV": {"pOLD": "Gibson", "pNEW": ["a2"]}}]
+    # every value has a counterpart under the new property: nothing is lost, no refusal
+    fx = wire(replies={"/objects/query": {"records": moved}, **props, **_NEST})
+    assert client(fx).delete_property("s1", "invoice", "author_old") == {}
+    assert [1 for v, p, _ in fx.calls if v == "DELETE" and p.endswith("/pOLD")]
+    # one object's value has not moved: refused with that count
+    rows = [*moved, {"id": "o3", "bafyINV": {"pOLD": "Tolkien", "pNEW": []}}]
+    fx = wire(replies={"/objects/query": {"records": rows}, **props, **_NEST})
+    with pytest.raises(ValueError, match=r"1 object\(s\) hold a value.*confirm=1"):
+        client(fx).delete_property("s1", "invoice", "author_old")
+    assert not [1 for v, _, _ in fx.calls if v == "DELETE"]
+
+
 def test_note_space_context_refuses_a_line_that_takes_the_page_over_400_words():
     big = [_line(f"w{i}", f"a3{chr(65 + i)}", " ".join(["word"] * 49)) for i in range(8)]
     c, fx = _page_fx(big)
@@ -4161,7 +4183,9 @@ def test_confirm_binds_to_the_owners_it_was_announced_for():
         with pytest.raises(ValueError, match=r"confirm='a:2,b:1' \(exactly that text"):
             c._nesting_guard("s1", "delete_collection", "x", impact, bad)
     assert c._nesting_guard("s1", "delete_collection", "x", impact, "a:2,b:1")
+    # one owner: its name rides too, so the same count under another owner fails
     one = {"left": {"a": 2}, "hidden": {"a": 2}, "capped": False, "n": 2}
-    with pytest.raises(ValueError, match=r"confirm=2 \(that number"):
-        c._nesting_guard("s1", "delete_collection", "x", one, 3)
-    assert c._nesting_guard("s1", "delete_collection", "x", one, 2)
+    for bad in (2, "b:2"):
+        with pytest.raises(ValueError, match=r"confirm='a:2' \(exactly that text"):
+            c._nesting_guard("s1", "delete_collection", "x", one, bad)
+    assert c._nesting_guard("s1", "delete_collection", "x", one, "a:2")
