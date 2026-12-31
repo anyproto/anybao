@@ -104,3 +104,22 @@ def test_welcome_is_the_reference_first_message_not_a_system_skill():
     assert body.lstrip().startswith("# Skill: welcome")
     first = next(ln for ln in body.splitlines() if ln.strip() and not ln.startswith("#"))
     assert first.startswith("The reference first message")
+
+
+def test_miniapp_styles_teaches_the_client_sheet():
+    """The on-demand `miniappStyles` skill (ADR-008 §6): the default
+    look, the theme variables, the layout classes. `help(create)` of
+    applet@v1 names it, and its first sentence is the index line.
+    """
+    body = load_skills_dir(SKILLS_DIR)["miniappStyles"]
+    assert body.startswith("# Skill: miniappStyles\n")
+    for needle in ("any-app", "any-sidebar", "any-sidebar-item", "any-content", "any-header",
+                   'layout="app"', "aria-current", "--color-bg-default", "--color-fg-primary",
+                   "--color-fg-secondary", "--color-bg-border", "--color-accent-default"):
+        assert needle in body, f"miniappStyles.md lost {needle!r}"
+    assert "applet" not in body      # the user's word is "mini app"
+    first = " ".join(body.split("\n\n")[1].split())
+    assert first.startswith("The look of a custom mini app") and len(first) <= 200, len(first)
+    assert len(body) <= 3500         # one get_skill() shows it whole
+    program = SKILLS_DIR.parent / "programs" / "applet@v1" / "program.py"
+    assert 'get_skill("miniappStyles")' in program.read_text()

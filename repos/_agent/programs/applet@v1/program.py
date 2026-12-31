@@ -440,6 +440,7 @@ def create(space, name, source, description, icon, title=None, state=None, readm
     your copies and prepends the four in load order (`warnings`).
     The frame has no network at all: a source that uses fetch,
     XMLHttpRequest, WebSocket, EventSource or sendBeacon is refused.
+    Look, theme colours, sidebar: `get_skill("miniappStyles")` first.
 
     Where data goes:
     - `useAnytypeState(initial)`, a `React.useState` that survives a
