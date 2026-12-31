@@ -30,8 +30,7 @@ def test_missing_tags_are_prepended_in_load_order():
     src = '<div id="app"></div><script>render();</script>'
     out, warnings = guard(src)
     assert out == CANONICAL + src
-    assert warnings == ["auto-injected missing runtime script(s): "
-                        "react.js, react-dom.js, useAnytypeState.js, any.js"]
+    assert warnings is None      # the source the help prescribes
 
 
 def test_wrong_order_is_healed():
@@ -45,7 +44,14 @@ def test_wrong_order_is_healed():
     out, warnings = guard(src)
     assert out == CANONICAL + '<div id="app"></div>\n<script>render();</script>'
     assert warnings == ["moved runtime script tag(s) to canonical load "
-                        "order: react.js, react-dom.js, useAnytypeState.js, any.js"]
+                        "order: react.js, react-dom.js, useAnytypeState.js, any.js. "
+                        "Leave them out of the source: they are preloaded"]
+
+
+def test_leading_tags_in_order_gain_the_absent_one_silently():
+    # a source stored before a runtime script joined the list
+    src = CANONICAL.replace('<script src="./any.js"></script>\n', "") + "<p/>"
+    assert guard(src) == (CANONICAL + "<p/>", None)
 
 
 def test_canonical_source_is_untouched():
@@ -69,9 +75,8 @@ def test_only_the_four_owned_tags_are_touched():
                    + '<script src="https://cdn.example/lib.js"></script>\n'
                    + '<script>inline();</script>')
     assert warnings == [
-        "auto-injected missing runtime script(s): react-dom.js, "
-        "useAnytypeState.js, any.js",
-        "moved runtime script tag(s) to canonical load order: react.js"]
+        "moved runtime script tag(s) to canonical load order: react.js. "
+        "Leave them out of the source: they are preloaded"]
 
 
 def test_attributed_tags_are_stripped_too():
@@ -560,13 +565,12 @@ def test_a_source_write_marks_the_description_stale_and_a_description_clears_it(
         "ok": True, "id": ma.get(SID, "timer")["id"], "name": "timer"}
     got = ma.get(SID, "timer")
     assert got["description"] == DESC2 and got["descriptionStale"] is False
-    # update(source) warns too, next to the script-guard warnings
+    # update(source) warns too, and says nothing of the scripts it adds
     out = ma.update(SID, "timer", source="<div>v3</div>")
-    assert out["ok"] and out["warnings"][-1] == "description may be stale"
-    assert len(out["warnings"]) == 2
+    assert out["ok"] and out["warnings"] == ["description may be stale"]
     # source and description in one call; an edit takes one too
     out = ma.update(SID, "timer", source="<div>v4</div>", description=DESC)
-    assert "description may be stale" not in out["warnings"]
+    assert "warnings" not in out
     assert ma.get(SID, "timer")["descriptionStale"] is False
     assert "warnings" not in ma.edit(SID, "timer", "v4", "v5", description=DESC2)
     assert ma.get(SID, "timer")["descriptionStale"] is False
@@ -650,7 +654,7 @@ def test_a_failed_filing_still_reports_the_mini_app_as_created(world, step):
     srv.fail = step
     out = ma.create(SID, "timer", "<p/>", DESC, GLYPH)
     assert out["ok"] is True and out["shown"] is False and "pos" not in out
-    assert len(out["warnings"]) == 2      # after the script guard's own
+    assert len(out["warnings"]) == 1
     assert out["warnings"][-1].startswith("created, but not placed in the sidebar")
     assert "show_in_sidebar(space, 'timer')" in out["warnings"][-1]
     assert srv.records[out["id"]]["slug"] == "timer"

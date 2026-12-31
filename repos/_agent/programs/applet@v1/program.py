@@ -354,7 +354,9 @@ def _guard(html):
     the author's copies, prepend all four in load order. Presence-only
     injection let a wrong-ordered source (react-dom before react) pass
     untouched and break in every embed; only these four tags are ever
-    touched.
+    touched. A warning only for the author's own tags that moved: a
+    source without tags is the contract, and one whose tags already
+    lead in order only gains the absent ones.
     """
     stripped, found = html, []
     for name in _RUNTIME_SCRIPTS:
@@ -364,17 +366,11 @@ def _guard(html):
     inject = "".join(f'<script src="./{n}"></script>\n'
                      for n in _RUNTIME_SCRIPTS)
     out = inject + stripped
-    if out == html:
-        return html, None
-    warnings = []
-    missing = [n for n in _RUNTIME_SCRIPTS if n not in found]
-    if missing:
-        warnings.append(
-            "auto-injected missing runtime script(s): " + ", ".join(missing))
-    if found:
-        warnings.append("moved runtime script tag(s) to canonical load "
-                        "order: " + ", ".join(found))
-    return out, warnings
+    own = "".join(f'<script src="./{n}"></script>\n' for n in found)
+    if html == own + stripped:
+        return out, None
+    return out, ["moved runtime script tag(s) to canonical load order: "
+                 + ", ".join(found) + ". Leave them out of the source: they are preloaded"]
 
 
 def _network_error(html):
