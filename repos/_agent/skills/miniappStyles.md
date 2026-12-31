@@ -31,6 +31,7 @@ Use them as `var(--color-bg-default)`:
 | dividing line; control border | `--color-bg-border`; `--color-surface-border` |
 | hovered row; selected row | `--color-surface-hover`; `--color-surface-selected` |
 | accent | `--color-accent-default` |
+| danger: a delete button, an error text | `--color-danger-default` |
 | corner radius | `--radius-lg` |
 
 The rest follow the same naming: `--color-<group>-<role>`, `--radius-<size>`.
@@ -58,9 +59,21 @@ this skeleton: the frame fills the pane and each column scrolls alone.
 
 - `any-sidebar-item` goes on a `button` or an `a`; `aria-current="page"`
   marks the open one. Move it when the screen changes.
-- `any-header` is the title row, the first child of either column.
+- `any-header` is the title row, the first child of either column. It
+  scrolls with the column. To keep it in place in `any-content`:
+  `position: sticky; top: -16px; z-index: 1; background: var(--color-bg-default)`.
 - In React: `h("button", {className: "any-sidebar-item",
   "aria-current": open ? "page" : undefined}, "Today")`.
+
+The sidebar is 288px wide in every pane. For a narrow one, stack them:
+
+```css
+@media (max-width: 640px) {
+  .any-app { flex-direction: column; }
+  .any-sidebar { flex: none; max-block-size: 35vh; }
+  .any-content { min-block-size: 0; }
+}
+```
 
 A mini app with one screen needs no classes: give the root a padding of
 16px and leave `layout` out.

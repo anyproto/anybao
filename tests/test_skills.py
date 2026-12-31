@@ -115,7 +115,8 @@ def test_miniapp_styles_teaches_the_client_sheet():
     assert body.startswith("# Skill: miniappStyles\n")
     for needle in ("any-app", "any-sidebar", "any-sidebar-item", "any-content", "any-header",
                    'layout="app"', "aria-current", "--color-bg-default", "--color-fg-primary",
-                   "--color-fg-secondary", "--color-bg-border", "--color-accent-default"):
+                   "--color-fg-secondary", "--color-bg-border", "--color-accent-default",
+                   "--color-danger-default", "@media (max-width"):
         assert needle in body, f"miniappStyles.md lost {needle!r}"
     assert "applet" not in body      # the user's word is "mini app"
     first = " ".join(body.split("\n\n")[1].split())
