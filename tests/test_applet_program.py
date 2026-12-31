@@ -122,6 +122,8 @@ class Server:
 
     def __init__(self):
         self.types, self.datasets, self.objects, self.records = {}, {}, {}, {}
+        self.type_names = {}
+        self.declared = []   # the dataset keys of every part that was posted
         self.reads = []      # the projection of every record read (None = whole)
         self.fail = None     # a path suffix the server refuses
         self.n = 0
@@ -172,13 +174,18 @@ class Server:
             case ("post", "types"):
                 tid = self.new_id()
                 self.types[tid] = body["xKey"]
+                self.type_names[tid] = body["name"]
                 self.datasets[tid] = []
                 return {"typeId": tid}
             case ("get", "types", tid, "datasets"):
                 return {"datasets": self.datasets.get(tid, [])}
             case ("post", "types", tid, "parts"):
+                self.declared += [d["key"] for d in body["datasets"]]
                 self.datasets[tid] += [{**d, "id": "d1", "collection": f"{tid}_{d['key']}"}
                                        for d in body["datasets"]]
+                return {}
+            case ("post", "types", tid, "datasets", did, "fields"):
+                next(d for d in self.datasets[tid] if d["id"] == did)["fields"].append(body)
                 return {}
             case ("get", "types" | "collections", _, "properties"):
                 return {"properties": []}
@@ -293,6 +300,36 @@ def test_the_icon_contract_of_plain_objects_does_not_widen(world):
     _, _, any_ = world
     with pytest.raises(ValueError, match="emoji"):
         any_.create_object(SID, {"name": "x", "icon": GLYPH})
+
+
+def test_a_new_type_is_named_for_the_user_and_holds_private_data(world):
+    srv, ma, _ = world
+    make(ma)
+    [tid] = srv.types
+    assert srv.type_names[tid] == "Mini app"
+    data = next(d for d in srv.datasets[tid] if d["key"] == "data")
+    assert {k: v for k, v in data.items() if k not in ("id", "collection", "displayName")} == {
+        "key": "data", "idRule": "user", "deleteBy": "anyone", "dynamic": True, "fields": []}
+    make(ma, "second")
+    assert srv.declared == ["applet", "data"]
+
+
+@pytest.mark.parametrize("write", [
+    lambda ma: make(ma, "new"),
+    lambda ma: ma.update(SID, "old-app", source="<div>v2</div>"),
+    lambda ma: ma.edit(SID, "old-app", "v1", "v2")])
+def test_a_source_write_declares_data_on_a_type_that_lacks_it(world, write):
+    srv, ma, _ = world
+    srv.add("old-app", {"source": "<div>v1</div>"})
+    # no source write: the type stays as it is
+    ma.set_state(SID, "old-app", {"n": 1})
+    ma.update(SID, "old-app", readme="hi")
+    ma.list(SID)
+    assert srv.declared == []
+    write(ma)
+    assert srv.declared == ["data"] and len(srv.types) == 1
+    ma.update(SID, "old-app", source="<div>v3</div>")
+    assert srv.declared == ["data"]
 
 
 def test_a_title_equal_to_another_slug_never_takes_its_address(world):

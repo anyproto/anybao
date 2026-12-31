@@ -17,7 +17,9 @@ __any_tool__ = True  # agent-callable (ADR-010 §4)
 # §1, ADR-027 §2); content lives in its dataset `applet` (one part,
 # declared without a search mapping: HTML is code, never indexed),
 # single record "main", flat string fields; writes are per-field $set
-# ops — the key resolves to the app object's collection. Every
+# ops — the key resolves to the app object's collection. The type's
+# second dataset, `data`, holds the records the mini app itself keeps
+# (`any.data.*` in the frame); no function here reads it. Every
 # source write runs the runtime-script guard: author
 # copies of the react/react-dom/useAnytypeState tags are stripped and
 # all three are prepended in load order (they must precede the
@@ -37,9 +39,9 @@ _TYPE = "applet"
 _DATASET = "applet"
 _RECORD = "main"
 # hidden and bodiless: the source is a dataset record, not a body
-_TYPE_DECL = {"name": "Applet", "xKey": _TYPE, "hidden": True, "body": False}
+_TYPE_DECL = {"name": "Mini app", "xKey": _TYPE, "hidden": True, "body": False}
 _DATASET_DECL = {
-    "key": _DATASET, "displayName": "Applet",
+    "key": _DATASET, "displayName": "Mini app",
     "idRule": "user", "deleteBy": "anyone", "dynamic": True,
     "fields": [{"key": "source", "kind": "string", "mutableBy": "any"},
                {"key": "state", "kind": "string", "mutableBy": "any"},
@@ -47,7 +49,11 @@ _DATASET_DECL = {
                {"key": "slug", "kind": "string", "mutableBy": "any"},
                {"key": "sourceDigest", "kind": "string", "mutableBy": "any"},
                {"key": "descriptionFor", "kind": "string", "mutableBy": "any"}]}
+_DATA_DECL = {
+    "key": "data", "displayName": "Mini app data",
+    "idRule": "user", "deleteBy": "anyone", "dynamic": True, "fields": []}
 _ensured = set()
+_data_ensured = set()   # spaces whose type has the `data` dataset, this run
 _slugs = {}   # object id -> its slug; a slug never changes
 
 _DESCRIPTION_MIN = 40
@@ -109,7 +115,7 @@ def _has_store(c, space):
 
 
 def _ensure_store(c, space):
-    """Idempotently declare the `applet` type + dataset (cached per run,
+    """Idempotently declare the `applet` type + datasets (cached per run,
     keyed by the resolved space id — `space` may be a spaceConfig).
     """
     key = space if isinstance(space, str) else repr(space)
@@ -119,8 +125,19 @@ def _ensure_store(c, space):
     if sid not in _ensured:
         c.create_type(sid, _TYPE_DECL)
         c._create_dataset(sid, _TYPE, _DATASET_DECL)
+        _ensure_data(c, sid)
         _ensured.add(sid)
     _ensured.add(key)
+
+
+def _ensure_data(c, space):
+    """The `data` dataset on a type that lacks it: a source write to an
+    applet that exists goes through here too, once per run and space.
+    """
+    key = space if isinstance(space, str) else repr(space)
+    if key not in _data_ensured:
+        c._create_dataset(space, _TYPE, _DATA_DECL)
+        _data_ensured.add(key)
 
 
 def _any(row):
@@ -490,6 +507,8 @@ def _apply(c, space, app, fields, props, description):
     source = fields.get("source")
     if source is None and description is not None:
         source = _text(_record(c, space, app["id"], "source").get("source"))
+    if "source" in fields:
+        _ensure_data(c, space)   # the new source may use `any.data`
     if source is not None:
         digest = _digest(source)
         fields = {**fields, "sourceDigest": digest}
