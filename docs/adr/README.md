@@ -57,6 +57,10 @@ Accepted 2026-12-30: ADR-010 §4a (program collections: `connector`,
 `plugin` and `any_ui` replace the `category` property; the source
 states them, deploy and `programs@v1` file the program).
 
+Accepted 2026-12-31: ADR-008 §6 (Miniapps v2: a mini app reaches the
+data of its space through the client, `any.js`, the private `data`
+dataset, `layout`, the network guard).
+
 Accepted 2026-12-30: the Miniapps v2 amendments — ADR-008 §6 (an applet
 has a description for agents, a title, an icon and a place in the
 sidebar), ADR-010 §8 (`describe_app`, `kind` on `list_apps`, the app
