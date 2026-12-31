@@ -6,6 +6,10 @@ Data in a custom mini app: value shapes, settings, live views, limits, links. Re
 - Shared and live: `useAnytypeState` (ONE small value: call it once)
   and `any.data`. The last write wins: a list several people edit is one
   `any.data` record per item.
+- Render a shared value or a live row directly, never from a copy in
+  `React.useState`: the copy goes stale when another window writes, and
+  the next click writes the old value back. Only a draft being typed is
+  a copy; write it on blur, Enter or a button.
 - A person's settings (screen, filters): one `any.data` record, id
   `me-<person id>` (ids: 1-128 of `A-Za-z0-9._:-`; a removed one is
   burnt). Every member can read it: nothing private. Read once, at open;

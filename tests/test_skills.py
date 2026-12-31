@@ -140,7 +140,7 @@ def test_miniapp_data_teaches_values_live_views_and_limits():
                    "$gt", "any.open(id)", "useMySettings", "any.openLink(url)", "`cancelled`",
                    "any.objects.restore(id)", "{file: [", "unfile", "`A-Za-z0-9._:-`",
                    '"me-" + m.id', "forbidden",
-                   "Every member can read it", "Read once, at open",
+                   "Every member can read it", "Read once, at open", "never from a copy",
                    '{"$not": {"$regex": "^me-"}}'):
         assert needle in body, f"miniappData.md lost {needle!r}"
     assert "applet" not in body      # the user's word is "mini app"
