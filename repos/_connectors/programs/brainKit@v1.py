@@ -469,10 +469,21 @@ def mail_since(space, mailbox_id, cursor, limit, floor_ms=None, **filters):
 
 # --- one chat notice (ADR-033 §4.8) -------------------------------------------
 
-# brain notices post under the literal agent name, as remind@v1 does: the chat
-# watcher skips its own name, so a notice starts no chat turn and raises one
-# notification; the runtime exposes no configured name to guests (ADR-033 §1.6)
-AGENT_NAME = "bao"
+# brain notices post under the companion's configured display name
+# (`runtime.get("agent.name")`, fallback "Ally"; ADR-033 §1.6 / §4.8): the
+# chat watcher skips its own name, so a notice starts no chat turn and raises
+# one notification.
+AGENT_NAME = "Ally"
+
+
+def _agent_name():
+    try:
+        val = effect("runtime.get", {"key": "agent.name"}).get("value")  # noqa: F821 - guest global
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    except Exception:
+        pass
+    return AGENT_NAME
 
 
 def notice(space, text, attachments=None, counts=None):
@@ -481,7 +492,7 @@ def notice(space, text, attachments=None, counts=None):
     A failure is printed and counted in `counts["noticeFailed"]`, never
     raised: the records the notice announces are already written.
     """
-    body = {"text": text, "agent": {"name": AGENT_NAME, "done": True}}
+    body = {"text": text, "agent": {"name": _agent_name(), "done": True}}
     if attachments:
         body["attachments"] = attachments
     try:

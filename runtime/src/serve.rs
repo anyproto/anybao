@@ -2946,10 +2946,19 @@ fn boot_on_space(
         &chat_watch_id,
     );
     write_triggers(&client, &space, &anchor, &stores.triggers_ds, &boot_writes)?;
+    let boot_name = {
+        let stored = config_store.as_ref().and_then(|cs| {
+            crate::broker::ConfigStore::read(cs.as_ref(), crate::config::AGENT_DISPLAY_NAME_KEY)
+                .ok()
+                .flatten()
+        });
+        crate::config::resolve_display_name(stored.as_ref(), &cfg)
+    };
+    let boot_self_names = Watcher::default_self_names(&boot_name);
     let shared = Arc::new(Shared {
         device: Mutex::new(device),
         scheduler: Mutex::new(sched),
-        watcher: Mutex::new(Watcher::new(&cfg.agent_name)),
+        watcher: Mutex::new(Watcher::new(&boot_name)),
         backlog: Mutex::new(Vec::new()),
         event_sources: Mutex::new(BTreeMap::new()),
         chat_watch_id,
@@ -2982,6 +2991,7 @@ fn boot_on_space(
         status: Default::default(),
         activity: Default::default(),
         roster: Mutex::new(None),
+        self_names: Mutex::new(boot_self_names),
     });
 
     let mut threads = vec![
@@ -3149,6 +3159,10 @@ pub struct RunCtx {
     /// `resolve_sender` on age or on an unknown creator; None until
     /// the first successful read
     pub roster: Mutex<Option<(Instant, crate::triggers::Roster)>>,
+    /// Lowercased self-authored names observed by this serve (current display
+    /// name, legacy `"bao"`, default `"ally"`, and any prior names seen before
+    /// live renames; ADR-009 §8).
+    pub self_names: Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl RunCtx {
@@ -3307,6 +3321,28 @@ impl RunCtx {
         }
     }
 
+    /// The companion's live display name (ADR-006 §3): reads
+    /// `agent.display_name` through `config_store` (no cache), falling back
+    /// to an explicit CLI/`anybao.toml` `agent_name`, then `"Ally"`. Records
+    /// the resolved name in `self_names` so renames never self-trigger.
+    pub fn display_name(&self) -> String {
+        let stored = self.config_store.as_ref().and_then(|cs| {
+            crate::broker::ConfigStore::read(cs.as_ref(), crate::config::AGENT_DISPLAY_NAME_KEY)
+                .ok()
+                .flatten()
+        });
+        let name = crate::config::resolve_display_name(stored.as_ref(), &self.cfg);
+        self.self_names
+            .lock()
+            .unwrap()
+            .insert(name.to_ascii_lowercase());
+        name
+    }
+
+    pub fn self_names_snapshot(&self) -> std::collections::BTreeSet<String> {
+        self.self_names.lock().unwrap().clone()
+    }
+
     fn broker(&self, spec: &str, run_id: String) -> Broker {
         let mut writer = TraceWriter::new(json!({"id": run_id, "program": spec,
                                              "host": "rust"}));
@@ -3337,6 +3373,8 @@ impl RunCtx {
             .map(|s| s as Arc<dyn crate::broker::ConfigStore>);
         b.declared = Some(self.declared.clone() as Arc<dyn DeclaredCredentials>);
         b.runtime = self.runtime.clone();
+        b.runtime
+            .insert("agent.name".into(), Value::String(self.display_name()));
         b.presence = Some(self.status.clone());
         b.resolver = Some(Box::new(AnyModuleResolver::new(
             self.client.clone(),
@@ -3612,6 +3650,7 @@ fn post_credential_requests(ctx: &RunCtx, refs: &[String]) -> usize {
                 })
             });
         let unreviewed = r.starts_with(crate::broker::LOCAL_KEY_PREFIX);
+        let agent_name = ctx.display_name();
         let text = if unreviewed && status != "rejected" {
             // ADR-021 §8.2: the warning is in the TEXT (old clients render
             // only that); no program is named — a name would be the
@@ -3619,7 +3658,7 @@ fn post_credential_requests(ctx: &RunCtx, refs: &[String]) -> usize {
             format!(
                 "⚠ Code written by {} (reviewed by no one) asks for a credential: {label} \
                  (`{r}`). It will be sent only to {}.",
-                ctx.cfg.agent_name,
+                agent_name,
                 if hosts.is_empty() {
                     "nowhere".to_string()
                 } else {
@@ -3645,7 +3684,7 @@ fn post_credential_requests(ctx: &RunCtx, refs: &[String]) -> usize {
             format!("I need a credential to continue: {label} (`{r}`{used_for}).")
         };
         let marker = if setup_model { "&setup=model" } else { "" };
-        let mut agent = json!({"name": ctx.cfg.agent_name, "done": true});
+        let mut agent = json!({"name": agent_name, "done": true});
         if let Some(run) = row
             .and_then(|row| row.get("requestedBy"))
             .and_then(Value::as_str)
@@ -3752,11 +3791,12 @@ enum HostTurn<'a> {
 /// agent_log type was never provisioned — only possible when the
 /// chat's very first turn is the one that ended early.
 fn append_host_turn(ctx: &RunCtx, user_text: &str, trace_ref: &str, end: HostTurn) -> Result<()> {
+    let agent_name = ctx.display_name();
     write_host_turn(
         &ctx.client,
         &ctx.space,
         &ctx.chat,
-        &ctx.cfg.agent_name,
+        &agent_name,
         user_text,
         trace_ref,
         end,
@@ -3875,9 +3915,11 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
             .filter(|(name, _)| name.as_str() != "agent")
             .map(|(name, id)| (name.clone(), json!(id)))
             .collect();
+        let agent_name = ctx.display_name();
+        shared.watcher.lock().unwrap().note_self_name(&agent_name);
         let args = json!({
             "space": ctx.space, "chatId": ctx.chat, "userText": input.text,
-            "uiContext": input.context, "agentName": ctx.cfg.agent_name, "traceRef": run_id,
+            "uiContext": input.context, "agentName": agent_name, "traceRef": run_id,
             "codeSpace": ctx.code_space, "overlays": overlays});
         let result = ctx.run(
             "agent:toolcaller@v1",
@@ -3924,7 +3966,7 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
                     &ctx.chat,
                     &json!({
                     "text": format!("Still waiting for `{refs}` — see the credential prompt above.{why}"),
-                    "agent": {"name": ctx.cfg.agent_name, "done": true}}),
+                    "agent": {"name": agent_name, "done": true}}),
                 );
             }
             if died_on_miss {
@@ -3975,7 +4017,7 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
                         "Still fetching my agent code: {specs} hasn't synced to this device yet. \
                          I'll answer as soon as it arrives."
                     ),
-                    "agent": {"name": ctx.cfg.agent_name, "done": true}}),
+                    "agent": {"name": agent_name, "done": true}}),
                 );
                 shared.backlog.lock().unwrap().push(ChatInput {
                     deferrals: input.deferrals + 1,
@@ -3989,7 +4031,7 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
                     &ctx.chat,
                     &json!({
                     "text": "Stopped.",
-                    "agent": {"name": ctx.cfg.agent_name, "done": true,
+                    "agent": {"name": agent_name, "done": true,
                               "outcome": "interrupted", "debugLink": trace_ref}}),
                 );
                 // …and writes the turn the guest could not (ADR-005 §3):
@@ -4032,7 +4074,7 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
                     &ctx.chat,
                     &json!({
                     "text": text,
-                    "agent": {"name": ctx.cfg.agent_name, "done": true,
+                    "agent": {"name": agent_name, "done": true,
                               "outcome": "error", "debugLink": trace_ref}}),
                 );
                 // …and writes the turn the guest could not (ADR-005
@@ -4085,7 +4127,14 @@ fn watch_chat(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, stop: &AtomicBool) -> Res
             // down or booting — are answered instead of dropped. The
             // watcher's seen-set dedups across reconnect snapshots.
             "snapshot" => {
-                let backlog = snapshot_backlog(&frame.data, &ctx.cfg.agent_name);
+                let current_name = ctx.display_name();
+                let self_names = {
+                    let mut w = shared.watcher.lock().unwrap();
+                    w.note_self_name(&current_name);
+                    w.merge_self_names(&ctx.self_names_snapshot());
+                    w.self_names.clone()
+                };
+                let backlog = snapshot_backlog_known(&frame.data, &self_names);
                 if backlog.is_empty() {
                     continue;
                 }
@@ -4130,6 +4179,15 @@ fn watch_chat(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, stop: &AtomicBool) -> Res
             "changes" => {
                 for record in records_in(&frame.data) {
                     let record = resolve_reply(ctx, resolve_sender(ctx, record));
+                    let needs_refresh = {
+                        let mut w = shared.watcher.lock().unwrap();
+                        w.merge_self_names(&ctx.self_names_snapshot());
+                        w.is_unrecognized_agent_message(&record)
+                    };
+                    if needs_refresh {
+                        let fresh_name = ctx.display_name();
+                        shared.watcher.lock().unwrap().note_self_name(&fresh_name);
+                    }
                     let action = shared
                         .watcher
                         .lock()
@@ -4164,12 +4222,13 @@ fn watch_chat(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, stop: &AtomicBool) -> Res
                             }
                             Err(status) => {
                                 warn!("not ready: {status}");
+                                let agent_name = ctx.display_name();
                                 let _ = ctx.client.chat_send(
                                     &ctx.space,
                                     &ctx.chat,
                                     &json!({
                                     "text": format!("Not ready yet: {status}."),
-                                    "agent": {"name": ctx.cfg.agent_name, "done": true}}),
+                                    "agent": {"name": agent_name, "done": true}}),
                                 );
                                 shared.backlog.lock().unwrap().push(input);
                             }
@@ -4191,10 +4250,19 @@ fn watch_chat(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, stop: &AtomicBool) -> Res
 /// agent-named messages (`trigger:*` nudges, peers) count as
 /// unanswered input. Snapshot records are bare docs (each carries its
 /// own `id`), unlike the `{id, doc}` entries of `changes` frames.
+#[cfg(test)]
 fn snapshot_backlog(data: &Value, self_name: &str) -> Vec<Value> {
+    let names = Watcher::default_self_names(self_name);
+    snapshot_backlog_known(data, &names)
+}
+
+fn snapshot_backlog_known(
+    data: &Value,
+    self_names: &std::collections::BTreeSet<String>,
+) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for rec in data["records"].as_array().unwrap_or(&Vec::new()) {
-        if Watcher::is_self_message(rec, self_name) {
+        if Watcher::is_self_message_known(rec, self_names) {
             // a done:false progress bubble is not an answer — keep
             // scanning; the cut is the last TERMINAL self reply
             if rec["agent"]["done"].as_bool().unwrap_or(true) {
@@ -4639,8 +4707,21 @@ fn event_source_thread(
                             state.seed(&records);
                         }
                         "changes" => {
-                            for record in state.fresh(records_in(&frame.data), &ctx.cfg.agent_name)
-                            {
+                            let incoming = records_in(&frame.data);
+                            let mut names = ctx.self_names_snapshot();
+                            if incoming.iter().any(|r| {
+                                let Some(a) = r.get("agent").filter(|a| !a.is_null()) else {
+                                    return false;
+                                };
+                                let n = a.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                                !n.is_empty()
+                                    && !(n.len() >= 8 && n[..8].eq_ignore_ascii_case("trigger:"))
+                                    && !Watcher::is_self_message_known(r, &names)
+                            }) {
+                                let _ = ctx.display_name();
+                                names = ctx.self_names_snapshot();
+                            }
+                            for record in state.fresh_known(incoming, &names) {
                                 fire_event(&shared, &ctx, &space, &object_id, &record);
                             }
                         }
@@ -6790,6 +6871,30 @@ mod tests {
         let backlog = snapshot_backlog(&data, "bao");
         let ids: Vec<&str> = backlog.iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["u3", "u2"]);
+    }
+
+    #[test]
+    fn snapshot_backlog_stops_at_renamed_companion_and_run_debug_link() {
+        let mut names = Watcher::default_self_names("Nova");
+        names.insert("kiko".into());
+        let data = json!({"records": [
+            msg("u2", "follow up", false),
+            {"id": "a_nova", "text": "reply", "agent": {"name": "Nova", "done": true}},
+            msg("u1", "before", false),
+        ]});
+        let backlog = snapshot_backlog_known(&data, &names);
+        let ids: Vec<&str> = backlog.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["u2"]);
+
+        // An older custom name from before restart still stops via run_ debugLink
+        let data2 = json!({"records": [
+            msg("u2", "follow up", false),
+            {"id": "a_old", "text": "old", "agent": {"name": "Momo", "done": true, "debugLink": "run_123"}},
+            msg("u1", "before", false),
+        ]});
+        let backlog2 = snapshot_backlog_known(&data2, &names);
+        let ids2: Vec<&str> = backlog2.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids2, ["u2"]);
     }
 
     #[test]

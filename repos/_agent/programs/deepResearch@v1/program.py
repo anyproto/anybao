@@ -32,6 +32,7 @@ _SYSTEM = (
 _TIMEOUT_S = 150  # per call; the provider row's `timeout` overrides
 _MAX_FOLLOW_UPS = 7
 _MAX_SOURCES = 10  # per grounded call, as webSearch@v1
+_DEFAULT_AGENT_NAME = "Ally"
 
 
 def _provider():
@@ -207,11 +208,20 @@ def research(space, question, opts=None):
     llm = use("llm@v1")  # noqa: F821
     chat_id = opts.get("chatId")
 
+    def _default_agent_name():
+        try:
+            val = effect("runtime.get", {"key": "agent.name"}).get("value")  # noqa: F821 - guest global
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        except Exception:
+            pass
+        return _DEFAULT_AGENT_NAME
+
     def bubble(text):
         if chat_id:
             c.chat_send(space, chat_id, {
                 "text": text,
-                "agent": {"name": opts.get("agentName", "bao"), "done": False}})
+                "agent": {"name": opts.get("agentName") or _default_agent_name(), "done": False}})
 
     t0 = now()  # noqa: F821 - guest global
     prov = _provider()

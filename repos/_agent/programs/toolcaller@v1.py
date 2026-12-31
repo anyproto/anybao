@@ -566,9 +566,33 @@ def _view(ctx):
     return None
 
 
+DEFAULT_AGENT_NAME = "Ally"
+
+
+def _runtime_agent_name():
+    """Read the companion's configured display name from runtime wiring,
+    falling back to DEFAULT_AGENT_NAME ("Ally") when unavailable.
+    """
+    try:
+        val = effect("runtime.get", {"key": "agent.name"}).get("value")  # noqa: F821 - guest global
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    except Exception:
+        pass
+    return DEFAULT_AGENT_NAME
+
+
+def _apply_agent_name(text, agent_name):
+    """Expand `{agent_name}` placeholders in shipped skills (`_soul`, `welcome`)."""
+    if not text or "{agent_name}" not in text:
+        return text
+    return text.replace("{agent_name}", agent_name)
+
+
 FIRST_CONVERSATION = (
     "\n\n[runtime: first conversation in this chat — nothing came before this "
-    "message. Greet the user by name (the `- user:` line in the runtime "
+    "message. Introduce yourself by your name (the `- your name:` line in the "
+    "runtime context), greet the user by name (the `- user:` line in the runtime "
     "context), say what you can do here, and offer two or three next steps "
     "that fit this account. A credential set by this message is what "
     "connected you: not news to report.]")
@@ -600,7 +624,7 @@ def _credential_nudge(text):
     return CREDENTIAL_NUDGE if CREDENTIAL_SET_LINE in text else ""
 
 
-def _first_conversation(c):
+def _first_conversation(c, agent_name=DEFAULT_AGENT_NAME):
     """ADR-005 §5: the situation line for a chat with no history — no turn
     and no chunk on its log — plus the shipped `welcome` reference when a
     space ships one. The reference is an on-demand skill (ADR-009 §3)
@@ -614,7 +638,7 @@ def _first_conversation(c):
         reference = ""
     if not reference:
         return FIRST_CONVERSATION
-    return FIRST_CONVERSATION + "\n\n" + reference
+    return FIRST_CONVERSATION + "\n\n" + _apply_agent_name(reference, agent_name)
 
 
 def _context_suffix(ctx):
@@ -1475,7 +1499,7 @@ def _repo_inventory(c, overlays, code_space=None):
 
 
 def compose_system_parts(c, space, code_space=None, overlays=None, style="full",
-                         identity=True):
+                         identity=True, agent_name=DEFAULT_AGENT_NAME):
     """The system prompt loaded from the space(s), in two cache blocks:
     STABLE = identity (the `_soul` body, first, verbatim) + skills + tool
     docs (both two-tier: agent code overlay + working space, working
@@ -1490,7 +1514,7 @@ def compose_system_parts(c, space, code_space=None, overlays=None, style="full",
     can fingerprint it.
     """
     skills = _load_system_skills(c, space, code_space)
-    soul = _identity(skills)          # always popped: never in the band
+    soul = _apply_agent_name(_identity(skills), agent_name)  # always popped: never in the band
     if not identity:
         soul = ""
     stable = [soul,
@@ -1506,10 +1530,10 @@ def compose_system_parts(c, space, code_space=None, overlays=None, style="full",
 
 
 def compose_system(c, space, code_space=None, overlays=None, style="full",
-                   identity=True):
+                   identity=True, agent_name=DEFAULT_AGENT_NAME):
     """compose_system_parts joined into one text → `(system, soul)`."""
     stable, tail, soul = compose_system_parts(c, space, code_space, overlays,
-                                              style, identity)
+                                              style, identity, agent_name)
     return "\n\n".join(p for p in (stable, tail) if p), soul
 
 
@@ -1519,7 +1543,7 @@ def main(args):
     tier = args.get("tier", TIER)
     max_turns = args.get("maxTurns", MAX_TURNS)
     max_tokens = args.get("maxTokensTotal", MAX_TOKENS_TOTAL)
-    agent_name = args.get("agentName", "bao")
+    agent_name = args.get("agentName") or _runtime_agent_name()
     quiet = args.get("quiet", False)
     code_space = args.get("codeSpace") or space
     overlays = args.get("overlays") or {}
@@ -1543,7 +1567,8 @@ def main(args):
     # never guess) is appended; stable per instance.
     stable, tail, soul = compose_system_parts(c, space, code_space, overlays,
                                               traits["prompt_style"],
-                                              identity=not quiet)
+                                              identity=not quiet,
+                                              agent_name=agent_name)
     ui_ctx = _view(args.get("uiContext"))
     runtime_ctx = (
         "\n\n## Runtime context\n\n"
@@ -1551,7 +1576,9 @@ def main(args):
         # the chat by the code that holds it, not by its id: an id in
         # this text is 60 characters no handle can replace (ADR-035 §5)
         '- chat object: `baoSpaceConfig["chatId"]` (bound in cells)\n'
-        f"- agent name: {agent_name}\n"
+        f"- your name: {agent_name} (the name the user gave you — refer to "
+        f"yourself as {agent_name}; if an older soul or skill calls you Bao, "
+        f"your name is still {agent_name})\n"
         + _apps_lines(c, space, None) +
         "- bound cell globals (spaceConfig args): `currentUserSpace` (the "
         "user's view), `baoSpaceConfig` (this agent space), "
@@ -1598,7 +1625,7 @@ def main(args):
             if got:
                 chunks[lvl] = got
         if not turns and not chunks:
-            situation = _first_conversation(c)
+            situation = _first_conversation(c, agent_name)
         else:
             situation = _credential_nudge(user_text)
         # the raw tail is anchored (ADR-006 §2): the previous turn's

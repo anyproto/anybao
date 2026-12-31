@@ -21,7 +21,17 @@ __any_tool__ = True  # agent-callable (ADR-010 §4)
 _PAGE = 200                        # records per trace.query page
 _MAX_RUNS = 5                      # runs per package
 _RESOLVE_CAP = 16 * 1024 * 1024    # spilled bodies re-hydrated per package
-_AGENT = "bao"
+_AGENT = "Ally"
+
+
+def _agent_name():
+    try:
+        val = effect("runtime.get", {"key": "agent.name"}).get("value")  # noqa: F821 - guest global
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    except Exception:
+        pass
+    return _AGENT
 
 
 def _run_ids(run):
@@ -155,7 +165,7 @@ def _send(space, chat_id, run, note):
     out = {"file": uri, "name": name, "bytes": len(data), "runs": manifest["runs"]}
     try:
         sent = c.chat_send(space, chat_id, {
-            "text": text, "agent": {"name": _AGENT, "done": True},
+            "text": text, "agent": {"name": _agent_name(), "done": True},
             "attachments": {"a0": {"type": "link", "link": uri}}})
     except Exception as e:  # noqa: BLE001 - any@v1's guard is a ValueError
         # the chat this run answers in takes the reply only: the file is

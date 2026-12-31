@@ -85,8 +85,10 @@ def set(key, value):  # noqa: A001
     `timeout` is seconds (or `{idle, total}` on an LLM tier).
     An `mcp.server.<id>` row is `{transport: "http", url, api_key_ref:
     "mcp.key.<id>" | None}` — the key ref is always `mcp.key.<id>`;
-    any other spelling is refused (ValueError). Refused for secret
-    refs.
+    any other spelling is refused (ValueError). `agent.display_name`
+    stores the companion's display name (1–64 chars, ≤256 UTF-8 bytes,
+    cannot start with `trigger:`; `None` resets to `"Ally"`). Refused
+    for secret refs.
     """
     if key.startswith(_MCP_ROW):
         _check_mcp_row(key, value)

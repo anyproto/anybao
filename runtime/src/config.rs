@@ -11,6 +11,69 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_ADDR: &str = "http://127.0.0.1:7001";
 pub const DEFAULT_CONFIG_FILE: &str = "anybao.toml";
+/// `agent_config` key holding the user-chosen companion display name (ADR-006 §3).
+pub const AGENT_DISPLAY_NAME_KEY: &str = "agent.display_name";
+/// Default companion display name when `agent.display_name` is unset and no
+/// explicit CLI/`anybao.toml` override was given.
+pub const DEFAULT_AGENT_DISPLAY_NAME: &str = "Ally";
+/// Legacy default name still recognized as self-authored in chat history.
+pub const LEGACY_AGENT_NAME: &str = "bao";
+/// Character cap on a companion display name (well within `any`'s 256-byte limit).
+pub const MAX_AGENT_DISPLAY_NAME_CHARS: usize = 64;
+/// Byte cap matching `any`'s `MaxAgentNameBytes`.
+pub const MAX_AGENT_DISPLAY_NAME_BYTES: usize = 256;
+
+/// Normalize a candidate companion display name: trim, collapse whitespace and
+/// control characters into single spaces, reject blank strings, `trigger:`
+/// service-nudge prefixes, and names exceeding the char or UTF-8 byte cap.
+pub fn normalize_display_name(raw: &str) -> Option<String> {
+    let mut collapsed = String::new();
+    let mut in_space = false;
+    for ch in raw.chars() {
+        if ch.is_whitespace() || ch.is_control() {
+            if !collapsed.is_empty() {
+                in_space = true;
+            }
+        } else {
+            if in_space {
+                collapsed.push(' ');
+                in_space = false;
+            }
+            collapsed.push(ch);
+        }
+    }
+    if collapsed.is_empty() {
+        return None;
+    }
+    if collapsed.len() >= 8 && collapsed[..8].eq_ignore_ascii_case("trigger:") {
+        return None;
+    }
+    if collapsed.chars().count() > MAX_AGENT_DISPLAY_NAME_CHARS
+        || collapsed.len() > MAX_AGENT_DISPLAY_NAME_BYTES
+    {
+        return None;
+    }
+    Some(collapsed)
+}
+
+/// Resolve the effective companion display name (ADR-006 §3):
+/// 1. Stored `agent.display_name` row in `agent_config` (when valid),
+/// 2. Explicit `--agent-name` / `[agent] name` override on `Config`,
+/// 3. [`DEFAULT_AGENT_DISPLAY_NAME`] (`"Ally"`).
+pub fn resolve_display_name(stored: Option<&Value>, cfg: &Config) -> String {
+    if let Some(name) = stored
+        .and_then(Value::as_str)
+        .and_then(normalize_display_name)
+    {
+        return name;
+    }
+    if cfg.agent_name_explicit {
+        if let Some(name) = normalize_display_name(&cfg.agent_name) {
+            return name;
+        }
+    }
+    DEFAULT_AGENT_DISPLAY_NAME.to_string()
+}
 
 /// Serde mirror of `anybao.toml`. Unknown keys are a parse error —
 /// typos fail loudly (ADR-009 §1, no forward-compat lenience).
@@ -160,6 +223,10 @@ pub struct Config {
     /// (the default) = the space the account marks `anySpaceType: bao`.
     pub agent_space: Option<String>,
     pub agent_name: String,
+    /// True when `agent_name` was explicitly set by `anybao.toml`, CLI flag,
+    /// or `ConfigBuilder::agent_name` (used as fallback ahead of `"Ally"`
+    /// when `agent_config` has no `agent.display_name` row).
+    pub agent_name_explicit: bool,
     pub control_port: u16,
     pub overlays: BTreeMap<String, Overlay>,
     /// `paths.traces`: the raw-blob directory (ADR-026 §1) — the bytes
@@ -215,7 +282,8 @@ impl Default for Config {
         Config {
             addr: DEFAULT_ADDR.into(),
             agent_space: None,
-            agent_name: "bao".into(),
+            agent_name: LEGACY_AGENT_NAME.into(),
+            agent_name_explicit: false,
             control_port: 7010,
             overlays: BTreeMap::new(),
             traces_dir: "traces".into(),
@@ -262,6 +330,7 @@ impl ConfigBuilder {
 
     pub fn agent_name(mut self, v: impl Into<String>) -> Self {
         self.cfg.agent_name = v.into();
+        self.cfg.agent_name_explicit = true;
         self
     }
 
@@ -411,6 +480,7 @@ impl Config {
         }
         if let Some(name) = fc.agent.name {
             c.agent_name = name;
+            c.agent_name_explicit = true;
         }
         if let Some(port) = fc.agent.control_port {
             c.control_port = port;
@@ -449,6 +519,7 @@ impl Config {
         }
         if let Some(name) = o.agent_name {
             self.agent_name = name;
+            self.agent_name_explicit = true;
         }
         if let Some(port) = o.control_port {
             self.control_port = port;
@@ -641,10 +712,45 @@ traces = "t"
         assert_eq!(c.addr, DEFAULT_ADDR);
         assert_eq!(c.agent_space, None);
         assert_eq!(c.agent_name, "bao");
+        assert!(!c.agent_name_explicit);
+        assert_eq!(resolve_display_name(None, &c), DEFAULT_AGENT_DISPLAY_NAME);
         assert_eq!(c.control_port, 7010);
         assert!(c.overlays.is_empty());
         assert_eq!(c.traces_dir, PathBuf::from("traces"));
         assert_eq!(c.kernel, None); // no override: kernel comes from the space
+    }
+
+    #[test]
+    fn normalize_and_resolve_display_name() {
+        assert_eq!(
+            normalize_display_name("  Nova \n  Bot  ").as_deref(),
+            Some("Nova Bot")
+        );
+        assert_eq!(normalize_display_name("   \t\n  "), None);
+        assert_eq!(normalize_display_name("trigger:gmail"), None);
+        assert_eq!(normalize_display_name("TRIGGER:daily"), None);
+        assert_eq!(
+            normalize_display_name(&"a".repeat(64)).as_deref(),
+            Some("a".repeat(64).as_str())
+        );
+        assert_eq!(normalize_display_name(&"a".repeat(65)), None);
+        // 65 4-byte emoji exceeds both char and byte cap; 64 4-byte emoji = 256 bytes (ok)
+        let emoji64 = "🦊".repeat(64);
+        assert_eq!(
+            normalize_display_name(&emoji64).as_deref(),
+            Some(emoji64.as_str())
+        );
+        let mut cfg = Config::default();
+        assert_eq!(resolve_display_name(None, &cfg), "Ally");
+        assert_eq!(resolve_display_name(Some(&json!("  Momo  ")), &cfg), "Momo");
+        assert_eq!(
+            resolve_display_name(Some(&json!("trigger:x")), &cfg),
+            "Ally"
+        );
+        cfg.agent_name = "mybot".into();
+        cfg.agent_name_explicit = true;
+        assert_eq!(resolve_display_name(None, &cfg), "mybot");
+        assert_eq!(resolve_display_name(Some(&json!("Nova")), &cfg), "Nova");
     }
 
     /// `load` anchors `paths.traces` at the config file's directory —

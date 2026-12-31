@@ -109,7 +109,7 @@ def test_package_and_message():
     assert (space, chat) == ("sp1", "chat1")
     assert body["attachments"] == {"a0": {"type": "link", "link": "any://f/sp1/F1"}}
     assert "reply was wrong" in body["text"] and RUN in body["text"]
-    assert body["agent"] == {"name": "bao", "done": True}
+    assert body["agent"] == {"name": "Ally", "done": True}
 
 
 def test_default_run_is_the_last_finished_conversation():

@@ -293,11 +293,18 @@ scope and one bootstrap shape.
 
 **What is config, what is not.** Agent config is what programs read
 through `config.get`: `llm.tier.*` (ADR-006 §0 tiers), `search.provider.
-websearch`, `search.provider.deepresearch`. Runtime wiring is a
-different namespace with a different effect: `runtime.get` serves
-`any.base_url` (from `addr`) and `overlays.aliases` (from the toml
-`[overlays]` table) — per device, from the runtime config, never the
-space. The behavioral knobs (`loop.max_turns` etc.) are module
+websearch`, `search.provider.deepresearch`, and `agent.display_name`
+(amended 2026-12-31: the user-chosen companion display name, trimmed
+non-empty string ≤ 64 characters / ≤ 256 UTF-8 bytes, never starting with
+`trigger:`, defaulting to `"Ally"` when absent unless overridden by an
+explicit CLI `--agent-name` or `[agent] name` in `anybao.toml`). Runtime
+wiring is a different namespace with a different effect: `runtime.get`
+serves `any.base_url` (from `addr`), `bao.space` (the agent space id),
+`overlays.aliases` (from the toml `[overlays]` table), and `agent.name`
+(amended 2026-12-31: the resolved display name for this run, read through
+from `agent_config` at run start so guests like `remind@v1`, `brainKit@v1`,
+`deepResearch@v1`, and `sendDebug@v1` sign messages under the companion's
+live name). The behavioral knobs (`loop.max_turns` etc.) are module
 constants in `toolcaller@v1.py`, not config.
 
 **Store.** `agent_config` on the host-written config child of the

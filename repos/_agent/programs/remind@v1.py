@@ -12,9 +12,22 @@ an agent chat message and returns the send receipt.
 __any_tool__ = False  # trigger-run only; not an agent-callable tool
 
 
+_DEFAULT_AGENT_NAME = "Ally"
+
+
+def _agent_name():
+    try:
+        val = effect("runtime.get", {"key": "agent.name"}).get("value")  # noqa: F821 - guest global
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    except Exception:
+        pass
+    return _DEFAULT_AGENT_NAME
+
+
 def main(args):
     c = use("any@v1")  # noqa: F821 - guest global
     text = (args or {}).get("text") or "(reminder with no text)"
     return c.chat_send(args["space"], args["chatId"],
                        {"text": f"⏰ Reminder: {text}",
-                        "agent": {"name": "bao", "done": True}})
+                        "agent": {"name": _agent_name(), "done": True}})

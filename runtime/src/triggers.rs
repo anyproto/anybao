@@ -58,6 +58,15 @@ impl EventSource {
     }
 
     pub fn fresh(&mut self, records: Vec<Value>, self_name: &str) -> Vec<Value> {
+        let names = Watcher::default_self_names(self_name);
+        self.fresh_known(records, &names)
+    }
+
+    pub fn fresh_known(
+        &mut self,
+        records: Vec<Value>,
+        self_names: &std::collections::BTreeSet<String>,
+    ) -> Vec<Value> {
         let mut out = Vec::new();
         for r in records {
             let Some(id) = message_id(&r) else {
@@ -66,7 +75,7 @@ impl EventSource {
             if !self.seen.insert(id.to_string()) {
                 continue;
             }
-            if Watcher::is_self_message(&r, self_name) {
+            if Watcher::is_self_message_known(&r, self_names) {
                 continue;
             }
             out.push(r);
@@ -144,6 +153,10 @@ pub struct Watcher {
     pub live: BTreeMap<String, LiveRun>,
     /// This agent's chat identity (`agent.name` on its own bubbles).
     pub self_name: String,
+    /// Lowercased self-authored names known to this watcher (current display
+    /// name, legacy `"bao"`, default `"ally"`, and any prior display names
+    /// observed during this serve) so live renames never self-trigger.
+    pub self_names: std::collections::BTreeSet<String>,
 }
 
 /// A conversation with a run in flight: its mailbox (inject / soft
@@ -225,21 +238,111 @@ pub fn break_live_run(live: &LiveRun, hard: bool) {
 }
 
 impl Watcher {
+    pub fn default_self_names(self_name: &str) -> std::collections::BTreeSet<String> {
+        let mut names = std::collections::BTreeSet::new();
+        names.insert(crate::config::LEGACY_AGENT_NAME.to_ascii_lowercase());
+        names.insert(crate::config::DEFAULT_AGENT_DISPLAY_NAME.to_ascii_lowercase());
+        let trimmed = self_name.trim();
+        if !trimmed.is_empty() {
+            names.insert(trimmed.to_ascii_lowercase());
+        }
+        names
+    }
+
     pub fn new(self_name: impl Into<String>) -> Self {
+        let self_name = self_name.into();
+        let self_names = Self::default_self_names(&self_name);
         Watcher {
-            self_name: self_name.into(),
+            self_name,
+            self_names,
             ..Default::default()
         }
     }
 
-    /// Self-authored (own name, or agent-tagged with no name) — the only
-    /// messages that never trigger. Shared with `snapshot_backlog`.
+    /// Record a resolved display name (e.g. after a live rename in Settings)
+    /// so bubbles signed with the new name — and every previous one — stay
+    /// recognized as self-authored.
+    pub fn note_self_name(&mut self, name: &str) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.self_name = trimmed.to_string();
+        self.self_names.insert(trimmed.to_ascii_lowercase());
+    }
+
+    /// Merge a set of known lowercased self names from `RunCtx`.
+    pub fn merge_self_names(&mut self, names: &std::collections::BTreeSet<String>) {
+        for n in names {
+            self.self_names.insert(n.clone());
+        }
+    }
+
+    fn has_own_run_debug_link(agent: &Value) -> bool {
+        agent
+            .get("debugLink")
+            .and_then(|v| v.as_str())
+            .is_some_and(|link| link.starts_with("run_"))
+    }
+
+    fn is_trigger_nudge_name(name: &str) -> bool {
+        name.len() >= 8 && name[..8].eq_ignore_ascii_case("trigger:")
+    }
+
+    /// True when `record` carries an agent name that is neither a `trigger:*`
+    /// nudge nor yet in `self_names` — a hint to refresh `agent.display_name`
+    /// before treating the message as foreign input.
+    pub fn is_unrecognized_agent_message(&self, record: &Value) -> bool {
+        let Some(agent) = record.get("agent").filter(|a| !a.is_null()) else {
+            return false;
+        };
+        let name = agent
+            .get("name")
+            .and_then(|n| n.as_str())
+            .unwrap_or("")
+            .trim();
+        if name.is_empty() || Self::is_trigger_nudge_name(name) {
+            return false;
+        }
+        !Self::is_self_message_known(record, &self.self_names)
+    }
+
+    /// Self-authored (own name, legacy `"bao"`, default `"Ally"`, nameless
+    /// agent record, or own `run_` trace debugLink — never `trigger:*`) — the
+    /// only messages that never trigger. Shared with `snapshot_backlog`.
     pub fn is_self_message(record: &Value, self_name: &str) -> bool {
+        let names = Self::default_self_names(self_name);
+        Self::is_self_message_known(record, &names)
+    }
+
+    /// Self-authored check against a full set of known lowercased self names
+    /// (current + prior display names across live renames; ADR-009 §8).
+    pub fn is_self_message_known(
+        record: &Value,
+        self_names: &std::collections::BTreeSet<String>,
+    ) -> bool {
         match record.get("agent").filter(|a| !a.is_null()) {
             None => false,
             Some(agent) => {
-                let name = agent.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                name.is_empty() || name == self_name
+                let name = agent
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if name.is_empty() {
+                    return true;
+                }
+                if Self::is_trigger_nudge_name(name) {
+                    return false;
+                }
+                let lower = name.to_ascii_lowercase();
+                if self_names.contains(&lower)
+                    || lower == crate::config::LEGACY_AGENT_NAME
+                    || lower == crate::config::DEFAULT_AGENT_DISPLAY_NAME.to_ascii_lowercase()
+                {
+                    return true;
+                }
+                Self::has_own_run_debug_link(agent)
             }
         }
     }
@@ -509,7 +612,7 @@ impl Watcher {
         if !msg_id.is_empty() && !self.seen.insert(msg_id.to_string()) {
             return WatchAction::Dup;
         }
-        if Self::is_self_message(record, &self.self_name) {
+        if Self::is_self_message_known(record, &self.self_names) {
             return WatchAction::Skip; // own bubble — never self-trigger
         }
         if is_control(record) {
@@ -582,6 +685,30 @@ mod tests {
         let nudge = json!({"id": "m2c", "text": "job done",
                            "agent": {"name": "trigger:gmail-backfill"}});
         assert!(matches!(w.on_message("c1", &nudge), WatchAction::Start));
+        w.conversation_done("c1");
+        // rename-safe (ADR-009 §8): renaming to Nova skips Nova, Ally, bao,
+        // and any prior custom-name reply carrying an own `run_` debugLink,
+        // while keeping trigger:* nudges and foreign peers as input
+        w.note_self_name("Nova");
+        let nova = json!({"id": "m2d", "text": "hi", "agent": {"name": "Nova"}});
+        let ally = json!({"id": "m2e", "text": "hi", "agent": {"name": "Ally"}});
+        let prior_custom = json!({"id": "m2f", "text": "old",
+                                  "agent": {"name": "Momo", "debugLink": "run_abc123"}});
+        let peer = json!({"id": "m2g", "text": "from claude", "agent": {"name": "claude"}});
+        let trigger_with_debug = json!({"id": "m2h", "text": "nudge",
+                                        "agent": {"name": "trigger:sync", "debugLink": "run_xyz"}});
+        assert!(matches!(w.on_message("c1", &nova), WatchAction::Skip));
+        assert!(matches!(w.on_message("c1", &ally), WatchAction::Skip));
+        assert!(matches!(
+            w.on_message("c1", &prior_custom),
+            WatchAction::Skip
+        ));
+        assert!(matches!(w.on_message("c1", &peer), WatchAction::Start));
+        w.conversation_done("c1");
+        assert!(matches!(
+            w.on_message("c1", &trigger_with_debug),
+            WatchAction::Start
+        ));
         w.conversation_done("c1");
         let mb: crate::broker::SharedMailbox = Default::default();
         w.live.insert(

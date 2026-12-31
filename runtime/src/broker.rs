@@ -2334,12 +2334,15 @@ impl Broker {
     }
 
     /// `runtime.get {key}` → `{value}`: runtime wiring (`any.base_url`,
-    /// `overlays.aliases`) — a different namespace from agent config,
-    /// served from the runtime config, never the space.
+    /// `overlays.aliases`, `agent.name`) — a different namespace from agent
+    /// config, served from the runtime config, never the space.
     fn sys_runtime_get(&self, payload: &Value) -> Result<Value, EffectFailure> {
         let key = payload.get("key").and_then(|k| k.as_str()).unwrap_or("");
         match self.runtime.get(key) {
             Some(v) => Ok(json!({"value": v})),
+            None if key == "agent.name" => {
+                Ok(json!({"value": crate::config::DEFAULT_AGENT_DISPLAY_NAME}))
+            }
             None => Err(EffectFailure {
                 type_: "KeyError".into(),
                 message: format!("no runtime value for {key:?}"),
@@ -2358,7 +2361,7 @@ impl Broker {
                 type_: "TypeError".into(),
                 message: "config.set without key".into(),
             })?;
-        let value = payload.get("value").cloned().ok_or(EffectFailure {
+        let mut value = payload.get("value").cloned().ok_or(EffectFailure {
             type_: "TypeError".into(),
             message: "config.set without value".into(),
         })?;
@@ -2367,6 +2370,25 @@ impl Broker {
                 type_: "ConfigError".into(),
                 message: format!("{key:?} is a secret — set it through the credential flow"),
             });
+        }
+        if key == crate::config::AGENT_DISPLAY_NAME_KEY && !value.is_null() {
+            let Some(raw) = value.as_str() else {
+                return Err(EffectFailure {
+                    type_: "ValueError".into(),
+                    message: format!("{key:?} must be a non-empty string or null"),
+                });
+            };
+            let Some(normalized) = crate::config::normalize_display_name(raw) else {
+                return Err(EffectFailure {
+                    type_: "ValueError".into(),
+                    message: format!(
+                        "{key:?} must be 1..={} characters (<= {} UTF-8 bytes) and not start with 'trigger:'",
+                        crate::config::MAX_AGENT_DISPLAY_NAME_CHARS,
+                        crate::config::MAX_AGENT_DISPLAY_NAME_BYTES,
+                    ),
+                });
+            };
+            value = Value::String(normalized);
         }
         let Some(store) = &self.config_store else {
             return Err(EffectFailure {
@@ -2380,6 +2402,14 @@ impl Broker {
             type_: "ConfigError".into(),
             message: format!("could not persist {key:?}: {e}"),
         })?;
+        if key == crate::config::AGENT_DISPLAY_NAME_KEY {
+            let next = value
+                .as_str()
+                .unwrap_or(crate::config::DEFAULT_AGENT_DISPLAY_NAME)
+                .to_string();
+            self.runtime
+                .insert("agent.name".into(), Value::String(next));
+        }
         Ok(json!({"ok": true}))
     }
 
@@ -5530,6 +5560,44 @@ mod tests {
         );
         // never reachable through config.get
         assert!(b.sys_config_get(&json!({"key": "any.base_url"})).is_err());
+        // agent.name falls back to DEFAULT_AGENT_DISPLAY_NAME when absent
+        assert_eq!(
+            b.sys_runtime_get(&json!({"key": "agent.name"})).unwrap()["value"],
+            crate::config::DEFAULT_AGENT_DISPLAY_NAME
+        );
+    }
+
+    #[test]
+    fn config_set_validates_agent_display_name_and_refreshes_runtime() {
+        let mut b = make_broker("run_display_name_set");
+        let backing = Arc::new(MemConfigStore(Mutex::new(BTreeMap::new())));
+        b.config_store = Some(backing.clone());
+
+        for bad in [json!(""), json!("   "), json!("trigger:daily"), json!(123)] {
+            let err = b
+                .sys_config_set(&json!({"key": "agent.display_name", "value": bad}))
+                .unwrap_err();
+            assert_eq!(err.type_, "ValueError");
+        }
+
+        b.sys_config_set(&json!({"key": "agent.display_name", "value": "  Nova \n Sky "}))
+            .unwrap();
+        assert_eq!(
+            backing.0.lock().unwrap().get("agent.display_name").cloned(),
+            Some(json!("Nova Sky"))
+        );
+        assert_eq!(
+            b.sys_runtime_get(&json!({"key": "agent.name"})).unwrap()["value"],
+            "Nova Sky"
+        );
+
+        // null resets back to the default display name
+        b.sys_config_set(&json!({"key": "agent.display_name", "value": null}))
+            .unwrap();
+        assert_eq!(
+            b.sys_runtime_get(&json!({"key": "agent.name"})).unwrap()["value"],
+            crate::config::DEFAULT_AGENT_DISPLAY_NAME
+        );
     }
 
     #[test]

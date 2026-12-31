@@ -512,6 +512,16 @@ fn run_cmd(spec: String, args: Value, opts: RunOpts, how: RunHow) -> Result<()> 
             ),
         }
     }
+    let stored_agent_name = broker.config_store.as_ref().and_then(|cs| {
+        broker::ConfigStore::read(cs.as_ref(), config::AGENT_DISPLAY_NAME_KEY)
+            .ok()
+            .flatten()
+    });
+    let resolved_agent_name =
+        config::resolve_display_name(stored_agent_name.as_ref(), &config::Config::default());
+    broker
+        .runtime
+        .insert("agent.name".into(), json!(resolved_agent_name));
     let mut out = runner::run_program(
         &cage,
         broker,

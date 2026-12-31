@@ -24,13 +24,13 @@ def test_skill_sources_cover_the_system_set():
 
 def test_soul_is_the_only_identity_and_carries_no_heading():
     """ADR-005 §5: the soul opens the prompt verbatim (its first line
-    names Bao, no `# Skill:` heading, free text in any shape); every
-    other skill states method, never a second identity; conduct policy
-    lives in `_core`, not in the user-editable soul.
+    names the companion via `{agent_name}`, no `# Skill:` heading, free text
+    in any shape); every other skill states method, never a second identity;
+    conduct policy lives in `_core`, not in the user-editable soul.
     """
     skills = load_skills_dir(SKILLS_DIR)
     soul = skills["_soul"]
-    assert "Bao" in soul.splitlines()[0] and "# Skill" not in soul
+    assert "{agent_name}" in soul.splitlines()[0] and "# Skill" not in soul
     for name, body in skills.items():
         if name == "_soul":
             continue
@@ -104,3 +104,34 @@ def test_welcome_is_the_reference_first_message_not_a_system_skill():
     assert body.lstrip().startswith("# Skill: welcome")
     first = next(ln for ln in body.splitlines() if ln.strip() and not ln.startswith("#"))
     assert first.startswith("The reference first message")
+
+
+def test_python_agent_name_fallbacks_match_rust_default():
+    """The fallback companion name in every guest program stays locked to
+    `DEFAULT_AGENT_DISPLAY_NAME` in `runtime/src/config.rs`.
+    """
+    import re
+
+    root = Path(__file__).resolve().parents[1]
+    cfg_rs = (root / "runtime" / "src" / "config.rs").read_text()
+    m = re.search(r'pub const DEFAULT_AGENT_DISPLAY_NAME:\s*&str\s*=\s*"([^"]+)"', cfg_rs)
+    assert m, "DEFAULT_AGENT_DISPLAY_NAME missing from runtime/src/config.rs"
+    default_name = m.group(1)
+
+    programs = [
+        ("repos/_agent/programs/toolcaller@v1.py", r'DEFAULT_AGENT_NAME\s*=\s*"([^"]+)"'),
+        ("repos/_agent/programs/remind@v1.py", r'_DEFAULT_AGENT_NAME\s*=\s*"([^"]+)"'),
+        ("repos/_agent/programs/sendDebug@v1.py", r'_AGENT\s*=\s*"([^"]+)"'),
+        (
+            "repos/_agent/programs/deepResearch@v1/program.py",
+            r'_DEFAULT_AGENT_NAME\s*=\s*"([^"]+)"',
+        ),
+        ("repos/_connectors/programs/brainKit@v1.py", r'AGENT_NAME\s*=\s*"([^"]+)"'),
+    ]
+    for rel, pattern in programs:
+        src = (root / rel).read_text()
+        found = re.search(pattern, src)
+        assert found, f"fallback constant not found in {rel}"
+        assert found.group(1) == default_name, (
+            f"{rel} fallback {found.group(1)!r} != Rust default {default_name!r}"
+        )

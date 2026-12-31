@@ -289,7 +289,8 @@ def test_the_caretaker_has_no_model():
     rig.fail_job("brain-facts", 3, stopped=True)
     overdue_people(rig)
     rig.run()
-    assert [e for e in rig.effects if e[0] not in ("time.now", "config.get", "oauth.status")] == []
+    allowed = ("time.now", "config.get", "oauth.status", "runtime.get")
+    assert [e for e in rig.effects if e[0] not in allowed] == []
     assert ("config.get", "llm.tier.brain.caretaker") not in rig.effects
     assert rig.world.incidents()
     for inc in rig.world.incidents():
@@ -930,7 +931,7 @@ def test_a_notice_is_one_batched_message_under_the_bao_name_per_cooldown():
     rig.fail_job("brain-promises", 2)
     rig.run(at=T0)
     (chat_id, body), = rig.world.chat
-    assert chat_id == "chat-1" and body["agent"] == {"name": "bao", "done": True}
+    assert chat_id == "chat-1" and body["agent"] == {"name": "Ally", "done": True}
     assert body["text"].startswith("The brain needs a look:\n")
     assert body["text"].count("\n• ") == 2 and "brain people failed 2 times" in body["text"]
     # a third incident inside the cooldown waits; after it, one more message
@@ -938,7 +939,7 @@ def test_a_notice_is_one_batched_message_under_the_bao_name_per_cooldown():
     rig.tick()
     assert len(rig.world.chat) == 1 and rig.world.config("caretaker")["pending"]
     rig.run(at=T0 + 3600)
-    assert len(rig.world.chat) == 2 and rig.world.chat[1][1]["agent"]["name"] == "bao"
+    assert len(rig.world.chat) == 2 and rig.world.chat[1][1]["agent"]["name"] == "Ally"
     assert "no model is set for llm.tier.classify" in rig.world.chat[1][1]["text"]
     assert rig.world.config("caretaker")["pending"] == []
 

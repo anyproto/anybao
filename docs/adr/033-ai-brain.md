@@ -406,10 +406,11 @@ fail-closed. Three more rules live there once:
   of mail. Rows come in landing order; a pass that needs date order
   sorts them.
 - **One notice** (`notice(space, text, attachments)`): a chat message
-  under the literal agent name `bao` with `done: true`, which the chat
-  watcher skips as its own, so it starts no chat turn and raises one
-  notification (§4.8). The runtime exposes no configured agent name to
-  guests. A failure is printed and counted, never raised.
+  under the companion's configured display name (`runtime.get("agent.name")`,
+  falling back to `"Ally"` when absent — amended 2026-12-31) with
+  `done: true`, which the chat watcher skips as its own, so it starts no
+  chat turn and raises one notification (§4.8). A failure is printed and
+  counted, never raised.
 - **One identity → person rule** (`IdentityResolver`, §7.5): a chat
   account identity is kept out when the exclusion list names it
   (`identities`) or when any person it may be is excluded. `exclusions()` resolves the persons excluded by id to the

@@ -11,11 +11,17 @@ REMIND_SRC = (ROOT / "repos" / "_agent" / "programs" / "remind@v1.py").read_text
 ANY_SRC = (ROOT / "repos" / "_agent" / "programs" / "any@v1" / "program.py").read_text()
 
 
-def run_main(args):
+def run_main(args, agent_name=None):
     calls = []
 
     def fx(name, payload):
-        if name in ("config.get", "runtime.get"):
+        if name == "runtime.get":
+            if payload.get("key") == "agent.name":
+                if agent_name is not None:
+                    return {"value": agent_name}
+                raise KeyError("agent.name")
+            return {"value": "http://any"}
+        if name == "config.get":
             return {"value": "http://any"}
         calls.append((name, payload))
         return {"status": 201, "headers": {},
@@ -39,7 +45,13 @@ def test_remind_posts_agent_chat_message():
     assert payload["url"].endswith("/v1/spaces/s1/objects/chat1/chat/messages")
     body = payload["json"]
     assert body["text"] == "⏰ Reminder: check the oven"
-    assert body["agent"] == {"name": "bao", "done": True}
+    assert body["agent"] == {"name": "Ally", "done": True}
+
+
+def test_remind_uses_configured_agent_name():
+    _, calls = run_main({"space": "s1", "chatId": "chat1", "text": "standup"},
+                        agent_name="Nova")
+    assert calls[-1][1]["json"]["agent"] == {"name": "Nova", "done": True}
 
 
 def test_remind_survives_missing_text():

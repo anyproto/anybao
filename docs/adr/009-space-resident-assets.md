@@ -301,16 +301,16 @@ mechanics are:
   sees it. Timestamps play no part: `createdAt` is the author's
   clock and is never compared (ADR-019). An inject carries the
   record's `messageId` so the trace names what entered a run.
-  **Name-scoped self-skip (amended 2026-08-16)**: "agent-authored"
-  means THIS agent's own `agent.name` (or a nameless agent record —
-  the conservative read of legacy rows), for both the watcher skip and
-  the backlog cut. A chat message under a FOREIGN agent name
-  (`trigger:gmail-backfill`, a peer agent) is user-side input: it
-  starts/injects a conversation like a human message, and counts as
-  unanswered in the backlog. This is the visible-nudge mechanism —
-  detached jobs post their outcome into the chat under a `trigger:*`
-  identity and the loop answers it with history in context. A future
-  `source` field on chat messages can carry this distinction for UI
+  **Name-scoped self-skip (amended 2026-08-16; rename-safe 2026-12-31)**:
+  "agent-authored" means THIS agent's own `agent.name` — matching the
+  current display name (case-insensitively), any previous display name seen
+  during this serve, legacy `"bao"`, default `"Ally"`, a nameless agent
+  record, or a self-authored `run_` trace `debugLink` — for both the
+  watcher skip and the backlog cut. A `trigger:*` agent name is NEVER
+  self-authored: detached jobs post their outcome into the chat under a
+  `trigger:*` identity and the loop answers it with history in context.
+  Other foreign agent names (e.g. a peer agent) remain user-side input. A
+  future `source` field on chat messages can carry this distinction for UI
   rendering.
 - **Deferred messages (amended 2026-07-23)**: a message that would
   start a conversation while overlays are still pending is queued in

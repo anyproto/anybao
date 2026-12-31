@@ -1035,8 +1035,16 @@ emptied soul falls back to the shipped one instead of composing none.
 `_soul` is not in `SYSTEM_SKILL_ORDER`; the band starts at `_core`. The
 soul is FREE TEXT: the harness reads no structure out of it — no tag
 line, no named sections, no description property — so the user's
-editing contract is "write who Bao is, in any shape". Capped at 2000
+editing contract is "write who the companion is, in any shape". Capped at 2000
 tokens, head kept, a marker names the cut.
+
+**Companion display name (amendment 2026-12-31).** The shipped `_soul` and
+`welcome` skills carry `{agent_name}` placeholders that `toolcaller@v1`
+expands with the run's resolved `agentName` (from `agent_config`'s
+`agent.display_name`, default `"Ally"`). Runtime context also names the
+companion explicitly (`- your name: <name> …`), so even a user-customized
+`_soul` that still says "Bao" or omits a name always knows its current
+display name.
 
 Content rule: the soul is the only "You are" in the prompt. Every other
 skill states METHOD (`_core`: "you act through one tool, `run_cell`";
