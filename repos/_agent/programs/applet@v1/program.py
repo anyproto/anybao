@@ -766,7 +766,9 @@ def list(space):  # noqa: A001 - the tool surface name (ADR-008 §6)
     """Every custom mini app in the space, sorted by name.
 
     → [{id, name, title, description, descriptionStale, icon, layout}].
-    `name` is the address the other functions take, `title` what the user sees.
+    `name` is the address the other functions take, `title` what the user
+    sees. `layout` is the stored field ("document" by default), not how it
+    is drawn: a mini app in the sidebar is drawn as "app" whatever it says.
     """
     c = _client()
     out = []
