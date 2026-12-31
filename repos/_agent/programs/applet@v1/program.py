@@ -466,8 +466,8 @@ def create(space, name, source, description, icon, title=None, state=None, readm
     that uses fetch, XMLHttpRequest, WebSocket, EventSource or
     sendBeacon is refused. So is a `<form>` or onSubmit: use a button
     with onClick, and onKeyDown for Enter.
-    Read first: `get_skill("miniappStyles")` (look) and
-    `get_skill("miniappData")` (values, more calls).
+    First print, with full_output: `get_skill("miniappStyles")` and
+    `get_skill("miniappData")` (more calls).
 
     Where data goes:
     - `React.useState`: view state, not saved.

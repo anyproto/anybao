@@ -1,6 +1,6 @@
 # Skill: miniappData
 
-Data in a custom mini app: read it before you write one.
+Data in a custom mini app: value shapes, settings, live views, limits, links. Read it before you write one, with `full_output: true`.
 
 ## Where state lives
 - Shared and live: `useAnytypeState` (ONE small value: call it once)
@@ -41,7 +41,8 @@ h("select", {value: v?.[0] || "", onChange: e => any.objects.update(row.id,
 - Lists, even for one value: choice `["<option key>"]`, relation
   `["any://<object id>"]`, member `["any://u/<person id>"]`. A write
   replaces the whole list.
-- date: midnight UTC; show `v.$date.slice(0, 10)`.
+- date: midnight UTC; show it as `v.$date.slice(0, 10)`, not in local
+  time, or some people see the day before.
 - `invalid_params`: `NaN`, a bad date, an unknown option, a link to no
   object, a malformed id (an unknown one: `not_found`), a filter or sort
   on a type the query does not name.
@@ -53,24 +54,43 @@ h("select", {value: v?.[0] || "", onChange: e => any.objects.update(row.id,
 `any.members.list()` → `[{id, name, active}]`: map id to name.
 
 ## Live
-A changed query gives `rows: []`, `loading: true`; if only `limit` grows,
-the rows stay. `any.records` (chat, page blocks) has no subscribe: watch
-the object, read again when `modifiedAt` moves:
+A changed query gives `rows: []`, `loading: true`; if only `limit` grows
+("Show more"), the current rows stay while it loads. Records of an object
+(chat messages, page blocks, a dataset) have a hook too. It waits while
+the id is null:
 ```js
-var chat = useAnyQuery({type: "general_chat"}).rows[0];
-React.useEffect(() => { if (chat) any.records.query(chat.id, "chat_messages",
-  {sort: ["-createdAt"]}).then(r => setMessages(r.records), fail);
-}, [chat && chat.modifiedAt.$date]);
+// useAnyRecords(objectId, dataset, query) → {rows, hasNext, loading, error}
+var chat = useAnyQuery({type: "general_chat"}).rows[0]; // types.list hides this type
+var messages = useAnyRecords(chat && chat.id, "chat_messages",
+  {sort: ["-createdAt"], limit: 50}).rows; // newest first
 ```
+Keep the order of the rows: a message's `createdAt` is a label (the
+author's clock), so never sort by it yourself. Outside React:
+`any.records.subscribe(objectId, dataset, query, onPage, onError?)`.
 
 ## Limits
-- 16 subscriptions (`too_many`): one query for all rows, not one each.
-  `include: ["contact"]` adds an owner's properties to rows.
-- 200 rows a page, no offset or count: show "200+". Next page of sort
-  `["-createdAt"]`: `{"$or": [{createdAt: {"$lt": last.createdAt}},
+- 16 subscriptions, hooks included (`too_many`): one query for
+  all rows, not one each. `include: ["contact"]` adds an owner's
+  properties to rows.
+- 200 rows a page, no offset or count: show "200+". The next page
+  of objects sorted `["-createdAt"]`: `{"$or": [{createdAt: {"$lt": last.createdAt}},
   {createdAt: last.createdAt, id: {"$gt": last.id}}]}`.
-- 200 calls in 10 s, reads too. Bulk writes: 4 at a time; on
-  `rate_limited` wait 2 s, then retry.
+- 200 calls in 10 s, reads too. Bulk writes: 4 at a time, and a
+  refused one waits:
+```js
+async function each(items, write) { // each(rows, r => any.objects.update(r.id, changes))
+  var queue = items.slice();
+  await Promise.all([1, 2, 3, 4].map(async () => {
+    while (queue.length) {
+      var item = queue.shift();
+      for (;;) try { await write(item); break; } catch (e) {
+        if (e.code !== "rate_limited") throw e;
+        await new Promise(r => setTimeout(r, 2000));
+      }
+    }
+  }));
+}
+```
 
 ## Actions
 - `any.objects.update(id, {file: ["contact"], unfile: […]})`: into and
@@ -78,8 +98,9 @@ React.useEffect(() => { if (chat) any.records.query(chat.id, "chat_messages",
 - Undo of `remove`: `any.objects.restore(id)`. `get` answers for a
   binned object too, with `bin` in `collections`.
 - `any.openLink(url)`, http(s): the client asks first; plain links do
-  nothing. Only on a click, never on load; no space data in the
-  address unless asked for. `cancelled` is a No, not an error. 10 a minute.
+  nothing. Only on a click on a link or button the person sees, never
+  on load; no space data in the address unless asked for. `cancelled`
+  is a No, not an error. 10 a minute.
 
 It cannot search page bodies, write one (`any.open(id)`: edit there) or
 list the bin.

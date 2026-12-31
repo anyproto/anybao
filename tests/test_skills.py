@@ -134,7 +134,8 @@ def test_miniapp_data_teaches_values_live_views_and_limits():
     assert body.startswith("# Skill: miniappData\n")
     for needle in ("any.me.get()", "any.members.list()", "any.properties.list(", "canEdit",
                    "useAnytypeState", "React.useState", "any.data", "any://u/<person id>",
-                   '"any://<object id>"', "option key", "modifiedAt", "general_chat",
+                   '"any://<object id>"', "option key", "useAnyRecords(",
+                   "any.records.subscribe(", "general_chat",
                    "loading", "rate_limited", "too_many", "invalid_params", "not_found",
                    "$gt", "any.open(id)", "useMySettings", "any.openLink(url)", "`cancelled`",
                    "any.objects.restore(id)", "{file: [", "unfile", "`A-Za-z0-9._:-`",
@@ -145,7 +146,10 @@ def test_miniapp_data_teaches_values_live_views_and_limits():
     assert "applet" not in body      # the user's word is "mini app"
     first = " ".join(body.split("\n\n")[1].split())
     assert first.startswith("Data in a custom mini app") and len(first) <= 200, len(first)
-    assert (len(repr(body)) + 3) // 4 <= 1000      # one get_skill() shows it whole
+    # over the inline cap of a cell: its index line says how to print it whole
+    assert "`full_output: true`" in first
+    assert (len(repr(body)) + 3) // 4 <= 1400
+    assert "read again" not in body      # records have a live read
     program = SKILLS_DIR.parent / "programs" / "applet@v1" / "program.py"
     assert 'get_skill("miniappData")' in program.read_text()
 
