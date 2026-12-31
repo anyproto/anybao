@@ -411,6 +411,22 @@ def test_the_network_guard_leaves_state_alone(world):
     assert ma.edit(SID, "timer", '"x"', '"fetch(1)"', block="state")["ok"]
 
 
+# the client's method table (any-ui `@any/miniapp-host`, protocol 1)
+METHODS = ("types.list", "collections.list", "objects.query", "objects.get", "objects.create",
+           "objects.update", "objects.remove", "records.query", "records.modify", "data.query",
+           "data.set", "data.remove", "open")
+
+
+def test_help_of_create_carries_the_authoring_contract():
+    app = load_kernel(effect=Server())
+    text = app.describe(app.use("applet@v1").create)
+    for method in METHODS:
+        assert f"any.{method}(" in text, method
+    for word in ("useAnytypeState", "no network", "forbidden", "not_found", "unavailable",
+                 "invalid_params", '"document"', '"app"', "names\n    a space"):
+        assert word in text or word.replace("\n    ", "\n") in text, word
+
+
 def test_a_title_equal_to_another_slug_never_takes_its_address(world):
     srv, ma, _ = world
     a = make(ma, "notes", title="timer")
