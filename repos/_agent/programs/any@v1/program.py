@@ -63,9 +63,54 @@ def _strip_title_heading(content, title):
 _PROGRAM_COLLECTIONS = ("connector", "plugin", "any_ui")
 
 
+_TRANSLIT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh",
+    "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o",
+    "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "kh", "ц": "ts",
+    "ч": "ch", "ш": "sh", "щ": "shch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu",
+    "я": "ya", "і": "i", "ї": "yi", "є": "ye", "ґ": "g",
+    "ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss",
+    "à": "a", "á": "a", "â": "a", "ã": "a", "å": "a", "æ": "ae", "ç": "c", "è": "e",
+    "é": "e", "ê": "e", "ë": "e", "ì": "i", "í": "i", "î": "i", "ï": "i", "ñ": "n",
+    "ò": "o", "ó": "o", "ô": "o", "õ": "o", "ø": "o", "ù": "u", "ú": "u", "û": "u",
+    "ý": "y", "ÿ": "y", "œ": "oe", "ł": "l", "ń": "n", "ś": "s", "ź": "z", "ż": "z",
+    "ą": "a", "ę": "e", "ć": "c", "č": "c", "š": "s", "ž": "z", "ř": "r", "ě": "e",
+    "ů": "u", "ő": "o", "ű": "u", "ğ": "g", "ı": "i", "ş": "s",
+}
+
+
+def _ascii_name(name):
+    """A display name in ASCII letters: Cyrillic and Latin letters with
+    marks are transliterated ("Книги" -> "Knigi", "Bücher" -> "Buecher");
+    any other non-ASCII letter becomes `u<hex code point>`, so the key
+    stays ASCII and stable. ASCII passes through untouched.
+    """
+    out = []
+    for ch in str(name):
+        if ch.isascii():
+            out.append(ch)
+            continue
+        low = ch.lower()
+        if low in _TRANSLIT:
+            t = _TRANSLIT[low]
+            out.append(t.capitalize() if ch != low and t else t)
+        elif ch.isalnum():
+            out.append(f"u{ord(ch):x}")
+        else:
+            out.append("_")
+    return "".join(out)
+
+
 def _slugify_xkey(name):
-    """Stable snake_case programmatic key from a display name:
-    "Agent Memory" -> "agent_memory", "ComicBook" -> "comic_book".
+    """Stable snake_case ASCII key from a display name: "Agent Memory"
+    -> "agent_memory", "ComicBook" -> "comic_book", "Книги" -> "knigi".
+    """
+    return _slugify_raw(_ascii_name(name))
+
+
+def _slugify_raw(name):
+    """The slug without transliteration — what named a definition
+    before keys were kept ASCII; read to find those again.
     """
     out = []
     prev_lower = False
@@ -233,6 +278,40 @@ _DATASET_TIME_KEYS = {d["key"]: _datetime_keys(d) for d in
 _CANONICAL_COLLECTIONS = ("chat_messages", "editor_blocks", "objects")
 # the catalog's general chat — the one chat a space has (ADR-027 §1)
 _BAO_BUNDLE = "bao/v1"          # the harness bundle: bao space only (ADR-017 §0)
+# The Main Context page (ADR-039): one ordinary page per space, the root
+# of a DERIVED bundle — the same object id for every device and member.
+_CONTEXT_BUNDLE = "bao.context/v1"
+_CONTEXT_NAME = "Main Context"
+# bao's own listed stores: structure of the harness, not of the user
+# (the programs store and its filing collections, gmailSync's mailbox)
+_BAO_OWN_DEFS = frozenset({"agent_brain", "agent_log", "agent_skill", "program",
+                           "connector", "plugin", "any_ui", "mailbox"})
+_NO_COUNT_ABOVE = 200   # definitions: past it get_space_context skips the count read
+_CONTEXT_SKELETON = ("## Purpose\n\n## Where things go\n\n## Conventions\n\n"
+                     "## Decisions\n\n## Do not\n")
+_CONTEXT_HINT_HAS = (
+    'this space has a Main Context page: a created, renamed or deleted collection '
+    'or type gets, changes or loses its line now, in this run: '
+    'c.note_space_context(space, "where", "<Name>: <what goes in it>") '
+    '(a rename or a delete: replaces="<old name>"; line=None removes the line)')
+_CONTEXT_HINT_NONE = (
+    "no Main Context page here; make one only to record a rule, a convention or a "
+    "decision the structure cannot show: c.note_space_context(space, "
+    '"conventions", "<the rule>") creates the page and writes the line')
+_CONTEXT_HINT_PROP = (
+    "a property changed: touch the Main Context page only if this changes a "
+    "convention it states (what an empty value means, who fills it): "
+    'c.note_space_context(space, "conventions", "<the rule>", '
+    'replaces="<text of the old line>")')
+_CONTEXT_SECTIONS = ("purpose", "where", "conventions", "decisions", "do_not")
+_CONTEXT_SECTION_NAMES = {"purpose": 0, "where": 1, "where things go": 1,
+                          "conventions": 2, "decisions": 3, "do_not": 4,
+                          "do not": 4, "donot": 4}
+_CONTEXT_LINE_MAX = 200
+_CONTEXT_WORDS_MAX = 400
+_KEY_TOKEN = re.compile(r"`[a-z0-9]+(?:_[a-z0-9]+)*`")   # an xKey in backticks
+_STRUCTURE_PROPS_MAX = 6     # property names per collection row of get_space_context
+_STRUCTURE_PROPS_FOR = 12    # collections that get them (one read each, cached)
 # The account's favourites: a client-registered bundle on the TECH space
 # (any docs/25-favorites.md). The declaration is pinned at first install
 # and shipped VERBATIM by every client — this is any-ui's, field for
@@ -451,6 +530,19 @@ def _format_type_icon(icon, what="type"):
     return _icon_v2({"kind": "pack", "ref": {"packId": _ICON_LUCIDE, "glyphId": g}})
 
 
+def _any_group_icon(grp):
+    """An `icon` written inside the `any` group, normalized like the
+    top-level `icon`: a draft dict or a bare emoji becomes the stored
+    value; a stored value (icon:v2…, a file link) passes.
+    """
+    if not isinstance(grp, dict) or "icon" not in grp:
+        return
+    v = grp["icon"]
+    if isinstance(v, dict) or (isinstance(v, str) and v
+                               and not v.startswith((_ICON_PREFIX, "any://"))):
+        grp["icon"] = _format_object_icon(v)
+
+
 def _format_object_icon(icon):
     """An object's `icon` draft -> the stored `any.icon` value: an emoji
     (icon:v2) or the picture's file link verbatim; None clears. A
@@ -489,7 +581,7 @@ _KINDS = ("string", "number", "boolean", "null", "array", "object",
 # the kind a slug implies when a caller omits `kind` (any never derives
 # it — the client does, so a bare {"xFormat": {"type": "date"}} works)
 _KIND_OF_SLUG = {
-    "choice": "array", "relation": "array",
+    "choice": "array", "relation": "array", "member": "array",
     "date": "datetime", "datetime": "datetime",
     "checkbox": "boolean",
     "number": "number", "currency": "number", "percent": "number",
@@ -574,6 +666,28 @@ def _lexid_after(pos):
     if 0 <= i < len(_LEXID_ALPHABET) - 1:
         return pos[:-1] + _LEXID_ALPHABET[i + 1]
     return pos + "1"
+
+
+def _lexid_between(a, b):
+    """A position after `a` and before `b` (byte compare); `b` empty or
+    not after `a` ⇒ just after `a`.
+    """
+    a, b = a or "", b or ""
+    if not b or not a < b:
+        return _lexid_after(a)
+    n = 0
+    while n < len(a) and n < len(b) and a[n] == b[n]:
+        n += 1
+    pre, ra, rb = a[:n], a[n:], b[n:]
+    ia = _LEXID_ALPHABET.find(ra[0]) if ra else -1
+    ib = _LEXID_ALPHABET.find(rb[0])
+    if ib - ia > 1:
+        return pre + _LEXID_ALPHABET[(ia + ib) // 2]
+    if ra:
+        return a + "V"
+    if rb[1:]:
+        return pre + rb[0] + _lexid_between("", rb[1:])
+    return _lexid_after(a)
 
 
 def _assign_handles(props):
@@ -758,6 +872,9 @@ class _Client:
         self._wiki_cache = {}      # space -> {collectionId, parentId, pos, folder}
         self._catalog_cache = None  # the server's usecase catalog
         self._collections_ready = set()   # spaces whose collections app is set up
+        self._context_pages = {}     # space -> Main Context page id | None
+        self._quiet_defs = 0         # >0: internal definition writes, no contextPage nudge
+        self._repo_spaces = None     # the overlay (agent / connectors repo) space ids
         self._tech_space_id = None   # the account's tech space (favourites live there)
         self._favorites = None       # (techSpaceId, rootId, entries collection)
 
@@ -1367,9 +1484,50 @@ class _Client:
             # hydration uses
             self._assert_links_in_space(space, handle, explicit)
             return out
+        if fmt == "member":
+            vals = value if isinstance(value, list) else [value]
+            out = []
+            for v in vals:
+                uri = self._member_uri(space, handle, v)
+                if uri not in out:
+                    out.append(uri)
+            if len(out) > 1 and not _multiple(pdef):
+                raise ValueError(
+                    f'"{handle}" is a single member — pass one person, not {len(out)}')
+            return out
         if fmt in ("date", "datetime"):
             return self._encode_instant(handle, fmt, value)
         return self._encode_kind(handle, kind, value)
+
+    def _member_uri(self, space, handle, v):
+        """A member property's value: `any://u/<identity>` of a space
+        member, from that link, a `list_members` row, an identity or
+        a member's name (exactly one match).
+        """
+        if isinstance(v, dict):
+            v = v.get("uri") or v.get("identity")
+        rows = self.list_members(space)
+        text = v.strip() if isinstance(v, str) else ""
+        want = text.lower()
+        if text.startswith("any://u/"):
+            text = text[len("any://u/"):]
+        hits = [m for m in rows if text and (m.get("identity") == text
+                                             or (m.get("name") or "").lower() == want)]
+        active = [m for m in hits if m.get("status") == "active"]
+        if len(active) == 1:      # a member who left does not shadow one who is here
+            hits = active
+
+        def show(ms):
+            return ", ".join(f'{m.get("name") or "(no name)"} ({m.get("uri")})' for m in ms[:12])
+        if len(hits) != 1:
+            raise ValueError(
+                f'"{handle}" is a member property — pass a member of this space: '
+                f"a name, an identity, or the `uri` of a list_members row; "
+                f"{json.dumps(v)[:60]} matches {len(hits)}"
+                + (f": {show(hits)} — pass the uri of one" if hits else
+                   f". Members: {show(rows) or 'none'}")
+                + ". Someone who is not a member is a page (a relation) or plain text.")
+        return hits[0].get("uri") or f"any://u/{hits[0]['identity']}"
 
     def _assert_links_in_space(self, space, handle, ids):
         """Every explicit link id must be an object of `space` (links
@@ -1458,6 +1616,12 @@ class _Client:
         filt = {"any.name": name}
         clauses = [filt]
         if isinstance(cand_filter, dict) and cand_filter:
+            # the stored condition speaks xKeys, as every filter does
+            stored = cand_filter
+            try:
+                cand_filter = self._resolve_filter(space, stored)
+            except ValueError:
+                cand_filter = stored   # a key that no longer resolves: sent as stored
             clauses.append(cand_filter)
         targets = [t for t in rel.get("targetTypes") or []
                    if isinstance(t, str) and self._resolve_type_seg(space, t)]
@@ -1561,8 +1725,7 @@ class _Client:
             for key, o in pending.items():
                 for leaf in ("name", "color", "pos"):
                     sets[f"xFormat.options.{key}.{leaf}"] = o[leaf]
-            self._call("patch",
-                       f"/v1/spaces/{space}/types/{tid}/properties/{pid}",
+            self._call("patch", f"{self._props_path(space, tid)}/{pid}",
                        {"set": sets})
             self._props_cache.pop((space, tid), None)
         ctx["option_patches"] = {}
@@ -1833,9 +1996,10 @@ class _Client:
         verbatim — their keys are already literal handles; `any.type`
         and `any.collections` VALUES become xKeys. `_ver` (CRDT
         version noise) is DROPPED — tokens the model can't use;
-        normalize=False keeps it. `any.directCollections` is DROPPED
-        too (ADR-029 §2, amended 2026-12-11); normalize=False keeps
-        it.
+        normalize=False keeps it. `any.directCollections` (what the
+        object was filed under by hand, as xKeys) is kept only when
+        it differs from `any.collections` — a nested collection adds
+        its ancestors there; absent = the two lists are the same.
         """
         if not isinstance(rec, dict):
             return rec
@@ -1870,10 +2034,19 @@ class _Client:
                 ag["type"] = self._dexify(space, ag["type"])
             if isinstance(ag.get("collections"), list):
                 ag["collections"] = self._dexify(space, ag["collections"])
-            # the synced direct memberships (any v0.7): raw ids that
-            # repeat `collections` while no collection has a parent.
-            # Nesting is not taught yet, so the read speaks one list.
-            ag.pop("directCollections", None)
+            # the synced direct memberships (any v0.7): they repeat
+            # `collections` while no collection has a parent — kept
+            # only when an ancestor makes the two lists differ.
+            direct = ag.pop("directCollections", None)
+            if isinstance(direct, list):
+                direct = self._dexify(space, direct)
+
+                def filed(keys):   # the built-ins (bin, …) are never nested
+                    return sorted(str(k) for k in keys
+                                  if k not in _BUILTIN_COLLECTION_IDS and k != "template")
+                if not isinstance(ag.get("collections"), list) \
+                        or filed(direct) != filed(ag["collections"]):
+                    ag["directCollections"] = direct
             out["any"] = ag
         return out
 
@@ -1967,10 +2140,15 @@ class _Client:
         # ADR-006 §6, ADR-022 §2
         """Create an object → {link, objectId, resolved?, createdOptions?, warnings?}.
 
+        Link an object in a reply with its `link` (rows of a read: `uri`),
+        never with its id: an id is not a link.
         body: {"type"?, "collections"?, "initialProperties"?, "name"?,
         "description"?, "icon"?, "markdown"?}. An object IS exactly one
         `type` (its class — body, parts, fields; default `page`, the
-        plain document) and is FILED UNDER any number of `collections`
+        plain document — or, when exactly one of the named collections
+        sets a `defaultType`, that type, echoed as `type` in the
+        result — a catalog collection does too: `person` / `contact`
+        rows are a `profile`) and is FILED UNDER any number of `collections`
         (tags; columns when they carry properties). Top-level `name` /
         `description` / `icon` route into the `any` group — `icon` is
         the object's OWN mark, optional: `{"emoji": "🌱"}` or
@@ -2022,6 +2200,11 @@ class _Client:
                 'keyed by owner xKey — {"any": {"name": ...}} — or pass '
                 "name/description/markdown at top level; parent= places "
                 "the object in the page tree.")
+        if isinstance(body.get("initialProperties"), dict):
+            body["initialProperties"] = {
+                k: dict(v) if k == "any" and isinstance(v, dict) else v
+                for k, v in body["initialProperties"].items()}
+            _any_group_icon(body["initialProperties"].get("any"))
         markdown = body.pop("markdown", None)
         body_md = body.pop("body", None)
         if markdown is None:
@@ -2044,11 +2227,16 @@ class _Client:
             nm = grp.get("name") if isinstance(grp, dict) else None
             name = nm if isinstance(nm, str) else None
         tkey = body.pop("type", None)
-        if tkey is None:
-            tkey = _PAGE_TYPE   # the default type: a plain document (ADR-029 §3)
         ckeys = body.pop("collections", None) or []
         if not isinstance(ckeys, list):
             raise ValueError('"collections" must be a list of collection xKeys')
+        defaulted = None
+        if tkey is None:
+            # the collection names the type of its rows (meta.defaultType);
+            # exactly one such type among the named collections is used
+            defaulted = self._default_type_of(space, ckeys)
+            # else the default type: a plain document (ADR-029 §3)
+            tkey = defaulted or _PAGE_TYPE
         bad = [k for k in [tkey, *ckeys] if k in _SYNTHETIC_TYPES]
         if bad:
             raise ValueError(
@@ -2077,6 +2265,7 @@ class _Client:
             wcid = wiki["collectionId"]
             if wcid not in cids:
                 cids.append(wcid)
+            parent = self._tree_parent(parent)
             placement = {wiki["parentId"]: parent,
                          wiki["pos"]: self._next_tree_pos(space, wiki, parent)}
             if folder is not None:
@@ -2098,6 +2287,8 @@ class _Client:
             put = self._put_body(space, object_id, markdown, title=name)
             stripped = isinstance(put, dict) and put.get("strippedTitle") is True
         out = self._write_result(object_id, ctx)
+        if defaulted:
+            out["type"] = defaulted   # taken from the collection's defaultType
         if stripped:
             out["strippedTitle"] = True
         if object_id and self._is_space_id(space):
@@ -2107,6 +2298,29 @@ class _Client:
             # only after a link showed it (ADR-035 §5)
             out = {"link": f"any://o/{space}/{object_id}", **out}
         return out
+
+    def _default_type_of(self, space, ckeys):
+        """The type xKey the named collections give a new row
+        (`meta.defaultType`, any docs/29-client-model.md) when EXACTLY
+        one type is named among them and the space has it; else None.
+        """
+        found = []
+        for ck in ckeys:
+            if not isinstance(ck, str) or ck in _SYNTHETIC_TYPES:
+                continue
+            cid = self._resolve_def(space, ck)
+            cat = self._catalog(space)   # the cached listing: a miss is not refetched
+            meta = (cat["by_id"].get(cid) or {}).get("meta")
+            dt = meta.get("defaultType") if isinstance(meta, dict) else None
+            if not isinstance(dt, str) or not dt or dt in _SYNTHETIC_TYPES:
+                continue
+            tid = dt if dt in cat["by_id"] or dt in _BUILTIN_TYPE_IDS \
+                else cat["by_xkey"].get(dt)
+            if tid is None or self._def_kind(space, tid) != "type":
+                continue   # a handle no type here carries reads as absent
+            if tid not in [t for t, _ in found]:
+                found.append((tid, (cat["by_id"].get(tid) or {}).get("xKey") or dt))
+        return found[0][1] if len(found) == 1 else None
 
     def _declares_body(self, space, type_ids):
         """Whether any of `type_ids` declares the editor body (`editor_blocks`)."""
@@ -2157,6 +2371,17 @@ class _Client:
             self._cat_invalidate(space)   # the wiki collection is new to the catalog
         return w
 
+    @staticmethod
+    def _tree_parent(parent):
+        """A tree parent as the server keys it: "" or a bare object id.
+        Rows start with `uri`, so a caller often has the any://o/ link;
+        stored verbatim it would file the child under a parent no client
+        and no list_children(<id>) looks for.
+        """
+        if isinstance(parent, str) and parent.startswith("any://"):
+            return parent.rstrip("/").rsplit("/", 1)[-1]
+        return parent
+
     def _next_tree_pos(self, space, wiki, parent):
         """A lexid after the last sibling under `parent` (the client
         allocates positions; the server orders nothing).
@@ -2183,6 +2408,7 @@ class _Client:
         "parentId", "pos"}.
         """
         wiki = self._wiki(space)
+        parent = self._tree_parent(parent)
         wcid = wiki["collectionId"]
         if wcid not in self._owners_of_object(space, object_id)["collections"]:
             self._call("post",
@@ -2208,6 +2434,7 @@ class _Client:
         if not any(b.get("id") == _WIKI_BUNDLE for b in self.list_bundles(space)):
             return []
         wiki = self._wiki(space)
+        parent = self._tree_parent(parent)
         wcid = wiki["collectionId"]
         return self.query_objects(
             space,
@@ -2252,6 +2479,9 @@ class _Client:
         description = body.pop("description", None)
         has_icon = "icon" in body
         icon = _format_object_icon(body.pop("icon", None)) if has_icon else None
+        if isinstance(body.get("any"), dict):
+            body["any"] = dict(body["any"])
+            _any_group_icon(body["any"])
         ctx = self._write_ctx(create_options)
         groups = self._resolve_prop_groups(space, body, ctx)   # raises before write
         if name is not None:
@@ -2271,7 +2501,10 @@ class _Client:
         owners = self._object_owners.get((space, object_id))
         if owners is not None and isinstance(new_name, str):
             owners["name"] = new_name   # the title strip compares with it
-        return self._write_result(object_id, ctx)
+        out = self._write_result(object_id, ctx)
+        if object_id and self._is_space_id(space):
+            out = {"link": f"any://o/{space}/{object_id}", **out}
+        return out
 
     def _split_by_scope(self, space, tid, patch):
         """One patch per declared scope — the set route takes a single
@@ -3455,12 +3688,13 @@ class _Client:
         return self._warned(r, self._link_warnings(content))
 
     @_public('mutator', label="Editing {object} in {space}")
-    def edit_markdown(self, space, object_id, edits):
+    def edit_markdown(self, space, object_id, edits, new_text=None):
         """Surgical text edits on the editor body — THE point-edit path.
 
         (never get→replace→put, which clobbers concurrent edits).
 
-        `edits`: [{"oldText", "newText", "replaceAll"?}] — matched
+        `edits`: [{"oldText", "newText", "replaceAll"?}] (one edit may
+        also go as `edit_markdown(space, object_id, "<old>", "<new>")`) — matched
         server-side against current state (exact, then whole-line
         fuzzy). All-or-nothing; oldText must be unique unless
         replaceAll. Tick a checkbox: [{"oldText": "- [ ] Buy milk",
@@ -3471,6 +3705,18 @@ class _Client:
         mis-shaped `any://` link in a newText → `warnings` (see
         put_markdown), which also states the body spelling.
         """
+        if isinstance(edits, str) and isinstance(new_text, str):
+            edits = [{"oldText": edits, "newText": new_text}]
+        elif new_text is not None:
+            raise TypeError('edit_markdown(space, object_id, [{"oldText": …, "newText": …}]) '
+                            'or edit_markdown(space, object_id, "<old>", "<new>")')
+        if isinstance(edits, dict):
+            edits = [edits]
+        if isinstance(edits, list):   # the short key names a model reaches for
+            alias = {"old": "oldText", "new": "newText", "old_text": "oldText",
+                     "new_text": "newText"}
+            edits = [{alias.get(k, k): v for k, v in e.items()} if isinstance(e, dict) else e
+                     for e in edits]
         r = self._call("patch", self._md_path(space, object_id),
                        {"edits": edits})
         texts = [e.get("newText") for e in (edits or []) if isinstance(e, dict)]
@@ -3508,7 +3754,7 @@ class _Client:
     # --- editor blocks: the body, one block at a time (parity §C10) ----------
     def _blocks_path(self, space, object_id, block_id=None):
         return (f"/v1/spaces/{space}/objects/{object_id}/editor/editor_blocks/blocks"
-                + (f"/{_urlquote(block_id)}" if block_id else ""))
+                + (f"/{_urlquote(block_id).replace('%3A', ':')}" if block_id else ""))
 
     @_public('mutator', label="Adding a block to {object} in {space}")
     def create_block(self, space, object_id, block):
@@ -3778,34 +4024,42 @@ class _Client:
     def list_types(self, space):
         """Every type in the space — what an object can BE — hidden ones included.
 
-        Rows of {id, xKey, name, hidden?, builtIn?, layout?}, hidden ones
+        Rows of {link?, id, xKey, name, hidden?, builtIn?, layout?} (`link`: a
+        user type's own link — what a reply links), hidden ones
         included (the built-in `page` — the default, a plain document — and
         `dataview`; bao's store types; a catalog app's hidden types). The meta
         rows (any, spaceIndex, type, collection) are not listed: nothing has
         them as a type. Collections (what an object is FILED UNDER: the wiki,
         contact, miniapp, bin, a user's tags) are `list_collections`.
         """
-        return [t for t in self._list_types_raw(space)
-                if t.get("id") not in _SYNTHETIC_TYPES]
+        return self._linked_rows(space, [t for t in self._list_types_raw(space)
+                                         if t.get("id") not in _SYNTHETIC_TYPES])
 
     @_public('getter')
     def list_collections(self, space):
         """Every collection in a space — what an object can be FILED UNDER.
 
-        Rows of {id, xKey, name, hidden?, builtIn?}. A collection is a tag; with
+        Rows of {link?, id, xKey, name, parent, hidden?, builtIn?, meta?}. `link`
+        is the collection's own link — what a reply links. `parent` is
+        the xKey of the collection this one is nested under, or None (wire
+        `parentId`). A collection is a tag; with
         properties (`list_properties(space, "<xKey>")`) a supertag whose columns
         its members carry. Included: the catalog's (`wiki`, `contact`,
         `investor`, …) and the user's; omitted: the meta row `collection` and
         the built-ins `miniapp` (the sidebar) / `bin` (the trash) — reachable by
         name (`trash` / `restore`, `list_apps`), never listed as tags.
         """
-        return [c for c in self._list_collections_raw(space)
+        rows = [c for c in self._list_collections_raw(space)
                 if c.get("id") not in _SYNTHETIC_TYPES
                 and c.get("id") not in _BUILTIN_COLLECTION_IDS]
+        keys = {c.get("id"): c.get("xKey") or c.get("id") for c in rows}
+        return self._linked_rows(space, [
+            {**c, "parent": (keys.get(c["parentId"], c["parentId"])
+                             if c.get("parentId") else None)} for c in rows])
 
     @_public('getter', label="Reading the type {type_key} in {space}")
     def get_type(self, space, type_key):
-        """One type, read fresh → {id, xKey, name, description?, icon?, layout?, hidden?, builtIn?}.
+        """One type, read fresh → {link?, id, xKey, name, description?, icon?, layout?, hidden?}.
 
         `type_key` is the xKey or the id. The cheap read
         when one type matters and its row may have changed in this
@@ -3813,17 +4067,18 @@ class _Client:
         properties.
         """
         tid = self._resolve_type_or_raise(space, type_key)
-        return self._call("get", f"/v1/spaces/{space}/types/{tid}")
+        return self._linked_rows(space, [self._call("get", f"/v1/spaces/{space}/types/{tid}")])[0]
 
     @_public('getter', label="Reading the collection {collection_key} in {space}")
     def get_collection(self, space, collection_key):
-        """One collection, read fresh → {id, xKey, name, description?, icon?, meta?, hidden?}.
+        """One collection, read fresh → {link?, id, xKey, name, description?, icon?, meta?}.
 
         `collection_key` is the xKey or the id; the built-ins
         `miniapp` and `bin` resolve too.
         """
         cid = self._resolve_collection_or_raise(space, collection_key)
-        return self._call("get", f"/v1/spaces/{space}/collections/{cid}")
+        return self._linked_rows(
+            space, [self._call("get", f"/v1/spaces/{space}/collections/{cid}")])[0]
 
     @_public('getter', label="Reading the properties of {type_key} in {space}")
     def list_properties(self, space, type_key, archived=False):
@@ -3925,6 +4180,16 @@ class _Client:
                     "(the xKey is the programmatic handle, never shown to the user).")
         return row
 
+    def _def_slug(self, space, name):
+        """The xKey a name gives a new definition — ASCII; a definition
+        minted under the old, untransliterated slug of the same name
+        keeps answering to it, so an ensure never mints a twin.
+        """
+        new, old = _slugify_xkey(name), _slugify_raw(name)
+        if old != new and old in self._catalog(space)["by_xkey"]:
+            return old
+        return new
+
     def _add_missing_props(self, space, owner_id, props):
         # A draft whose xKey an ARCHIVED definition holds is skipped like
         # an existing one: the user removed that property in the app, and a
@@ -3934,7 +4199,8 @@ class _Client:
             have = {p.get("xKey") for p in self._fetch_props(space, owner_id)}
             for p in props:
                 pxkey = p.get("xKey") or _slugify_xkey(p.get("name") or "")
-                if pxkey in have:
+                if pxkey in have or (not p.get("xKey")
+                                     and _slugify_raw(p.get("name") or "") in have):
                     continue
                 extra = {k: p[k] for k in ("kind", "meta", "xFormat", "scope",
                                            "description") if k in p}
@@ -3946,8 +4212,16 @@ class _Client:
     @_public('mutator', label="Creating the type “{body.name}” in {space}")
     def create_type(self, space, body):
         # ADR-029 §3
-        """Create a type — what an object IS — with its icon and properties (composite ensure).
+        """Create a type — ONLY for a thing that needs its own layout or records.
 
+        A group of like things with shared fields ("track my books") is
+        a COLLECTION whose rows stay `page` (`create_collection`);
+        "different properties" is never a reason for a type (the user
+        asking for "a type" by that word is); a new
+        value on things that have a home is `add_property`. Reuse a
+        fitting type before making one. Give it a one-line
+        `description`. A changed result carries `contextPage` (see
+        `get_space_context`).
         body: {"name", "icon", "xKey"?, "description"?, "hidden"?,
         "layout"?, "meta"?, "body"?: false, "properties"?: [{"name",
         "xKey"?, "kind"?, "xFormat"?}]}. **`icon` is REQUIRED on a listed
@@ -3988,8 +4262,9 @@ class _Client:
         the type out of pickers (bao's stores are). Minting a listed
         type also sets up the space's `collections` app (the client's
         types feature switch) when it lacks one, so the type and its
-        objects show in the UI. Returns {"typeId", "xKey", "created",
-        "addedProps": {xKey: propId}} — reference everything by xKey
+        objects show in the UI. Returns {"link", "typeId", "xKey", "created",
+        "addedProps": {xKey: propId}} (`link`: the type's own link, for
+        a reply) — reference everything by xKey
         afterwards. A TAG — what an object is filed under — is
         `create_collection`.
         """
@@ -4000,7 +4275,7 @@ class _Client:
             raise ValueError(
                 '"weight" does not exist: an object has exactly one type, '
                 "nothing ranks them")
-        xkey = body.get("xKey") or _slugify_xkey(body.get("name") or "")
+        xkey = body.get("xKey") or self._def_slug(space, body.get("name") or "")
         icon = _format_type_icon(body["icon"]) if body.get("icon") else None
         row = self._definition_guards(space, xkey, "type")
         tid = row["id"] if row else None
@@ -4029,8 +4304,13 @@ class _Client:
         self._cat_invalidate(space)   # freshly (re)shaped type -> refresh xKey map
         if created and not body.get("hidden"):
             self._ensure_collections_app(space)
-        return {"typeId": tid, "xKey": xkey, "created": created,
-                "addedProps": added, **kept}
+        out = {"typeId": tid, "xKey": xkey, "created": created,
+               "addedProps": added, **kept}
+        hidden = body.get("hidden") if created else (row or {}).get("hidden")
+        if tid and self._is_space_id(space):
+            out = {"link": f"any://o/{space}/{tid}", **out}
+        self._wants_description(out, body, created, "type")
+        return self._nudged(space, out, changed=created or bool(added), hidden=hidden)
 
     def _ensure_body_part(self, space, type_id):
         """Declare the editor body on a type that lacks it (the
@@ -4079,6 +4359,9 @@ class _Client:
         missing, patches, moves = [], [], []
         for p in props or []:
             pxkey = p.get("xKey") or _slugify_xkey(p.get("name") or "")
+            if not p.get("xKey") and pxkey not in have \
+                    and _slugify_raw(p.get("name") or "") in have:
+                pxkey = _slugify_raw(p.get("name") or "")   # minted before keys were ASCII
             cur = have.get(pxkey)
             if cur is None:
                 missing.append(p)
@@ -4229,7 +4512,7 @@ class _Client:
     _PATCH_KEYS = {"types": ("name", "description", "hidden", "icon", "layout", "meta",
                              "properties"),
                    "collections": ("name", "description", "hidden", "icon", "meta",
-                                   "properties")}
+                                   "properties", "parent", "defaultType")}
 
     def _patch_def(self, space, route, did, owner_key, body):
         """The shared body of patch_type / patch_collection: the
@@ -4250,6 +4533,15 @@ class _Client:
                 wire[k] = body[k]
         if "layout" in body:
             wire["layout"] = body["layout"]          # None clears it
+        if "parent" in body:
+            # None (or "") un-nests; a cycle / too deep a chain is the
+            # server's 409 collection.cycle / 400 collection.depth_exceeded
+            wire["parentId"] = (self._parent_id(space, body["parent"], did)
+                                if body["parent"] else "")
+        if "defaultType" in body:   # None / "" clears it
+            wire["meta"] = {**(wire.get("meta") or {}),
+                            "defaultType": (self._default_type_value(space, body["defaultType"])
+                                            if body["defaultType"] else "")}
         if "icon" in body:
             what = "type" if route == "types" else "collection"
             if not self._is_user_def(row) or row.get("xKey") in self._catalog_handles():
@@ -4273,11 +4565,147 @@ class _Client:
             changes = [self._move_kind(space, did, have[pid], kind, draft)
                        for pid, kind, draft in moves]
         self._cat_invalidate(space)
-        return {("typeId" if route == "types" else "collectionId"): did,
-                "xKey": row.get("xKey") or did,
-                "changed": ["icon" if k == "iconCid" else k for k in wire],
-                "addedProps": added, "patchedProps": [x for x, _, _ in patches],
-                "kindChanges": changes}
+        names = {"iconCid": "icon", "parentId": "parent"}
+        out = {("typeId" if route == "types" else "collectionId"): did,
+               "xKey": row.get("xKey") or did,
+               "changed": [names.get(k, k) for k in wire],
+               "addedProps": added, "patchedProps": [x for x, _, _ in patches],
+               "kindChanges": changes}
+        # a definition that is hidden and stays hidden is not the user's structure
+        hidden = row.get("hidden") and wire.get("hidden", True)
+        if self._is_space_id(space) and self._is_user_def(row):
+            out = {"link": self._def_link(space, did), **out}
+        return self._nudged(space, out, hidden=hidden)
+
+    def _parent_id(self, space, parent, child_id=None):
+        """The id of the collection a `parent` xKey names — never the
+        collection itself.
+        """
+        pid = self._resolve_collection_or_raise(space, parent)
+        if pid == child_id:
+            raise ValueError(f'a collection cannot be its own parent ("{parent}")')
+        return pid
+
+    # --- nesting: what a change takes out of view ------------------------------
+    def _parent_map(self, space):
+        """{collection id: parent id} of the space's nested collections."""
+        return {c["id"]: c["parentId"] for c in self._catalog(space)["crows"]
+                if c.get("id") and c.get("parentId")}
+
+    @staticmethod
+    def _closure(direct, parents):
+        """Direct memberships plus every ancestor — what `any.collections`
+        holds (any docs/29-client-model.md).
+        """
+        out = []
+        for d in direct:
+            seen = 0
+            while d and d not in out and seen < 32:
+                out.append(d)
+                d = parents.get(d)
+                seen += 1
+        return out
+
+    def _nesting_impact(self, space, cid, parents_after, gone=None):
+        """What the members of `cid` (its sub-collections' too) lose
+        when the nesting becomes `parents_after` (`gone` = a deleted
+        collection): {"left": {xKey: objects}, "hidden": {xKey:
+        objects with values there}, "capped": bool}. One query, 1000
+        members at most.
+        """
+        before = self._parent_map(space)
+        rows = self._call("post", f"/v1/spaces/{space}/objects/query",
+                          {"filter": {"any.collections": cid}, "limit": 1000}
+                          ).get("records") or []
+        cat = self._catalog(space)["by_id"]
+        left, hidden, touched = {}, {}, 0
+        for r in rows:
+            anyg = r.get("any") if isinstance(r, dict) else None
+            if not isinstance(anyg, dict):
+                continue
+            direct = anyg.get("directCollections")
+            if not isinstance(direct, list):
+                direct = anyg.get("collections") or []
+            old = self._closure(direct, before)
+            new = self._closure([d for d in direct if d != gone], parents_after)
+            blind = False
+            for lost in old:
+                if lost in new and lost != gone:
+                    continue
+                key = (cat.get(lost) or {}).get("xKey") or lost
+                left[key] = left.get(key, 0) + 1
+                if isinstance(r.get(lost), dict) and r[lost]:
+                    hidden[key] = hidden.get(key, 0) + 1
+                    blind = True
+            touched += blind
+        capped = len(rows) >= 1000
+        # `n` — the objects that lose sight of values; the number a
+        # confirmed call must repeat. Past the cap nobody counted the rest:
+        # the members read stand in
+        return {"left": left, "hidden": hidden, "capped": capped,
+                "n": len(rows) if capped else touched}
+
+    @staticmethod
+    def _impact_text(impact):
+        def each(d):
+            return ", ".join(f"{n} from {k}" for k, n in d.items())
+        text = f"objects left collections: {each(impact['left'])}"
+        if impact["hidden"]:
+            text += ("; their values there are stored but no longer shown: "
+                     + each(impact["hidden"]))
+        if impact["capped"]:
+            text += " (only the first 1000 members were counted: there are more)"
+        return text + " (objects in the bin count too)"
+
+    def _nesting_guard(self, space, fn, what, impact, confirm):
+        """Refuse a nesting change that hides values unless confirmed;
+        → the `warning` text for the result (None when nothing leaves).
+        """
+        if impact["hidden"] or impact["capped"]:
+            # the value is the interlock, computed from the state NOW: True, a
+            # guess, or the value of an earlier refusal after the state changed
+            # is no yes to THIS impact. One owner: its count. Several: every
+            # owner with its count, so the same total over other owners fails
+            n = impact["n"]
+            if len(impact["hidden"]) > 1:
+                n = ",".join(f"{k}:{c}" for k, c in sorted(impact["hidden"].items()))
+            if isinstance(confirm, bool) or confirm != n:
+                raise ValueError(
+                    f"{fn}: {what} would hide values — {self._impact_text(impact)}. "
+                    "Nothing was changed. Tell the user exactly this first; after their "
+                    f"yes call again with confirm={n!r} "
+                    + ("(that number, not True)." if isinstance(n, int)
+                       else "(exactly that text, not True)."))
+        return self._impact_text(impact) if impact["left"] else None
+
+    @staticmethod
+    def _filled(group):
+        """The property ids of a record group that hold a value."""
+        if not isinstance(group, dict):
+            return []
+        return [k for k, v in group.items() if v not in (None, "", [], {})]
+
+    def _prop_names(self, space, owner_id, prop_ids):
+        names = {p.get("id"): p.get("name") or p.get("handle")
+                 for p in self._type_props(space, owner_id)}
+        return [names.get(i) or i for i in prop_ids]
+
+    @staticmethod
+    def _confirm_number(fn, what, n, confirm):
+        """The interlock of a write that hides or loses filled values:
+        refused until the call repeats the number it reported.
+        """
+        if n and (isinstance(confirm, bool) or confirm != n):
+            raise ValueError(
+                f"{fn}: {what}. Nothing was changed. Copy each filled value to a new "
+                "home or name it in the plan, tell the user exactly this, and after "
+                f"their yes call again with confirm={n} (that number, not True).")
+
+    def _default_type_value(self, space, type_key):
+        """`meta.defaultType` holds the type's xKey (any docs/29-client-model.md)."""
+        tid = self._resolve_type_or_raise(space, type_key)
+        row = self._catalog(space)["by_id"].get(tid) or {}
+        return row.get("xKey") or tid
 
     @_public('mutator', label="Changing the type {type_key} in {space}")
     def patch_type(self, space, type_key, body):
@@ -4305,7 +4733,8 @@ class _Client:
         and draft is checked before the first write. Options of a
         choice: set_option. Returns {"typeId", "xKey", "changed":
         [keys], "addedProps": {xKey: id}, "patchedProps": [xKey],
-        "kindChanges": [change_property_kind results]}; read each
+        "kindChanges": [change_property_kind results],
+        "contextPage"?}; read each
         `failed` list and tell the user what did not move.
         create_type is the other half: it makes a type or adds what
         is missing, and never reshapes.
@@ -4314,12 +4743,24 @@ class _Client:
         return self._patch_def(space, "types", tid, type_key, body)
 
     @_public('mutator', label="Changing the collection {collection_key} in {space}")
-    def patch_collection(self, space, collection_key, body):
+    def patch_collection(self, space, collection_key, body, confirm=False):
         """Change an EXISTING collection: its name, description, meta and properties.
 
         The body of create_collection, for a collection that exists:
         {"name"?, "description"?, "hidden"?, "icon"?, "meta"?,
-        "properties"?}; only the keys you pass change. `icon` is
+        "parent"?, "defaultType"?, "properties"?}; only the keys you
+        pass change. `parent` (a collection xKey; None un-nests) —
+        nesting hides values: moving or un-nesting a collection drops
+        its members out of the old parent and stops showing that
+        parent's values; do not use unless the user asks for a nested
+        collection by that word. A move out of a parent that would
+        hide values is REFUSED with the counts; list them to the user,
+        and after their yes repeat the call with `confirm=<the number
+        the refusal names>` (True is refused); the result then carries
+        `warning`. A loop or too deep a chain errors
+        (collection.cycle / collection.depth_exceeded).
+        `defaultType` is a type xKey; None clears it.
+        `icon` is
         {"glyph": "<Lucide name>"}, never an emoji. `collection_key` is the xKey
         (or id); the xKey never changes. `description: ""` clears
         it; `meta` is patched key by key; `hidden: True` takes it
@@ -4329,17 +4770,45 @@ class _Client:
         moves the property to that kind, nothing is removed. A
         built-in collection refuses (400 collection.registered).
         Returns {"collectionId", "xKey", "changed", "addedProps",
-        "patchedProps", "kindChanges"}.
+        "patchedProps", "kindChanges", "contextPage"?}.
         """
         cid = self._resolve_collection_or_raise(space, collection_key)
-        return self._patch_def(space, "collections", cid, collection_key, body)
+        warning = None
+        if isinstance(body, dict) and "parent" in body:
+            before = self._parent_map(space)
+            new_pid = self._parent_id(space, body["parent"], cid) if body["parent"] else None
+            if before.get(cid) and before.get(cid) != new_pid:
+                after = {k: v for k, v in before.items() if k != cid}
+                if new_pid:
+                    after[cid] = new_pid
+                warning = self._nesting_guard(
+                    space, "patch_collection",
+                    f'taking "{collection_key}" out of its parent',
+                    self._nesting_impact(space, cid, after), confirm)
+        out = self._patch_def(space, "collections", cid, collection_key, body)
+        if warning:
+            out["warning"] = warning
+        return out
 
     @_public('mutator')
     def create_collection(self, space, body):
-        """Create a collection — a tag, what objects are FILED UNDER — with properties.
+        """Create a collection — the DEFAULT home for a group of like things; rows stay `page`.
 
+        "Track my X" = a collection "X" (plural, Title case, with a
+        one-line description) carrying the shared fields as properties;
+        reuse a fitting one first. Organize FLAT: a subset with fields
+        of its own (enterprise clients), or a field two kinds of thing
+        share, is its own small collection that an object is filed
+        under IN ADDITION — an object can be in any number of them.
+        `parent` (a collection xKey) nests instead — nesting hides
+        values: moving or un-nesting a collection drops its members
+        out of the old parent and stops showing that parent's values;
+        do not use unless the user asks for a nested collection by
+        that word.
         body: {"name", "xKey"?, "description"?, "hidden"?, "icon"?,
-        "meta"?, "properties"?: [{"name", "xKey"?, "kind"?,
+        "meta"?, "parent"?, "defaultType"?: <type xKey — the type
+        create_object gives a row filed here when none is named>,
+        "properties"?: [{"name", "xKey"?, "kind"?,
         "xFormat"?}]} (the property drafts of create_type). `icon` is
         optional: {"glyph": "<Lucide icon name>"}, a glyph and never
         an emoji, as for a type; on an existing collection it is set
@@ -4354,13 +4823,21 @@ class _Client:
         `unchangedProps`; patch_collection applies it); the same handle rules as
         create_type (one namespace with types, builtins, the catalog's
         `wiki` / `contact` / …, record-root keys). Returns
-        {"collectionId", "xKey", "created", "addedProps"}. File objects
+        {"link", "collectionId", "xKey", "created", "addedProps",
+        "contextPage"?} — `link` is the collection's own link, the
+        one to use when a reply links it. File objects
         with `add_to_collection` / `{"collections": [...]}` on create;
         list members with `{"any.collections": "<xKey>"}`.
         """
         body = dict(body or {})
         props = body.pop("properties", None) or []
-        xkey = body.get("xKey") or _slugify_xkey(body.get("name") or "")
+        parent = body.pop("parent", None)
+        default_type = body.pop("defaultType", None)
+        if default_type:
+            body["meta"] = {**(body.get("meta") or {}),
+                            "defaultType": self._default_type_value(space, default_type)}
+        parent_id = self._parent_id(space, parent) if parent else None
+        xkey = body.get("xKey") or self._def_slug(space, body.get("name") or "")
         if "iconCid" in body:
             raise ValueError('a collection takes "icon": ' + _TYPE_ICON_SHAPE
                              + ' — there is no "iconCid" key')
@@ -4378,6 +4855,8 @@ class _Client:
             req["xKey"] = xkey
             if icon is not None:
                 req["iconCid"] = icon
+            if parent_id:
+                req["parentId"] = parent_id
             cid = self._call("post", f"/v1/spaces/{space}/collections", req)["collectionId"]
             created = True
             # the property route needs the owner's KIND before any
@@ -4389,10 +4868,17 @@ class _Client:
             cat["by_xkey"].setdefault(xkey, cid)
             cat["crows"].append(row)
         kept = {} if created else self._unchanged(space, cid, row, body, props)
+        if not created and parent_id and (row.get("parentId") or None) != parent_id:
+            kept["unchangedFields"] = [*kept.get("unchangedFields", []), "parent"]
         added = self._add_missing_props(space, cid, props)
         self._cat_invalidate(space)
-        return {"collectionId": cid, "xKey": xkey, "created": created,
-                "addedProps": added, **kept}
+        out = {"collectionId": cid, "xKey": xkey, "created": created,
+               "addedProps": added, **kept}
+        hidden = body.get("hidden") if created else row.get("hidden")
+        if cid and self._is_space_id(space):
+            out = {"link": f"any://o/{space}/{cid}", **out}
+        self._wants_description(out, body, created, "collection")
+        return self._nudged(space, out, changed=created or bool(added), hidden=hidden)
 
     def _row_root_keys(self, space):
         """The keys a record carries at its root beside the type groups:
@@ -4668,9 +5154,13 @@ class _Client:
 
     @_public('mutator', label="Adding the property “{body.name}” to {type_key} in {space}")
     def add_property(self, space, type_key, body):
-        """Add one property to a type or a collection (named by xKey).
+        """Add one property to a type or collection — a new value on things that have a home.
 
-        Unknown keys error with the catalog. body: {"name", "xKey"?, "kind"?,
+        Prefer it to a new collection or type when the things already
+        live under an owner: `choice` for a closed set of labels,
+        `relation` for things that are objects, a member for people;
+        a short noun without the owner's name. Unknown keys error
+        with the catalog. body: {"name", "xKey"?, "kind"?,
         "xFormat"?, "scope"?, "description"?, "meta"?}. kind ∈ string | number |
         boolean | array | object | datetime (default from the slug, else
         "string"). `xFormat` is the descriptor: {"type": <slug>, "options"?:
@@ -4679,13 +5169,15 @@ class _Client:
         {"multiple": true, …}}. Slugs: `text` `longtext` `markdown` `url`
         `email` `phone` (string), `choice` (array of option keys — one unless
         config.multiple), `relation` (array of any:// links — one unless
-        config.multiple), `date` `datetime` (datetime, written as instant(…)),
+        config.multiple), `member` (a MEMBER of this space — write a member's
+        name or `list_members` uri; a person who is not a member is a
+        relation to their page, or text), `date` `datetime` (datetime, written as instant(…)),
         `number` `currency` `percent` `rating` `duration` (number), `checkbox`
         (boolean), `period` `money` `geo` (object). `meta` takes only `index` (a
         search scope, or "none"). `scope` ∈ synced (default) | account | local —
         pinned like kind. The property is appended to the owner's display order
         (xFormat.pos). `type_key` names a type OR a collection (a column on a
-        supertag). Returns {"propId", "xKey"}. When a property the user removed
+        supertag). Returns {"propId", "xKey", "contextPage"?}. When a property the user removed
         in the app (archived) still holds the xKey of the name, the new one
         takes `<xKey>_2` — use the returned xKey; an explicit `xKey` an
         archived property holds is refused.
@@ -4710,7 +5202,9 @@ class _Client:
                 xkey = f"{stem}_{n}"
             body["xKey"] = xkey
         res = self._post_property(space, tid, body)
-        return {**res, "xKey": body["xKey"]} if isinstance(res, dict) else res
+        if not isinstance(res, dict):
+            return res
+        return self._nudged(space, {**res, "xKey": body["xKey"]}, owner=tid)
 
     def _post_property(self, space, type_id, body):
         body = dict(body or {})
@@ -4726,9 +5220,10 @@ class _Client:
         slug = fmt.get("type")
         if slug is not None and slug not in _KIND_OF_SLUG and slug not in _TEXT_SLUGS:
             raise ValueError(
-                f"unknown xFormat.type {slug!r} — slugs: "
+                f"unknown xFormat.type {slug!r} — the valid slugs: "
                 f"{', '.join([*_TEXT_SLUGS, *_KIND_OF_SLUG])}. A pick-list is "
-                '"choice": {"type": "choice", "options": ["To do", "Done"]}')
+                '"choice": {"type": "choice", "options": ["To do", "Done"]}; a person '
+                'is "member" (a member of this space) or "relation" (a page)')
         if body.get("kind") is None:
             body["kind"] = _KIND_OF_SLUG.get(slug, "string")
         if body["kind"] not in _KINDS:
@@ -4786,7 +5281,8 @@ class _Client:
         "none"), and every leaf under xFormat — xFormat.type (the slug moves
         within the pinned kind), xFormat.pos / .icon,
         xFormat.options.<key>.{name,color, pos}, xFormat.relation.targetTypes (a
-        list) / .filter (a JSON text), xFormat.config.<k>. kind / scope / items
+        list) / .filter (a query condition: a dict or its JSON text),
+        xFormat.config.<k>. kind / scope / items
         / properties are pinned — refused here (define a new property instead).
         A `set` must hit a LEAF (never an object — containers are unset-only);
         `unset` may name a container (unsetting `xFormat.options.<key>` deletes
@@ -4803,11 +5299,16 @@ class _Client:
                     "property.immutable) — kind/scope never change; add "
                     "a new property instead")
         if set:
+            # the relation's filter is ONE leaf: a JSON text; a dict is taken as that
+            set = {k: (json.dumps(v) if isinstance(v, dict) and k.endswith("relation.filter")
+                       else v) for k, v in set.items()}
             for k, v in set.items():
                 if isinstance(v, dict):
                     raise ValueError(
                         f'"{k}": a set targets a leaf — containers are '
-                        "unset-only; set each leaf (…options.<key>.name)")
+                        "unset-only; set each leaf under it "
+                        "(xFormat.options.<key>.name, xFormat.config.<k>); only "
+                        "xFormat.relation.filter takes a whole condition")
             body["set"] = {k: (v if k.startswith("xFormat.") else str(v))
                            for k, v in set.items()}
         if unset:
@@ -4936,7 +5437,7 @@ class _Client:
         return {"propId": p["id"], "xKey": p.get("xKey")}
 
     @_public('mutator')
-    def delete_property(self, space, type_key, prop_key):
+    def delete_property(self, space, type_key, prop_key, confirm=False):
         """Remove a property — PERMANENT; confirm with the user first.
 
         THE way to remove a property. A CRDT tombstone: the id never comes
@@ -4944,61 +5445,118 @@ class _Client:
         property and what is lost, and get the user's yes, before every call.
         Reaches a property the user removed in the app (archived) too, by its
         xKey, name or id (`list_properties(…, archived=True)`). `type_key` is
-        the owner — a type or a collection. Returns {}.
+        the owner — a type or a collection. One query counts the objects that
+        hold a value there: when any does, the call is REFUSED with the count
+        until it is repeated with `confirm=<that number>` (True is refused).
+        Returns {"contextPage"?, "orphanedValues"?}.
         """
         tid = self._resolve_owner_or_raise(space, type_key)
         self._props_cache.pop((space, tid), None)
         gone = self._find_archived(space, tid, prop_key)
         pid = gone["id"] if gone else self._resolve_prop_or_raise(space, tid, prop_key)
+        # one query: the objects that hold a value there lose sight of it for good
+        rows = self._call("post", f"/v1/spaces/{space}/objects/query",
+                          {"filter": {f"{tid}.{pid}": {"$exists": True}}, "limit": 1000}
+                          ).get("records") or []
+        n = len([r for r in rows if isinstance(r, dict) and pid in self._filled(r.get(tid))])
+        self._confirm_number(
+            "delete_property", f'{n}{"+" if len(rows) >= 1000 else ""} object(s) hold a '
+            f'value in "{prop_key}"; deleting the property orphans those values for good',
+            n, confirm)
         self._call("delete", f"{self._props_path(space, tid)}/{pid}")
         self._props_cache.pop((space, tid), None)
-        return {}
+        out = {"orphanedValues": n} if n else {}
+        return self._nudged(space, out, owner=tid)
 
     # --- deleting a definition (ADR-029 §4) -------------------------------------
     @_public('mutator', label="Deleting the type {type_key} in {space}")
-    def delete_type(self, space, type_key):
+    def delete_type(self, space, type_key, confirm=False):
         """PERMANENTLY delete a user type — confirm with the user first.
 
         Deletes the DEFINITION only, never its objects: each keeps the dead type
         (its id in `any.type`, its values under that id) and its body takes no
         more writes. So first give the objects another type (set_type) or trash
         them, unless the user wants them left as they are. No undo. Built-in
-        and catalog types refuse. Returns {}.
+        and catalog types refuse. One query (up to 1000 objects of the type)
+        counts those that hold filled values under it: when any does, the call
+        is REFUSED with the property names until it is repeated with
+        `confirm=<the number the refusal names>` (True is refused). Returns
+        {"contextPage"?, "hiddenOn"?}.
         """
         tid = self._resolve_type_or_raise(space, type_key)
+        hidden = (self._catalog(space)["by_id"].get(tid) or {}).get("hidden")
+        rows = self._call("post", f"/v1/spaces/{space}/objects/query",
+                          {"filter": {"any.type": tid}, "limit": 1000}).get("records") or []
+        held = [r for r in rows if isinstance(r, dict) and self._filled(r.get(tid))]
+        n = len(rows) if len(rows) >= 1000 else len(held)
+        props = sorted({i for r in held for i in self._filled(r.get(tid))})
+        self._confirm_number(
+            "delete_type", f'{len(held)}{"+" if len(rows) >= 1000 else ""} of {len(rows)} '
+            f'object(s) of "{type_key}" hold filled values under it that would be shown '
+            f"nowhere: {', '.join(map(str, self._prop_names(space, tid, props)))}",
+            n, confirm)
         self._call("delete", f"/v1/spaces/{space}/types/{tid}")
         self._cat_invalidate(space)
-        return {}
+        out = {"hiddenOn": len(held)} if held else {}
+        return self._nudged(space, out, hidden=hidden)
 
     @_public('mutator', label="Deleting the collection {collection_key} in {space}")
-    def delete_collection(self, space, collection_key):
+    def delete_collection(self, space, collection_key, confirm=False):
         """PERMANENTLY delete a user collection — confirm with the user first.
 
         Deletes the DEFINITION only: its members stay, each still filed under
         the dead id with the values it held there (out of view; unfile one with
         remove_from_collection by that id). No undo. Built-in and catalog
-        collections refuse. Returns {}.
+        collections refuse. One query (up to 1000 members) counts
+        what goes out of view first: the values its members hold
+        under it, and — nested, or with sub-collections — the parents
+        they held through it. When values would be hidden the call is
+        REFUSED with the counts; list them to the user, and after
+        their yes repeat it with `confirm=<the number the refusal
+        names>` (True is refused). An empty collection, or one whose
+        members hold no values there, deletes at once. Returns
+        {"contextPage"?, "warning"?}.
         """
         cid = self._resolve_collection_or_raise(space, collection_key)
+        hidden = (self._catalog(space)["by_id"].get(cid) or {}).get("hidden")
+        before = self._parent_map(space)
+        after = {k: v for k, v in before.items() if k != cid and v != cid}
+        warning = self._nesting_guard(
+            space, "delete_collection", f'deleting "{collection_key}"',
+            self._nesting_impact(space, cid, after, gone=cid), confirm)
         self._call("delete", f"/v1/spaces/{space}/collections/{cid}")
         self._cat_invalidate(space)
-        return {}
+        out = {"warning": warning} if warning else {}
+        return self._nudged(space, out, hidden=hidden)
 
     # --- membership: the one type, the collections (ADR-029 §4) ---------------
     @_public('mutator', label="Changing the type of {object} to {type_key} in {space}")
-    def set_type(self, space, object_id, type_key):
+    def set_type(self, space, object_id, type_key, confirm=False):
         """Change what an object IS: replace its one type.
 
         Values under the old type stay stored as orphans (and show again if the
         type comes back); the new type's body / fields apply from now on. There
         is no "unset" — every object has a type ("page" for a plain document).
-        Returns {}.
+        Returns {}. One read of the object first: when it holds filled values
+        under its OLD type, they would go out of view — the call is REFUSED
+        naming those properties; copy each to a new home (or name it in the
+        plan), and after the user's yes repeat it with `confirm=<the number
+        the refusal names>` (True is refused). The result then carries
+        `hidden`: [property names].
         """
         tid = self._resolve_type_or_raise(space, type_key)
+        rec = self.get_object(space, object_id, normalize=False) or {}
+        old = (rec.get("any") or {}).get("type")
+        lost = self._filled(rec.get(old)) if old and old != tid else []
+        names = self._prop_names(space, old, lost) if lost else []
+        self._confirm_number(
+            "set_type", f'this object holds {len(lost)} filled value(s) under its '
+            f'type "{self._dexify(space, old)}" that would stay stored but be shown '
+            f"nowhere: {', '.join(map(str, names))}", len(lost), confirm)
         self._call("post",
                    f"/v1/spaces/{space}/properties/{object_id}/type/{tid}")
         self._ds_invalidate(space, object_id=object_id)
-        return {}
+        return {"hidden": names} if names else {}
 
     @_public('mutator', label="Adding {object} to {collection_key} in {space}")
     def add_to_collection(self, space, object_id, collection_key):
@@ -5015,18 +5573,65 @@ class _Client:
         return {}
 
     @_public('mutator')
-    def remove_from_collection(self, space, object_id, collection_key):
+    def remove_from_collection(self, space, object_id, collection_key, keep_parent=True,
+                               confirm=False):
         """Unfile an object from a collection; idempotent, values stay stored.
 
         Idempotent; the values it held under that collection stay stored (back
         in view if refiled); the type is untouched. `"wiki"` takes a page out of
-        the page tree. Returns {}.
+        the page tree. Returns {}. From a NESTED collection: an object that is
+        in the parent only through this child would leave the parent too and
+        lose sight of its values there — so it is filed directly under the
+        nearest parent first, and the result says so: {"keptIn": [parent
+        xKey]}. `keep_parent=False` takes it out of the parents as well:
+        when it holds filled values under them the call is REFUSED naming
+        them, until repeated with `confirm=<the value the refusal names>`. An
+        object that is in the collection only through a sub-collection is NOT
+        removed: {"removed": False, "heldThrough": [sub-collection xKeys]} —
+        unfile it from those.
         """
         cid = self._resolve_collection_or_raise(space, collection_key)
+        kept = []
+        parents = self._parent_map(space)
+        if parents.get(cid) or cid in parents.values():
+            rec = self.get_object(space, object_id, normalize=False) or {}
+            anyg = rec.get("any") or {}
+            direct = anyg.get("directCollections")
+            if not isinstance(direct, list):
+                direct = anyg.get("collections") or []
+            cat = self._catalog(space)["by_id"]
+
+            def xkey(i):
+                return (cat.get(i) or {}).get("xKey") or i
+            if cid not in direct:
+                # a member only through a sub-collection: unfiling here does nothing
+                via = [d for d in direct if cid in self._closure([d], parents)]
+                if via:
+                    return {"removed": False, "heldThrough": [xkey(d) for d in via]}
+            elif keep_parent and parents.get(cid):
+                pid = parents[cid]
+                if pid not in self._closure([d for d in direct if d != cid], parents):
+                    self._call("post", f"/v1/spaces/{space}/properties/{object_id}"
+                                       f"/collections/{pid}")
+                    kept = [xkey(pid)]
+            elif parents.get(cid):
+                # out of the parents too: the values under each owner it leaves
+                after = self._closure([d for d in direct if d != cid], parents)
+                lost = {xkey(o): len(self._filled(rec.get(o)))
+                        for o in self._closure([cid], parents)
+                        if o != cid and o not in after and self._filled(rec.get(o))}
+                token = ",".join(f"{k}:{c}" for k, c in sorted(lost.items()))
+                if lost and confirm != token:
+                    raise ValueError(
+                        f'remove_from_collection: with keep_parent=False the object leaves '
+                        f'"{xkey(cid)}" and its parents, and its filled values there are '
+                        f"stored but no longer shown ({token}). Nothing was changed. Tell "
+                        "the user exactly this first; after their yes call again with "
+                        f'confirm="{token}" — or leave keep_parent at True.')
         self._call("delete",
                    f"/v1/spaces/{space}/properties/{object_id}/collections/{cid}")
         self._ds_invalidate(space, object_id=object_id)
-        return {}
+        return {"keptIn": kept} if kept else {}
 
     @_public('mutator', label="Moving {object} to the bin in {space}")
     def trash(self, space, object_id):
@@ -5044,6 +5649,479 @@ class _Client:
     def restore(self, space, object_id):
         """Bring an object back from the bin, as it was. Returns {}."""
         return self.remove_from_collection(space, object_id, _BIN)
+
+    # --- the Main Context page (ADR-039) ---------------------------------------
+    def _context_page_id(self, space, fresh=False):
+        """The Main Context page id of a space, or None — one registry
+        read, cached per run (a miss too: `ensure_space_context` sets
+        it). Any other error (409 bundle.not_ready, 403, …) raises and
+        caches nothing.
+        """
+        if fresh or space not in self._context_pages:
+            try:
+                row = self.get_bundle(space, _CONTEXT_BUNDLE)
+                self._context_pages[space] = row.get("rootId") or None
+            except AnyError as e:
+                if e.status != 404:
+                    raise
+                self._context_pages[space] = None
+        return self._context_pages[space]
+
+    def _is_repo_space(self, space):
+        """An overlay space (the agent / connectors repo): programs and
+        skills live there, never a user's structure.
+        """
+        if self._repo_spaces is None:
+            try:
+                aliases = effect("runtime.get", {"key": "overlays.aliases"})["value"] or {}  # noqa: F821
+            except Exception:  # noqa: BLE001 - a run without overlays
+                aliases = {}
+            self._repo_spaces = {v for v in aliases.values() if isinstance(v, str)}
+        return space in self._repo_spaces and space != self._bao_space
+
+    def _nudged(self, space, out, changed=True, hidden=False, owner=None):
+        """A structural mutator's result plus `contextPage` — the
+        code-level nudge to keep the Main Context page current. Left
+        out for a call that changed nothing, a hidden definition, bao's
+        own stores and the overlay spaces. One cached read; a failed
+        lookup never fails the mutator.
+        """
+        if not changed or hidden or self._quiet_defs or self._is_repo_space(space):
+            return out
+        if out.get("xKey") in _BAO_OWN_DEFS:
+            return out
+        try:
+            if owner is not None:
+                row = self._catalog(space)["by_id"].get(owner) or {}
+                if row.get("hidden") or row.get("xKey") in _BAO_OWN_DEFS:
+                    return out
+            oid = self._context_page_id(space)
+        except (AnyError, LookupError, TypeError, ValueError):
+            return out   # the write is done: the nudge is best-effort
+        if owner is not None:
+            # a property alone never asks for a page: only an existing one hears of it
+            if oid:
+                out["contextPage"] = {"objectId": oid, "hint": _CONTEXT_HINT_PROP}
+            return out
+        out["contextPage"] = {"objectId": oid,
+                              "hint": _CONTEXT_HINT_HAS if oid else _CONTEXT_HINT_NONE}
+        return out
+
+    def _def_link(self, space, def_id):
+        """A definition is an object: its link is what a reply links."""
+        return f"any://o/{space}/{def_id}"
+
+    def _linked_rows(self, space, rows):
+        if not self._is_space_id(space):
+            return rows
+        return [{"link": self._def_link(space, r["id"]), **r}
+                if isinstance(r, dict) and self._is_user_def(r) else r for r in rows]
+
+    def _wants_description(self, out, body, created, what):
+        """A new listed definition without a description: one reminder key."""
+        if created and not body.get("hidden") and not self._quiet_defs \
+                and out.get("xKey") not in _BAO_OWN_DEFS \
+                and not (body.get("description") or "").strip():
+            out["descriptionMissing"] = (
+                f'give it a one-line description: c.patch_{what}(space, '
+                f'"{out.get("xKey")}", {{"description": "<what belongs here>"}})')
+        return out
+
+    def _structure(self, space, registry, counts=True, props=True):
+        """The live structure an organizer cares about: listed user
+        types and collections, with member counts (binned objects and
+        templates left out) when `counts`. `registry` = the space's
+        bundle rows: a definition that is the root of an installed
+        catalog bundle belongs to that app. Two listings (the cached
+        catalog) and at most one aggregate.
+        """
+        cat = self._catalog(space)
+        apps = {}   # definition id -> usecase id, installed apps only
+        if registry:
+            roots = {b.get("id"): b.get("rootId") for b in registry if isinstance(b, dict)}
+            try:
+                for u in self._catalog_usecases():
+                    for b in u.get("bundles") or []:
+                        for bid in self._bundle_ids(b):
+                            if roots.get(bid):
+                                apps.setdefault(roots[bid], u.get("id") or True)
+            except AnyError:
+                pass
+
+        def visible(row):
+            return (self._is_user_def(row) and not row.get("hidden")
+                    and row.get("xKey") not in _BAO_OWN_DEFS)
+
+        trows = [t for t in cat["rows"] if visible(t)]
+        crows = [c for c in cat["crows"] if visible(c)]
+        tally = None
+        if counts and len(trows) + len(crows) <= _NO_COUNT_ABOVE:
+            tally = {"types": {}, "collections": {}}
+            try:
+                r = self._call("post", f"/v1/spaces/{space}/objects/aggregate", {"pipeline": [
+                    {"$match": {"any.collections": {"$nin": [_BIN, "template"]}}},
+                    {"$facet": {
+                        "types": [{"$group": {"_id": "$any.type", "n": {"$sum": 1}}}],
+                        "collections": [{"$unwind": "$any.collections"},
+                                        {"$group": {"_id": "$any.collections",
+                                                    "n": {"$sum": 1}}}]}}]})
+                facets = ((r.get("records") or [{}])[0]) if isinstance(r, dict) else {}
+                for side in tally:
+                    for g in facets.get(side) or []:
+                        gid = g.get("id", g.get("_id")) if isinstance(g, dict) else None
+                        if isinstance(gid, str):   # the wire names the group key `id`
+                            tally[side][gid] = g.get("n") or 0
+            except AnyError:
+                tally = None   # the listing still stands, counts read None
+
+        def count(side, row):
+            return None if tally is None else tally[side].get(row["id"], 0)
+
+        def link(row):
+            return ({"link": self._def_link(space, row["id"])}
+                    if self._is_space_id(space) else {})
+
+        def names(i, row):
+            # one cached property read per collection, the first few only
+            if not props or i >= _STRUCTURE_PROPS_FOR:
+                return {}
+            try:
+                got = [p.get("name") or p.get("handle") for p in
+                       sorted(self._type_props(space, row["id"]), key=_prop_sort_key)]
+            except AnyError:
+                return {}
+            got = [n for n in got if n][:_STRUCTURE_PROPS_MAX]
+            return {"props": got} if got else {}
+
+        keys = {c.get("id"): c.get("xKey") or c.get("id") for c in cat["crows"]}
+        types = [{"key": t.get("xKey") or t["id"], "name": t.get("name") or "",
+                  "count": count("types", t), **link(t),
+                  **({"app": apps[t["id"]]} if t["id"] in apps else {})}
+                 for t in trows]
+        colls = [{"key": c.get("xKey") or c["id"], "name": c.get("name") or "",
+                  "parent": keys.get(c["parentId"], c["parentId"]) if c.get("parentId") else None,
+                  "count": count("collections", c),
+                  "description": c.get("description") or "",
+                  "app": apps.get(c["id"], False), **link(c), **names(i, c)}
+                 for i, c in enumerate(crows)]
+        return {"types": types, "collections": colls}
+
+    @_public('getter', label="Reading the Main Context of {space}")
+    def get_space_context(self, space, counts=True, props=True):
+        """What a space is for and how it is organized: its Main Context page + live structure.
+
+        Call it before your first write to a space. Read-only: it never
+        creates the page. → {"objectId": <page id>|None, "markdown":
+        <the page body, "" when there is none>, "structure": {"types":
+        [{"key", "name", "count", "link", "app"?}], "collections":
+        [{"key", "name", "parent": <xKey>|None, "count", "description",
+        "app": <app id>|False, "link", "props"?: [names]}]},
+        "pageUnavailable"?: <error code>, "doubledHeadings"?: <what to
+        do>}. `link` is the definition's
+        own link — what a reply links; `props` = the first 6 property
+        names of the first 12 collections (`props=False` skips those
+        reads).
+        `structure` is live and wins over the page: the user's listed
+        types and collections (xKey as `key`) with their member counts
+        (binned objects and templates left out; a nested collection's
+        members count for its ancestors too). `counts=False` skips the
+        count read — every `count` is then None, as it is in a space
+        with more than 200 definitions or when the read failed. Hidden
+        and built-in definitions (page, dataview, miniapp, bin,
+        template) and bao's own stores are left out; `app` names the
+        installed catalog app a definition belongs to. The page ("Main
+        Context", one per space) holds only what the structure cannot
+        say: Purpose / Where things go / Conventions / Decisions / Do
+        not — a "Do not" line binds you. `pageUnavailable` = the page
+        could not be read right now (the space is still syncing, no
+        access): `objectId` None then says nothing about whether it
+        exists — do not create one, read again later.
+        """
+        self._check_space(space)
+        self._cat_invalidate(space)   # live: what this run listed before is not reused
+        out = {"objectId": None, "markdown": ""}
+        registry = []
+        try:
+            registry = self.list_bundles(space)
+            row = next((b for b in registry if isinstance(b, dict)
+                        and b.get("id") == _CONTEXT_BUNDLE), None)
+            out["objectId"] = (row or {}).get("rootId") or None
+            self._context_pages[space] = out["objectId"]
+            if out["objectId"]:
+                md = self.get_markdown(space, out["objectId"])
+                out["markdown"] = md if isinstance(md, str) else ""
+                heads = [ln.strip().lower() for ln in out["markdown"].splitlines()
+                         if ln.startswith("## ")]
+                if len(heads) != len(set(heads)):
+                    out["doubledHeadings"] = (
+                        "two members created this page at the same moment: "
+                        "c.ensure_space_context(space) removes the doubled "
+                        "headings; do it before you edit the page")
+        except AnyError as e:
+            out["pageUnavailable"] = e.code
+        out["structure"] = self._structure(space, registry, counts, props)
+        return out
+
+    @_public('mutator', label="Noting a line in the Main Context of {space}")
+    def note_space_context(self, space, section, line, replaces=None, user_rule=False):
+        """Write ONE line of the Main Context page under its section — THE way to edit it.
+
+        → {"objectId", "section", "changed", "created"?}. `section`:
+        "purpose" | "where" | "conventions" | "decisions" | "do_not"
+        (the heading's own text, or its number 1–5, works too). The page
+        is created when the space has none (`created`). `line` is added
+        as a bullet at the END of that section; "purpose" holds one
+        line, which is replaced. `replaces="<text>"` changes the one
+        line of that section that contains the text (a rename), and
+        with `line=None` removes it (a delete); no match, or several,
+        errors with the section's lines. Only that line is written —
+        headings and the user's lines are never touched. Refused:
+        "do_not" without `user_rule=True` (only a prohibition the USER
+        stated, in their words); a line with an xKey in backticks or an
+        `any://` link (the page holds what the structure cannot say,
+        never schema or inventory); more than one line or over 200
+        characters; a line that takes the page over 400 words (drop one
+        first). The same line twice is `changed: False`.
+        """
+        self._check_space(space)
+        idx = self._context_section(section)
+        name = _CONTEXT_SECTIONS[idx]
+        if line is None and not replaces:
+            raise ValueError("note_space_context: pass a `line`, or `replaces` with "
+                             "line=None to remove a line")
+        if line is not None:
+            if not isinstance(line, str) or not line.strip():
+                raise ValueError("note_space_context: `line` is one line of text")
+            line = line.strip()
+            while line[:2] in ("- ", "* "):
+                line = line[2:].strip()
+            if "\n" in line or len(line) > _CONTEXT_LINE_MAX:
+                raise ValueError(
+                    f"note_space_context writes ONE line of at most {_CONTEXT_LINE_MAX} "
+                    "characters per call — say it shorter, or make one call per line")
+            if "any://" in line or _KEY_TOKEN.search(line):
+                raise ValueError(
+                    "note_space_context: this reads as schema or inventory (a key in "
+                    "backticks, a link). The page holds only what the live structure "
+                    "cannot say — name things as the user does, in plain words")
+            if idx == 4 and not user_rule:
+                raise ValueError(
+                    'note_space_context: "do_not" takes only a prohibition the USER '
+                    "stated, in their words — then pass user_rule=True. Your own rule "
+                    'or a convention goes under "conventions"')
+        made = self.ensure_space_context(space)
+        oid = made["objectId"]
+        rows = [r for r in self.query(space, oid, "editor_blocks",
+                                      sort=["nav.pos", "id"], limit=500)
+                if isinstance(r, dict) and not (r.get("nav") or {}).get("parentId")]
+        heads = [i for i, r in enumerate(rows) if r.get("type") == "heading"
+                 and (r.get("style") or {}).get("level") == 2]
+        named = [i for i in heads if _CONTEXT_SECTION_NAMES.get(
+            (rows[i].get("text") or "").strip().lower()) == idx]
+        if named:
+            at = named[0]
+        elif len(heads) == len(_CONTEXT_SECTIONS):
+            at = heads[idx]      # the page's own headings (another language), by position
+        else:
+            raise ValueError(
+                "note_space_context: the Main Context page does not have its five "
+                '"## " headings (Purpose / Where things go / Conventions / Decisions / '
+                f"Do not): {[rows[i].get('text') for i in heads]}. Restore them with "
+                "edit_markdown, then call again")
+        end = next((i for i in heads if i > at), len(rows))
+        body = [r for r in rows[at + 1:end] if (r.get("text") or "").strip()]
+        out = {"objectId": oid, "section": name, "changed": True}
+        if made.get("created"):
+            out["created"] = True
+        words = sum(len((r.get("text") or "").split()) for r in rows)
+        target = None
+        if replaces:
+            want = replaces.strip().lower()
+            hits = [r for r in body if want in (r.get("text") or "").lower()]
+            if len(hits) != 1:
+                raise ValueError(
+                    f'note_space_context: {len(hits)} lines under "{name}" contain '
+                    f'"{replaces}"; the lines there: '
+                    f'{[(r.get("text") or "")[:80] for r in body] or "none"}')
+            target = hits[0]
+        elif idx == 0 and body:
+            target = body[0]     # Purpose is one line
+        elif any((r.get("text") or "").strip() == line for r in body):
+            out["changed"] = False
+            return out
+        if line is not None:
+            grows = len(line.split()) - (len((target.get("text") or "").split())
+                                         if target is not None else 0)
+            if grows > 0 and words + grows > _CONTEXT_WORDS_MAX:
+                raise ValueError(
+                    f"note_space_context: the page holds {words} words and this takes it "
+                    f"over {_CONTEXT_WORDS_MAX}. The page is a map: drop a line the "
+                    'structure now says by itself first (replaces="<text>", line=None), '
+                    "then call again")
+        if target is not None:
+            if line is None:
+                self.delete_block(space, oid, target["id"])
+            elif (target.get("text") or "").strip() == line:
+                out["changed"] = False
+            else:
+                self.patch_block(space, oid, target["id"], set={"text": line})
+            return out
+        last = rows[end - 1]
+        block = {"type": "paragraph" if idx == 0 else "list_item", "text": line}
+        after = (last.get("nav") or {}).get("pos")
+        if end < len(rows):
+            before = (rows[end].get("nav") or {}).get("pos")
+            block["nav"] = {"pos": _lexid_between(after, before)}
+        elif after:
+            block["nav"] = {"pos": _lexid_after(after)}
+        self.create_block(space, oid, block)
+        return out
+
+    @staticmethod
+    def _context_section(section):
+        if isinstance(section, int) and not isinstance(section, bool) and 1 <= section <= 5:
+            return section - 1
+        key = str(section or "").strip().lower().lstrip("# ").replace("-", "_")
+        if key.isdigit() and 1 <= int(key) <= 5:
+            return int(key) - 1
+        if key in _CONTEXT_SECTION_NAMES:
+            return _CONTEXT_SECTION_NAMES[key]
+        raise ValueError(
+            f"note_space_context: section {section!r} is not one of "
+            f"{list(_CONTEXT_SECTIONS)} (or a number 1–5)")
+
+    def _heal_context(self, space, oid, body):
+        """Remove doubled section headings from a Main Context page →
+        how many blocks were deleted. Two members that created the page
+        at the same moment each wrote the headings, and the merged body
+        holds both sets. The rule reads only the document, so every
+        device repairs it the same way (the model-checked rule,
+        ADR-039): of the copies of one heading that sit side by side
+        (only lines between), the first stays and the others are
+        deleted; their lines then sit under the first, no line is
+        touched. Copies with another heading between them are left
+        for the user. No read past
+        the body the caller already holds unless a heading repeats.
+        """
+        heads = [ln.strip().lower() for ln in body.splitlines()
+                 if ln.startswith("## ")]
+        if len(heads) == len(set(heads)):
+            return 0
+        rows = [r for r in self.query(space, oid, "editor_blocks",
+                                      sort=["nav.pos", "id"], limit=500)
+                if isinstance(r, dict) and not (r.get("nav") or {}).get("parentId")]
+        copies, prev = {}, None   # heading key -> [(block id, the heading before is a copy)]
+        for r in rows:
+            if r.get("type") == "heading":
+                key = ((r.get("style") or {}).get("level"),
+                       (r.get("text") or "").strip().lower())
+                copies.setdefault(key, []).append((r.get("id"), prev == key))
+                prev = key
+        n = 0
+        for group in copies.values():
+            for bid, follows_copy in group[1:]:
+                if not follows_copy:
+                    break   # another heading sits between: deleting would move lines to it
+                if bid:
+                    self.delete_block(space, oid, bid)
+                    n += 1
+        return n
+
+    def _seed_context(self, space, oid, markdown):
+        """Write the first body of a Main Context page → True when this
+        call seeded it. The page is read and written under the body's
+        `version` (`ifVersion`): when anything landed since the read —
+        another device's seed, a line the user typed — the server
+        answers 409 markdown.conflict, nothing is written, and the page
+        counts as seeded. The five headings go first, the caller's
+        markdown as a second conditional write. A server that reports
+        no version is seeded by append, which can delete nothing.
+        """
+        got = self._call("get", self._md_path(space, oid))
+        have, version = got.get("content", ""), got.get("version")
+        if isinstance(have, str) and have.strip():
+            return False, have
+        if not version:
+            self.append_markdown(space, oid, markdown if markdown is not None
+                                 else _CONTEXT_SKELETON)
+            return True, ""
+        try:
+            put = self._call("put", self._md_path(space, oid),
+                             {"content": _CONTEXT_SKELETON, "ifVersion": version})
+        except AnyError as e:
+            if e.code != "markdown.conflict":
+                raise
+            details = e.details if isinstance(e.details, dict) else {}
+            return False, details.get("content") or ""
+        if markdown is not None and markdown.strip() != _CONTEXT_SKELETON.strip() \
+                and isinstance(put, dict) and put.get("version"):
+            try:
+                self._call("put", self._md_path(space, oid),
+                           {"content": markdown, "ifVersion": put["version"]})
+            except AnyError as e:
+                if e.code != "markdown.conflict":
+                    raise   # someone wrote in between: their text stands
+        return True, ""
+
+    @_public('mutator', label="Setting up the Main Context of {space}")
+    def ensure_space_context(self, space, markdown=None):
+        """Ensure the space's one Main Context page → {link, objectId, created, markdown}.
+
+        (`id` repeats `objectId`; `markdown` is the page's body now.)
+
+        Idempotent: the page is the same object for every device and
+        member. `markdown` is only the body of a page that has NONE
+        (omitted: five empty sections — Purpose / Where things go /
+        Conventions / Decisions / Do not); a page with a body is
+        returned as it is, `created: False`, nothing written. Write a
+        line with `note_space_context(space, section, line)` — THE way
+        to edit the page: it puts the line under the right heading and
+        creates the page itself, so this call is rarely needed. The
+        five "## " headings stay as they are, in order, and "Do not"
+        holds only prohibitions the user stated. 400 words at most, never object
+        lists, counts or facts about the user. Create it only when
+        there is something the live structure cannot say: the user
+        states a rule or a convention, a tidy-up or reshape, a decision
+        with its why — not merely because a collection, type or
+        property was made, and never for read-only work. Also returns
+        `link`, and `healed: n` when it removed headings doubled by two
+        members creating the page at the same moment.
+        """
+        self._check_space(space)
+        if self._is_repo_space(space):
+            raise ValueError("the agent / connectors repo spaces hold programs and "
+                             "skills — they take no Main Context page")
+        res = self.ensure_bundle(space, _CONTEXT_BUNDLE, name=_CONTEXT_NAME, derived=True)
+        bundle = res.get("bundle") if isinstance(res.get("bundle"), dict) else res
+        oid = bundle.get("rootId")
+        self._context_pages[space] = oid or None
+        created = False
+        healed = 0
+        if oid:
+            # seeded by what the body holds, not by `installed`: an install
+            # that died before its body is healed. Two members that seed
+            # at the same moment (neither has the other's write yet) BOTH
+            # write a body, and the merge keeps both: so every seed starts
+            # with the same five headings at the same positions (the
+            # doubles then sit in pairs, each member's lines under the
+            # right pair), and the doubles are removed on a later call.
+            created, have = self._seed_context(space, oid, markdown)
+            if not created and have:
+                healed = self._heal_context(space, oid, have)
+        # `id` repeats `objectId` (callers reach for either); `markdown` is
+        # the body as it stands, so nobody reads the page again to edit it
+        body = have
+        if created or healed:
+            try:
+                body = self.get_markdown(space, oid) or ""
+            except AnyError:
+                body = have or ""
+        out = {"objectId": oid, "id": oid, "created": created, "markdown": body or ""}
+        if healed:
+            out["healed"] = healed
+        if oid and self._is_space_id(space):
+            out = {"link": f"any://o/{space}/{oid}", **out}
+        return out
 
     # --- bundles (SYN-163 / ADR-017 §0) ----------------------------------------
     def _bundle_path(self, space, bundle_id, tail=""):
@@ -5712,6 +6790,8 @@ class _Client:
                 continue
             meta = obj.get("any") or {}
             h["title"] = meta.get("name")
+            if _BIN in (meta.get("collections") or []):
+                h["inBin"] = True   # the index keeps a trashed object: say so
             tkey = meta.get("type")   # normalized rows carry xKeys (A3)
             h["type"] = type_name.get(tkey, tkey)
             # prop-dataset hits carry a raw propId as recordId — name the
@@ -5896,8 +6976,13 @@ class _Client:
         """
         bundles = [b for b in usecase_row.get("bundles") or []
                    if isinstance(b, dict) and b.get("id")]
+        # the catalog lists a superseded bundle as a row of its own too
+        # (project/v1 beside project/v2): a space holds ONE of the two, so
+        # the old row is no requirement — its successor's row covers it
+        old = {i for b in bundles for i in self._bundle_ids(b)[1:]}
+        need = [b for b in bundles if b["id"] not in old] or bundles
         installed = bool(bundles) and all(
-            any(i in registry for i in self._bundle_ids(b)) for b in bundles)
+            any(i in registry for i in self._bundle_ids(b)) for b in need)
         st = {"installed": installed, "rootId": None, "hidden": False, "on": installed}
         sb = self._sidebar_bundle(usecase_row)
         if sb is None:
@@ -6010,8 +7095,9 @@ class _Client:
     def list_apps(self, space):
         """The apps a space has — what shows in its sidebar.
 
-        Returns [{name, bundleId?, rootId, usecase?, description, hidden,
-        pinned}].
+        Returns [{link, name, bundleId?, rootId, usecase?, description, hidden,
+        pinned}]. `link` is the only linkable field: link an app in a reply
+        with it, never with `rootId` or `bundleId`.
 
         Apps are DATA: every installed app is an object filed under the
         built-in `miniapp` collection with `bundle` = the install's id
@@ -6039,6 +7125,8 @@ class _Client:
             row = {"name": anyg.get("name"), "rootId": r.get("id"),
                    "description": anyg.get("description") or "",
                    "hidden": bool(mini.get("hidden")), "pinned": not bundle}
+            if r.get("id") and self._is_space_id(space):
+                row = {"link": self._def_link(space, r["id"]), **row}
             if bundle:
                 row["bundleId"] = bundle
                 u, b = self._usecase_of_bundle(bundle)
@@ -6055,8 +7143,11 @@ class _Client:
 
         Apps live in your home space — what the user sees at the root of
         the sidebar and calls "my tasks" or just "tasks", never a space:
-        leave `space` out. Returns [{usecase, name, description, requires,
-        kind, installed, on, rootId?, hidden?}]. `kind` is "app" (it has a
+        leave `space` out. Returns [{link?, usecase, name, description,
+        requires, kind, installed, on, rootId?, hidden?}]. `link` (an
+        installed app only) is the only linkable field — never link
+        `rootId`; an app that is not installed has nothing to link.
+        `kind` is "app" (it has a
         sidebar entry, a Mini apps tile) or "building-block" (people,
         contact, …: definitions an app pulls in, never a tile).
         `installed` = the registry has it (an older generation counts);
@@ -6078,6 +7169,8 @@ class _Client:
                    "installed": st["installed"], "on": st["on"]}
             if st["rootId"]:
                 row["rootId"] = st["rootId"]
+                if self._is_space_id(space):
+                    row = {"link": self._def_link(space, st["rootId"]), **row}
             if st["hidden"]:
                 row["hidden"] = True
             out.append(row)
@@ -6091,8 +7184,10 @@ class _Client:
         the yes; when it is your own idea, offer first. Apps live in the
         home space only for now — the root of the user's sidebar, which
         they never call a space — so leave `space` out (another space is
-        refused). Returns [{usecase, bundleId, rootId, installed, typeId?,
-        collectionId?, xKey?, properties?, pos?, shown?}] — a bundle declares
+        refused). Returns [{link, usecase, bundleId, rootId, installed,
+        typeId?, collectionId?, xKey?, properties?, pos?, shown?}]
+        (`link` is the only linkable field: the row's root object, the
+        app itself on the row of its sidebar bundle) — a bundle declares
         a TYPE (what its objects are: profile, deal, journal) or a COLLECTION
         (what objects are filed under: wiki, person, contact, organization,
         investor). A contact is a `profile` filed under `contact`; write with
@@ -6125,6 +7220,9 @@ class _Client:
             if d and d.get("xKey"):
                 row["xKey"] = d["xKey"]
         self._place_apps(space, u, out, show)
+        if self._is_space_id(space):
+            out = [{"link": self._def_link(space, row["rootId"]), **row}
+                   if row.get("rootId") else row for row in out]
         return out
 
     @_public('getter', scoped=False)
@@ -6171,7 +7269,11 @@ class _Client:
             decl["hidden"] = True
         if icon is not None:
             decl["icon"] = icon
-        made = self.create_type(space, decl)
+        self._quiet_defs += 1   # bao's own store: no Main Context nudge
+        try:
+            made = self.create_type(space, decl)
+        finally:
+            self._quiet_defs -= 1
         if made["created"]:
             self._minted_stores.add(key)
         elif listed:
@@ -6252,10 +7354,14 @@ class _Client:
         if not any((t.get("xKey") or t.get("key")) == "agent_skill"
                    for t in self.list_types(space)):
             # the shape deploy mints in the overlays (deploy.rs skill_schema)
-            self.create_type(space, {"name": "Agent Skill", "xKey": "agent_skill",
-                                     "icon": {"glyph": "sparkles"},
-                                     "properties": [{"name": "Name", "xKey": "name",
-                                                     "kind": "string"}]})
+            self._quiet_defs += 1   # bao's own store: no Main Context nudge
+            try:
+                self.create_type(space, {"name": "Agent Skill", "xKey": "agent_skill",
+                                         "icon": {"glyph": "sparkles"},
+                                         "properties": [{"name": "Name", "xKey": "name",
+                                                         "kind": "string"}]})
+            finally:
+                self._quiet_defs -= 1
         props = {"name": name}
         if description:
             props["description"] = description

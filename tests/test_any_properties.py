@@ -377,7 +377,8 @@ def test_delete_property_and_set_type_wire_shapes():
     c = client(fx)
     c.delete_property("s1", "task", "Estimate")
     c.set_type("s1", "o1", "task")
-    assert [(v, p.split("/s1/")[1], b) for v, p, b in fx.calls if v != "GET"] == [
+    assert [(v, p.split("/s1/")[1], b) for v, p, b in fx.calls
+            if v != "GET" and not p.endswith("/objects/query")] == [   # minus the impact query
         ("DELETE", "types/bafyTASK/properties/pEST", None),
         ("POST", "properties/o1/type/bafyTASK", None)]
 

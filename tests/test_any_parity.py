@@ -233,9 +233,9 @@ def test_patch_and_delete_block_address_one_block():
     c = client(fx)
     c.patch_block("s1", "o1", "b:1", set={"style.checked": True}, unset=["style.lang"])
     c.delete_block("s1", "o1", "b:1")
-    assert fx.calls == [("PATCH", BLOCKS + "/b%3A1", {"set": {"style.checked": True},
+    assert fx.calls == [("PATCH", BLOCKS + "/b:1", {"set": {"style.checked": True},
                                                       "unset": ["style.lang"]}),
-                        ("DELETE", BLOCKS + "/b%3A1", None)]
+                        ("DELETE", BLOCKS + "/b:1", None)]
     try:
         c.patch_block("s1", "o1", "b:1")
     except ValueError as e:

@@ -234,7 +234,8 @@ def create(space, name, source, state=None, readme=""):
     if st["text"] is not None:
         fields["state"] = st["text"]
     _set_fields(c, space, oid, fields)
-    out = {"ok": True, "id": oid, "name": name}
+    out = {"ok": True, "id": oid, "name": name,
+           "link": f"any://o/{c.get_space(space)['id']}/{oid}"}
     if warnings:
         out["warnings"] = warnings
     return out
@@ -266,7 +267,8 @@ def update(space, name, source=None, state=None, readme=None, title=None):
     _set_fields(c, space, oid, fields)
     if title:
         c.update_object(space, oid, {"name": title})
-    out = {"ok": True, "id": oid, "name": name}
+    out = {"ok": True, "id": oid, "name": name,
+           "link": f"any://o/{c.get_space(space)['id']}/{oid}"}
     if warnings:
         out["warnings"] = warnings
     return out
