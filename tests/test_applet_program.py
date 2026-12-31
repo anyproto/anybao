@@ -603,13 +603,55 @@ def test_a_failed_source_write_never_leaves_an_undescribed_source_fresh(world):
     assert "v1" in ma.get(SID, "timer")["source"]
 
 
+def test_create_puts_the_mini_app_in_the_sidebar(world):
+    srv, ma, any_ = world
+    first = srv.add("Notebook", xkey="page", collections=["miniapp"])
+    srv.objects[first]["miniapp"] = {"pos": "a4"}
+    hidden = srv.add("Old", xkey="page", collections=["miniapp"])
+    srv.objects[hidden]["miniapp"] = {"pos": "z", "hidden": True}
+    out = ma.create(SID, "timer", CANONICAL + "<p/>", DESC, GLYPH, title="Timer")
+    oid = out["id"]
+    assert out == {"ok": True, "id": oid, "name": "timer", "shown": True, "pos": "a5"}
+    assert srv.objects[oid]["any"]["collections"] == ["miniapp"]
+    assert srv.objects[oid]["miniapp"] == {"pos": "a5", "hidden": False}
+    assert [(r["name"], r["kind"], r["hidden"]) for r in any_.list_apps(SID)] == [
+        ("Notebook", "pinned", False), ("Timer", "applet", False), ("Old", "pinned", True)]
+
+
+def test_create_with_sidebar_false_files_nothing(world):
+    srv, ma, any_ = world
+    out = ma.create(SID, "timer", CANONICAL + "<p/>", DESC, GLYPH, sidebar=False)
+    assert out == {"ok": True, "id": out["id"], "name": "timer", "shown": False}
+    row = srv.objects[out["id"]]
+    assert row["any"]["collections"] == [] and "miniapp" not in row
+    assert any_.list_apps(SID) == []
+
+
+@pytest.mark.parametrize("step", ["/collections/miniapp", "/set/miniapp"])
+def test_a_failed_filing_still_reports_the_mini_app_as_created(world, step):
+    srv, ma, _ = world
+    srv.fail = step
+    out = ma.create(SID, "timer", "<p/>", DESC, GLYPH)
+    assert out["ok"] is True and out["shown"] is False and "pos" not in out
+    assert len(out["warnings"]) == 2      # after the script guard's own
+    assert out["warnings"][-1].startswith("created, but not placed in the sidebar")
+    assert "show_in_sidebar(space, 'timer')" in out["warnings"][-1]
+    assert srv.records[out["id"]]["slug"] == "timer"
+    # the retry it names completes the entry
+    srv.fail = None
+    assert ma.show_in_sidebar(SID, "timer")["shown"] is True
+    row = srv.objects[out["id"]]
+    assert row["any"]["collections"] == ["miniapp"]
+    assert row["miniapp"]["hidden"] is False and row["miniapp"]["pos"]
+
+
 def test_show_in_sidebar_places_hides_and_never_unfiles(world):
     srv, ma, any_ = world
     srv.add("Notebook", xkey="page", collections=["miniapp"])
     srv.objects[next(iter(srv.objects))]["miniapp"] = {"pos": "a4"}
     hidden = srv.add("Old", xkey="page", collections=["miniapp"])
     srv.objects[hidden]["miniapp"] = {"pos": "z", "hidden": True}
-    oid = make(ma, title="Timer")
+    oid = make(ma, title="Timer", sidebar=False)
     assert ma.show_in_sidebar(SID, "timer") == {
         "ok": True, "id": oid, "name": "timer", "shown": True, "pos": "a5"}
     row = srv.objects[oid]
@@ -631,7 +673,7 @@ def test_show_in_sidebar_places_hides_and_never_unfiles(world):
 
 def test_describe_app_answers_for_an_applet(world):
     srv, ma, any_ = world
-    oid = make(ma, title="Kitchen timer")
+    oid = make(ma, title="Kitchen timer", sidebar=False)
     want = {"name": "Kitchen timer", "kind": "applet", "rootId": oid, "description": DESC,
             "guide": "", "descriptionStale": False}
     # out of the sidebar: by name (the slug), title, id or link

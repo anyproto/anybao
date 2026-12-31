@@ -442,8 +442,8 @@ def _slice(text, frm, to):
 
 @span(kind="mutator")  # noqa: F821 - guest global
 def create(space, name, source, description, icon, title=None, state=None, readme="",
-           layout=None):
-    """Create a mini app; returns {ok, id, name, warnings?}.
+           layout=None, sidebar=True):
+    """Create a mini app, in the sidebar → {ok, id, name, shown, pos?, warnings?}.
 
     Errors (as {ok: False, error}) if the name is taken — use `update`
     to change an existing one — and without a description or an icon.
@@ -453,11 +453,10 @@ def create(space, name, source, description, icon, title=None, state=None, readm
     app is for, its screens, its main flows, and where its data lives.
     `readme` is the text for the user. `icon`: `{"glyph": "<Lucide icon
     name>"}`; `{"emoji": "🌱"}` or `{"picture": "<any://f/… link>"}`
-    only when the user asks for one. A new mini app is not in the
-    sidebar: `show_in_sidebar` puts it there. `layout`: "document"
-    (default: the frame sits in a page with the readme) or "app" (it
-    fills the content pane and scrolls itself; in the sidebar a mini
-    app always does).
+    only when the user asks for one. `sidebar=False` keeps it out of
+    the sidebar; only then `layout` matters: "document" (default: a
+    page with the readme) or "app" (fills the content pane and scrolls
+    itself, as in the sidebar).
 
     Writing one: no JSX, no build step, no external scripts. A mount
     div plus one inline script, `var h = React.createElement`, render
@@ -556,7 +555,15 @@ def create(space, name, source, description, icon, title=None, state=None, readm
         fields["state"] = st["text"]
     _set_fields(c, space, oid, fields)
     _slugs[oid] = name
-    out = {"ok": True, "id": oid, "name": name}
+    out = {"ok": True, "id": oid, "name": name, "shown": False}
+    if sidebar:
+        try:
+            entry = c._show_in_sidebar(space, oid, True)
+            out.update(shown=True, pos=entry["pos"])
+        except Exception as e:  # noqa: BLE001 - the mini app exists: `ok` stays True
+            warnings = [*(warnings or []),
+                        f"created, but not placed in the sidebar ({e}): retry with "
+                        f"show_in_sidebar(space, {name!r}), not with create"]
     if warnings:
         out["warnings"] = warnings
     return out
@@ -777,8 +784,9 @@ def list(space):  # noqa: A001 - the tool surface name (ADR-008 §6)
 def show_in_sidebar(space, name, show=True):
     """Put a mini app in the space's sidebar, or hide it (`show=False`).
 
-    → {ok, id, name, shown, pos}. Do it when the user asked for an app.
-    A new entry goes after the last visible one; an entry the user
+    → {ok, id, name, shown, pos}. `create` already puts a new one there:
+    this hides one, shows it again, or adds one that is not there. A new
+    entry goes after the last visible one; an entry the user
     moved keeps its place (`pos`). Hiding keeps the mini app and its
     state. Works in every space.
     """

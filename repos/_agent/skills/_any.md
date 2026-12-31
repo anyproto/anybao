@@ -129,8 +129,9 @@ these mean your home space, the ROOT of the sidebar, which the user
 does not know is a space: "my tasks", "add contacts" are there, never
 ask. Pass `space` when they name or mean another.
 "Make me an app" with no catalog match: write a custom one
-(`use("agent:applet@v1")`) with a description and an icon, then
-show_in_sidebar. c.list_apps(space) is what a space has,
+(`use("agent:applet@v1")`) with a description and an icon; `create`
+puts it in the sidebar, so you are done. `show_in_sidebar(…,
+show=False)` only when the user asks to hide one. c.list_apps(space) is what a space has,
 c.describe_app(space, app) how one is used.
 
 **Spaces.** Every space is reachable; cross-space is normal, and
