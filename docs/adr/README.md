@@ -52,6 +52,12 @@ line a future reader would "fix" (e.g. the NUL separator note).
 | 036 | Credential grants and `admit` rules — a managed credential declares what its tokens may do | Accepted |
 | 037 | The trigger state machine — a pure crate (`anyrt-triggers`), a Quint model, and a replay that binds them | Proposed |
 | 038 | Pure machines — where the order of steps is decided, and how it is tested | Accepted |
+| 039 | Organizing principles and the Main Context page — collection by default, the ladder, what needs a yes, a context page for each space on the user message | Accepted |
+
+Accepted 2026-12-31: ADR-039 (organizing principles; the Main Context
+page, a derived `bao.context/v1` bundle root; the space block; flat
+and atomic collections, no nesting by bao), with its amendments of
+ADR-029 §2 and ADR-017 §0.
 
 Accepted 2026-12-30: ADR-010 §4a (program collections: `connector`,
 `plugin` and `any_ui` replace the `category` property; the source

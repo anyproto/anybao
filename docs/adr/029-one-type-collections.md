@@ -91,6 +91,23 @@ never a user type, never the any-ui feature. The Collections app
   collection — to `out[<ownerXKey>][<propXKey>]`. The meta groups
   `type` and `collection` (a definition's own metadata) pass through
   like `any`.
+- **Amended 2026-12-31 (ADR-039 D1/D2, organizing principles):**
+  nesting is NOT taught to the agent: bao organizes flat, with atomic
+  collections (ADR-039 D2 as amended, `docs/organizing-principles.md`
+  §2.3). `any@v1` reads the tree (`list_collections` rows carry
+  `parent`, reads keep `directCollections` available) so that bao
+  respects nesting a user made, and writes `parent` on
+  `create_collection` / `patch_collection` only for an explicit
+  request of the user. That a list of things is a collection of pages
+  and not a type per kind is ADR-039 D1.
+  **Client policy, same date (PRO-2725):** until the server or any-ui
+  asks first, `any@v1` compensates on bao's side — `remove_from_collection`
+  keeps an object in the nearest parent (`keep_parent=True`, result
+  `keptIn`; a member held only through a sub-collection is reported as
+  `heldThrough`, not removed), and `patch_collection` (a move out of a
+  parent) and `delete_collection` (any collection) count what goes out
+  of view and refuse until the call repeats the reported number
+  (`confirm=<n>`). The wire is unchanged.
 - **Amended 2026-12-11 (any v0.7.2, nested collections):** the wire
   row also carries `any.directCollections`, the synced memberships;
   `any.collections` is now derived, the direct collections and their
