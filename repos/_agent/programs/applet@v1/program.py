@@ -77,6 +77,15 @@ _LAYOUT_RULE = 'layout must be "app" or "document"'
 _RUNTIME_SCRIPTS = ["react.js", "react-dom.js", "useAnytypeState.js", "any.js"]
 
 
+# A call the frame's `connect-src 'none'` can only fail (ADR-008 §6).
+# Names in text do not count: `fetch` / `sendBeacon` need their `(`, a
+# constructor needs `new` or the global object before it.
+_NETWORK_RX = re.compile(
+    r"(?<![\w$.-])(fetch)\("
+    r"|\b(?:window|self|globalThis)\??\.(fetch)\("
+    r"|\b(?:new\s+|(?:window|self|globalThis)\??\.)(XMLHttpRequest|WebSocket|EventSource)\b"
+    r"|\b(sendBeacon)\(")
+
 # after the open tag's `>`: an empty body, the close tag, the rest of its line
 _TAG_END_RX = re.compile(r"\s*</script>[ \t]*\n?")
 
@@ -352,6 +361,17 @@ def _guard(html):
     return out, warnings
 
 
+def _network_error(html):
+    """The refusal of a source that uses the network, or None."""
+    used = sorted({m[m.lastindex] for m in _NETWORK_RX.finditer(html)})
+    if not used:
+        return None
+    return (f"nothing was written: the source uses {', '.join(used)}, and the frame has no "
+            "network, so it can only fail. Read and write the data of the space with "
+            "window.any (see help of create); bring data from elsewhere into the space "
+            "yourself")
+
+
 def _ser_state(state):
     """None passes through (field untouched/cleared by the caller's
     contract); a string is written verbatim; anything else JSONifies.
@@ -440,6 +460,9 @@ def create(space, name, source, description, icon, title=None, state=None, readm
         return {"ok": False,
                 "error": f"mini app '{name}' already exists. Use update()."}
     html, warnings = _guard(source)
+    refused = _network_error(html)
+    if refused:
+        return {"ok": False, "error": refused}
     st = _ser_state(state)
     if not st["ok"]:
         return {"ok": False, "error": st["error"]}
@@ -486,6 +509,9 @@ def update(space, name, source=None, state=None, readme=None, title=None,
     fields, props, warnings = {}, {}, []
     if source is not None:
         fields["source"], found = _guard(source)
+        refused = _network_error(fields["source"])
+        if refused:
+            return {"ok": False, "error": refused}
         warnings += found or []
     if state is not None:
         st = _ser_state(state)
@@ -581,6 +607,10 @@ def edit(space, name, old_string, new_string, replace_all=False, block="source",
     warnings = []
     if block == "source":
         new_block, found = _guard(new_block)
+        refused = _network_error(new_block)
+        if refused:
+            return {"ok": False, "name": name, "block": block,
+                    "error": refused, "length_before": len(current)}
         warnings += found or []
     if description is not None and not _describes(description):
         warnings.append(f"description not changed: {_DESCRIPTION_RULE}")

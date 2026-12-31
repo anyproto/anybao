@@ -19,11 +19,15 @@ CANONICAL = ('<script src="./react.js"></script>\n'
              '<script src="./any.js"></script>\n')
 
 
-def guard(html):
+def guard(html, fn="_guard"):
     g = {"use": lambda spec: None,
          "span": lambda *a, **k: (lambda fn: fn)}
     exec(compile(SRC, "applet@v1/program.py", "exec"), g)
-    return g["_guard"](html)
+    return g[fn](html)
+
+
+def network_error(html):
+    return guard(html, "_network_error")
 
 
 def test_missing_tags_are_prepended_in_load_order():
@@ -105,6 +109,10 @@ def test_hostile_source_is_guarded_in_linear_time():
                 '<script src="./react.js">' + " " * 100_000):
         start = time.perf_counter()
         guard(src)
+        assert time.perf_counter() - start < 0.2
+    for src in ("new " * 25_000, "new" + " " * 100_000, "window." * 14_000):
+        start = time.perf_counter()
+        network_error(src)
         assert time.perf_counter() - start < 0.2
 
 
@@ -361,6 +369,46 @@ def test_another_layout_is_refused(world, layout):
     before = json.dumps(srv.records[oid])
     assert ma.update(SID, "timer", source="<p/>", layout=layout)["ok"] is False
     assert json.dumps(srv.records[oid]) == before
+
+
+@pytest.mark.parametrize("code,name", [
+    ("fetch('/x')", "fetch"), ("await fetch(u)", "fetch"), ("window.fetch(u)", "fetch"),
+    ("globalThis?.fetch(u)", "fetch"), ("(fetch(u))", "fetch"),
+    ("var x = new XMLHttpRequest();", "XMLHttpRequest"),
+    ("var X = window.XMLHttpRequest;", "XMLHttpRequest"),
+    ("new WebSocket('wss://x')", "WebSocket"), ("new  EventSource(u)", "EventSource"),
+    ("navigator.sendBeacon(u, d)", "sendBeacon")])
+def test_a_source_that_uses_the_network_is_refused(world, code, name):
+    srv, ma, _ = world
+    bad = f"<div>v1</div><script>{code}</script>"
+    out = ma.create(SID, "timer", bad, DESC, GLYPH)
+    assert out["ok"] is False and name in out["error"] and "window.any" in out["error"]
+    assert not srv.objects
+    oid = make(ma)
+    before = json.dumps([srv.records[oid], srv.objects[oid]])
+    assert ma.update(SID, "timer", source=bad, title="T", description=DESC2)["ok"] is False
+    out = ma.edit(SID, "timer", "<div>v1</div>", bad)
+    assert out["ok"] is False and name in out["error"]
+    assert json.dumps([srv.records[oid], srv.objects[oid]]) == before
+
+
+@pytest.mark.parametrize("code", [
+    "any.objects.query({type: 'task'})", "window.any.data.set('a', {n: 1})",
+    "prefetch(1); refetch(); doFetch(x); $fetch(x)", "store.fetch(1)",
+    "'We fetch (and prefetch) your tasks'", "'How a WebSocket differs from an EventSource'",
+    "new WebSocketDiagram()", "var fetched = 1; // XMLHttpRequest is absent"])
+def test_a_source_with_no_network_use_passes(world, code):
+    _, ma, _ = world
+    src = f"<div>v1</div><script>{code}</script>"
+    make(ma, source=src)
+    assert ma.update(SID, "timer", source=src + "<p/>")["ok"]
+    assert ma.edit(SID, "timer", "v1", "v2")["ok"]
+
+
+def test_the_network_guard_leaves_state_alone(world):
+    _, ma, _ = world
+    make(ma, state={"note": "x"})
+    assert ma.edit(SID, "timer", '"x"', '"fetch(1)"', block="state")["ok"]
 
 
 def test_a_title_equal_to_another_slug_never_takes_its_address(world):
