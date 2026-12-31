@@ -1564,7 +1564,7 @@ class _Client:
                 for leaf in ("name", "color", "pos"):
                     sets[f"xFormat.options.{key}.{leaf}"] = o[leaf]
             self._call("patch",
-                       f"/v1/spaces/{space}/types/{tid}/properties/{pid}",
+                       f"{self._props_path(space, tid)}/{pid}",
                        {"set": sets})
             self._props_cache.pop((space, tid), None)
         ctx["option_patches"] = {}
