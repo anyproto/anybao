@@ -125,6 +125,26 @@ def test_miniapp_styles_teaches_the_client_sheet():
     assert 'get_skill("miniappStyles")' in program.read_text()
 
 
+def test_miniapp_data_teaches_values_live_views_and_limits():
+    """The on-demand `miniappData` skill (ADR-008 §6): what an author
+    needs beyond the method list that `help(create)` of applet@v1 holds.
+    """
+    body = load_skills_dir(SKILLS_DIR)["miniappData"]
+    assert body.startswith("# Skill: miniappData\n")
+    for needle in ("any.me.get()", "any.members.list()", "any.properties.list(", "canEdit",
+                   "useAnytypeState", "React.useState", "any.data", "any://u/<person id>",
+                   '"any://<object id>"', "option key", "modifiedAt", "general_chat",
+                   "loading", "rate_limited", "too_many", "invalid_params", "not_found",
+                   "$gt", "any.open(id)"):
+        assert needle in body, f"miniappData.md lost {needle!r}"
+    assert "applet" not in body      # the user's word is "mini app"
+    first = " ".join(body.split("\n\n")[1].split())
+    assert first.startswith("Data in a custom mini app") and len(first) <= 200, len(first)
+    assert (len(repr(body)) + 3) // 4 <= 1000      # one get_skill() shows it whole
+    program = SKILLS_DIR.parent / "programs" / "applet@v1" / "program.py"
+    assert 'get_skill("miniappData")' in program.read_text()
+
+
 def test_applet_is_never_a_word_for_the_user():
     """ADR-008 §6: the prompt text and the program's own docs both say
     so, and name the progress lines.

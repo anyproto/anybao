@@ -466,29 +466,31 @@ def create(space, name, source, description, icon, title=None, state=None, readm
     that uses fetch, XMLHttpRequest, WebSocket, EventSource or
     sendBeacon is refused. So is a `<form>` or onSubmit: use a button
     with onClick, and onKeyDown for Enter.
-    Look, colours, layout: `get_skill("miniappStyles")` first.
+    Read first: `get_skill("miniappStyles")` (look) and
+    `get_skill("miniappData")` (values, limits).
 
     Where data goes:
-    - `useAnytypeState(initial)`, a `React.useState` that survives a
-      reload (the `state` field): small UI state only.
-    - `any.data`: the mini app's own records, seen nowhere else.
-    - `any.objects`: real objects, for what the user should
-      see elsewhere (tasks, notes).
+    - `React.useState`: view state, not saved.
+    - `useAnytypeState(initial)`: one small saved value (`state`),
+      shared and live for everyone.
+    - `any.data`: the mini app's own records, shared too.
+    - `any.objects`: real objects the user sees elsewhere
+      (tasks, notes).
 
     Show data with a hook by default: it stays current.
     - useAnyQuery(query) (objects), useAnyData(query) (own records)
       → {rows, hasNext, loading, error}; null = no query yet
     - outside React: any.objects.subscribe(query, onPage, onError?),
       any.data.subscribe(…) → stop(); onPage gets the whole page
-    At most 16 open (`too_many`). `query` below is one-off.
+    `query` below is one-off.
 
     `window.any` has the rights of the person who runs it.
     Each call returns a promise; none names a space.
+    - any.me.get(), any.members.list(), any.properties.list(handle)
     - any.types.list(), any.collections.list()
       → [{id, handle, name, description?}]
     - any.objects.query({type?, collection?, include?, filter?, sort?,
-      limit?}) → {objects: [row], hasNext}; needs type or collection;
-      `include`: more owners whose properties to read
+      limit?}) → {objects: [row], hasNext}; needs type or collection
     - any.objects.get(id) → row
     - any.objects.create({type, name?, description?, icon?,
       collections?, properties?}), any.objects.update(id, {name?,
@@ -512,7 +514,7 @@ def create(space, name, source, description, icon, title=None, state=None, readm
     {<property>: value}}; null clears.
     A time is {"$date": "2026-01-31T09:00:00Z"}.
     filter: {"task.status": {"$in": ["todo"]}, "name": {"$regex": "^A"}}
-    — mongo operators, $and/$or/$nor; a path is a row field or
+    — mongo operators; a path is a row field or
     <owner>.<property>, in records and data a field name. sort:
     ["-createdAt"], up to 4; limit: 1 to 200, default 50.
     A refused call rejects with an Error; show its `code` in words:
