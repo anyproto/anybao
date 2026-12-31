@@ -298,6 +298,10 @@ _CONTEXT_HINT_NONE = (
     "no Main Context page here; make one only to record a rule, a convention or a "
     "decision the structure cannot show: c.note_space_context(space, "
     '"conventions", "<the rule>") creates the page and writes the line')
+_CONTEXT_HINT_GONE = (
+    "a definition is gone and there is no Main Context page: when this was a "
+    "tidy-up or a merge, record it now, one line: c.note_space_context(space, "
+    '"decisions", "<what moved where>") creates the page')
 _CONTEXT_HINT_PROP = (
     "a property changed: touch the Main Context page only if this changes a "
     "convention it states (what an empty value means, who fills it): "
@@ -5498,7 +5502,7 @@ class _Client:
         self._call("delete", f"/v1/spaces/{space}/types/{tid}")
         self._cat_invalidate(space)
         out = {"hiddenOn": len(held)} if held else {}
-        return self._nudged(space, out, hidden=hidden)
+        return self._nudged(space, out, hidden=hidden, deleted=True)
 
     @_public('mutator', label="Deleting the collection {collection_key} in {space}")
     def delete_collection(self, space, collection_key, confirm=False):
@@ -5527,7 +5531,7 @@ class _Client:
         self._call("delete", f"/v1/spaces/{space}/collections/{cid}")
         self._cat_invalidate(space)
         out = {"warning": warning} if warning else {}
-        return self._nudged(space, out, hidden=hidden)
+        return self._nudged(space, out, hidden=hidden, deleted=True)
 
     # --- membership: the one type, the collections (ADR-029 §4) ---------------
     @_public('mutator', label="Changing the type of {object} to {type_key} in {space}")
@@ -5679,7 +5683,8 @@ class _Client:
             self._repo_spaces = {v for v in aliases.values() if isinstance(v, str)}
         return space in self._repo_spaces and space != self._bao_space
 
-    def _nudged(self, space, out, changed=True, hidden=False, owner=None):
+    def _nudged(self, space, out, changed=True, hidden=False, owner=None,
+                deleted=False):
         """A structural mutator's result plus `contextPage` — the
         code-level nudge to keep the Main Context page current. Left
         out for a call that changed nothing, a hidden definition, bao's
@@ -5703,8 +5708,9 @@ class _Client:
             if oid:
                 out["contextPage"] = {"objectId": oid, "hint": _CONTEXT_HINT_PROP}
             return out
+        none = _CONTEXT_HINT_GONE if deleted else _CONTEXT_HINT_NONE
         out["contextPage"] = {"objectId": oid,
-                              "hint": _CONTEXT_HINT_HAS if oid else _CONTEXT_HINT_NONE}
+                              "hint": _CONTEXT_HINT_HAS if oid else none}
         return out
 
     def _def_link(self, space, def_id):

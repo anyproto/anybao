@@ -3464,7 +3464,7 @@ def test_the_nudge_is_on_for_a_client_as_the_module_builds_it():
     fx = wire(replies=_NEST)
     c = load(fx)["_Client"]("http://any", None)
     got = c.delete_collection("s1", "clients")["contextPage"]
-    assert got["objectId"] is None and "only to record a rule" in got["hint"]
+    assert got["objectId"] is None and "record it now" in got["hint"]
     assert c.delete_type("s1", "invoice")["contextPage"]
     # a property alone never asks for a page that does not exist
     assert "contextPage" not in c.add_property("s1", "invoices", {"name": "Region"})
@@ -3575,7 +3575,9 @@ def test_structural_mutators_carry_the_context_page_nudge():
     assert "make one only to record a rule" in made["contextPage"]["hint"]
     # cached per space: the second mutator makes no second registry read
     gone = c.delete_collection("s1", "clients")
-    assert gone == {"contextPage": made["contextPage"]}
+    # a delete with no page asks for the record of a tidy-up
+    assert gone["contextPage"]["objectId"] is None
+    assert "record it now" in gone["contextPage"]["hint"]
     assert len([1 for _, p, _ in fx.calls if p.endswith(_CTX)]) == 1
     # the page exists: its id rides the nudge
     fx = wire(replies={_CTX: {"bundle": {"rootId": "ctx1"}}, **_NEST})
