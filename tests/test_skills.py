@@ -200,7 +200,7 @@ def test_mini_apps_are_views_over_structure():
     skills = load_skills_dir(SKILLS_DIR)
     any_md, org = skills["_any"], skills["organize"]
     apps = any_md[any_md.index("**Apps**"):any_md.index("**Spaces.**")]
-    for needle in ("only in applet state", "set_state", "properties first, then the applet",
+    for needle in ("only in applet state", "set_state", "first, then the applet",
                    "rename, merge or delete a"):
         assert needle in apps, f"_any.md Apps paragraph lost {needle!r}"
     assert "## Mini apps" in org

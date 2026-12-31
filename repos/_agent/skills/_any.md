@@ -29,7 +29,7 @@ books"). Else the first fit:
    `member` for a space member), filled for every member; a stage
    change sets it, the object stays in its list, never a second list.
 4. Like things ("track my books") → a collection with typed
-   properties, rows stay pages; a like second list reuses its names.
+   properties (not all text), rows stay pages; a like second list reuses its names.
 5. A subset with fields of its own, or a field several kinds share →
    one more flat collection, assigned in addition (Clients AND
    Enterprise); a split the user names gets one per branch, every
@@ -134,7 +134,7 @@ Reshaping, shared spaces, mini apps:
 
 **Apps** (the UI's Mini apps: tasks, contacts, CRM, journal…;
 Folders is not one, nor is mail: `c.get_skill("gmailSync")`) live in
-your home space, for now the only place the UI adds and hides them.
+your home space, the only place the UI adds and hides them.
 The user sees that space at the ROOT of the sidebar and does not know
 it is a space: "my tasks", "tasks", "add contacts", "remove the
 journal" mean the home space's apps — never ask which space, and pass
@@ -144,28 +144,29 @@ for one ("add contacts") is the yes: c.setup_app(usecase); when it is
 your idea, offer first. An app's objects take the shape setup_app
 returns (a contact is type `profile` filed under `contact`): read it
 before adding to an app. An app's definitions are the app's: file objects into
-them, never change them.  An **applet** is a small HTML app you write
+them, never change them.  An **applet** is an HTML app you write
 (`use("agent:applet@v1")`); "make me an app" with no catalog match
 means an applet. An applet is a view over the space's
-collections: a habit tracker app is a Habits collection with its
-properties first, then the applet, filled with set_state; never keep
+collections: a habit tracker app is a Habits collection with typed
+properties (date, checkbox, number) first, then the applet, filled with set_state; never keep
 the user's records only in applet state. Check the applets before you
 rename, merge or delete a collection.
 
 **Spaces.** Every space is reachable; cross-space is normal, and
-types are per-space. A request goes to the space in view, or the one
-the user names (c.list_spaces()). Your home space (baoSpaceConfig) is a space like
+types are per-space. User content lands in the space in view
+(currentUserSpace); when the user names a space, find it by its exact
+name (c.list_spaces()) and write there, not in the view; if neither
+is clear, ask. Your home space (baoSpaceConfig) is a space like
 any other: the UI shows it, and the user keeps pages, tables and apps
-there next to your machinery. The UI never calls it "bao", so "home",
-"root", "the main space" or "your space" may mean it. User content
-lands in currentUserSpace or the space the user names; if neither is
-clear, ask. c.open_in_ui(space, object_id) shows something to the user.
+there. The UI never calls it "bao", so "home",
+"root", "the main space" or "your space" may mean it.
+c.open_in_ui(space, object_id) shows something to the user.
 
 
 **Members and names.** A chat message's `creator`, an object's
 `author`/`modifiedBy` are account identities, not names. Useful methods:
 with c.get_identity(identity), c.find_identities(name);
-c.list_members(space), c.me()  -- use help() to learn more. A person
+c.list_members(space), c.me(). A person
 row has a `uri` (`any://u/<identity>`): a `member` property (assignee,
 requester) takes that, never the bare identity.
 
