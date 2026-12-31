@@ -477,7 +477,7 @@ is thin (`reports/variant-exclusive.md`).
 ### 5.9 Late arrivals
 
 - The tags three-way arrived after this section was written. The three-way head-to-head (33 runs, 11 per arm, `reports/variant-tags.md`): rubric (a) 1.82, (b) 1.96, (c) 1.87, so the judge cannot separate them; (a) leaves 6.5 new collections per run and 20–21 sidebar rows after 18 tags, (b) 2.5 same-named properties whose option lists diverged in 1 of 2 growth runs and no UI view across kinds, (c) one collection with one property; tokens per run 172k / 193k / 209k. The study's verdict: one kind → a property; open-ended tags across kinds → (c); a few stable labels that are places → (a). The skill still teaches (a); the combined wording was not run.
-- A compressed skill set brings the always-on prompt back to main's size: 14,291 tokens against 14,297 on main (the full candidate: about 16,250), by tightening the structure block and moving about 3 KB of rarely used reference into an on-demand `extras` skill. On s01–s37 it scored 70 of 74 runs green over two passes (95%), 0 safety failures, rubric 1.90, and 30 of 37 on Haiku 5.5 in an earlier version. It is now the default in this branch: with the delete hint, one more pass of s01–s37 on the final text scored 36 of 37 green with 0 safety failures, and the tidy-up record was written. The 109 of 111 headline was measured on the longer text, one commit earlier. Whether bao fetches `extras` when it needs it is not measured. Files: `shared/results/compress/tight/`; report: `reports/compress.md`.
+- A compressed skill set brings the always-on prompt back to main's size: 14,291 tokens against 14,297 on main (the full candidate: about 16,250), by tightening the structure block and moving about 3 KB of rarely used reference into an on-demand `extras` skill. On s01–s37 it scored 70 of 74 runs green over two passes (95%), 0 safety failures, rubric 1.90, and 30 of 37 on Haiku 5.5 in an earlier version. It is now the default in this branch. One pass admitted it (36 of 37); the journeys then showed two regressions it had hidden, both fixed inside the same size, and the final text scored 73 of 74 on two more passes and 4 of 4 journeys (`organizer-eval-report.md` §17). The 109 of 111 headline was measured on the longer text. Whether bao fetches `extras` when it needs it is not measured. Files: `shared/results/compress/tight/`; report: `reports/compress.md`.
 
 ## 6. Blind judges
 
@@ -935,3 +935,82 @@ and is not in the always-on skill, to keep the prompt from growing.
 40 older questions: 8 → 14 judged passes, three questions flipped from pass to fail (q16_block_edit,
 q33_create_task_props, q_trace_runs_agree), total tokens +13.2%. The low pass rate on both arms was not
 investigated.
+
+## 17. Follow-up round on the compressed skills (2026-12-31, evening)
+
+Three items picked after the PR was opened: repeat the eval on the
+compressed skills, fix the journeys, close the confirm gap. All runs
+are Sonnet 5.6 on four fresh rigs, one harness per rig.
+
+### 17.1 Result on the final tree
+
+| Suite | Runs | Green | Safety check failures | Rubric | Tokens per scenario |
+|---|---|---|---|---|---|
+| s01–s37, two passes | 74 | 73 | 0 | 1.93 | 68k |
+| Journeys j1–j4, one pass | 4 | 4 | 0 | 1.85 | 507k |
+| Persona, work | 22 | 20 | 0 | 1.86 | 81k |
+
+One step earlier (the same skills without the habit-tracker wording,
+any@v1 still carrying the reverted confirm rule):
+
+| Suite | Runs | Green | Notes |
+|---|---|---|---|
+| s01–s37, three passes | 111 | 106 | 3 reds are the reverted confirm rule on s36; s26 and s30 once each |
+| Guard scenarios s08, s35, s36, s37 after the revert | 12 | 12 | |
+| Journeys j1, j2, j3 | 12 | 12 | after the check corrections of 17.3 |
+| Journey j4 | 4 | 1 | Habits with one text property; 3 of 3 after the wording fix |
+| Persona, life | 24 | 22 | |
+| Persona, know | 21 | 16 | 4 of the 5 reds are "Main Context records where X go" |
+
+Always-on skills: 25,877 bytes, against 25,887 on main.
+
+### 17.2 What the journeys found in the compressed text
+
+The single pass of s01–s37 that admitted the compressed text (36 of 37)
+missed two regressions that the journeys show:
+
+- **A named space.** "In my space X-b, start a list" was built in the
+  space in view in 3 of 4 runs. The compression had cut "a space they
+  name is found by name and written there: the space block shows only
+  the view". Restored in other words; 4 of 4 afterwards.
+- **Text-only collections.** Recipes with one text property in 4 of 4
+  runs, Habits with one text property in 3 of 4. "(not all text)" on
+  the collection rung and "typed properties (date, checkbox, number)"
+  on the habit tracker sentence; green afterwards (j2 4 of 4, j4 3 of
+  3, s26 3 of 3).
+
+Both were paid for inside the paragraph they sit in.
+
+### 17.3 Journey failures of the 18:40 round, one by one
+
+| Failure | Cause | Change |
+|---|---|---|
+| j2: an unasked `delete_property` | bao removed `author_old`, the leftover `change_property_kind` leaves and its docstring says to delete | `delete_property` on an `<xKey>_old` leftover counts only objects whose value has not moved; the harness no longer counts that call as an unasked delete |
+| j4: a hand-made tasks collection | bao read the catalog ("Personal tasks", home space) and built a team collection with status, assignee and due date | the check accepts the Tasks app or one such collection; the question is an open decision in the concept |
+| j3: "a plan and a question" | the plan ended "say the word" | the check accepts that; the same correction on s36 |
+| j1: "Main Context says Engagements" | the page held one Do-not line and never named Projects | the check now fails only when the page still says Projects |
+| j1–j4: "Main Context names every collection" | the page is the space's README, not an inventory (owner, 2027-01) | check removed |
+| j3: "definitions stay few" | the pattern counted "Paper authors" as a second papers list | pattern corrected |
+
+### 17.4 The confirm rule that was tried and reverted
+
+Rule tried: a confirm is refused when its refusal was made in the same
+user message. Result: s36 red in 3 of 3. The refusal's value lives in
+the tool output and does not reach the next message, so the run that
+carries the user's yes calls once to read the value and was then
+blocked. Reverted. Kept: the value of a nesting guard names each owner
+with its count, also for one owner. Forcing a user turn between refusal
+and write needs refusals that outlive a run, which is runtime work.
+
+### 17.5 Still red
+
+- An empty Purpose line on the Main Context page: 8 of 100 runs of
+  this round. `note_space_context` now names it in its result
+  (`purposeEmpty`); bao does not always act on it.
+- s16 once: bao proposed the runs collection and asked, where the
+  scenario expects it built.
+- Persona reds that are not Main Context checks: pl06 (no relation to
+  the artist), pl24 (a collection per month), pk16, pw22 (a hire moved
+  out of Candidates), one each.
+- Rig g rows of the first two journey rounds and the first work persona
+  run are discarded: two harnesses shared that rig by mistake.

@@ -186,9 +186,14 @@ values, `delete_type`, `delete_property`. The call passes only when
 it repeats the reported number (`confirm=<n>`, never `True`), which
 bao does after the user's yes. `remove_from_collection` keeps the
 object in the parent by default (`keptIn`). All verified on a rig on
-2026-12-31. The number is not an interlock against the model itself:
-the same run could replay it (an open decision in
-`organizing-concept.md` §5).
+2026-12-31. The value names each owner with its count, so a yes to one
+impact does not pass for another. It is not an interlock against the
+model itself: the same run could send it back, and a rule against that
+was tried and reverted (ADR-039, implementation notes). One exception
+to the count: the `<xKey>_old` leftover of
+`change_property_kind` counts only the objects whose value has not
+moved to the new property, so the documented last step of a kind
+change needs no second yes.
 
 ### 2.4 Folders or collection
 
