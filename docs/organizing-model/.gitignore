@@ -1,0 +1,4 @@
+logs/
+.ruff_cache/
+_apalache-out/
+.lake/

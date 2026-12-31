@@ -1,0 +1,112 @@
+
+===== model: nested =====
+nothingErased                holds   [TLC, <=4 actions: 3851928 states generated, 608327 distinct states found, 0 states left on queue.]
+noSilentHiding               VIOLATED in 1 step(s)
+    start: Enterprise in Clients, Key in Enterprise; acme filed in ['Due', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. setParent(Key, Projects)  ->  acme no longer shows ['Clients.industry', 'Enterprise.sla']
+    end: acme in ['Due', 'Key', 'Projects']; bolt in ['Clients', 'Enterprise']; proj in ['Due', 'Projects']
+noSilentHidingByMove         VIOLATED in 1 step(s)
+    start: Enterprise in Clients, Key in Enterprise; acme filed in ['Due', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. setParent(Key, Projects)  ->  acme no longer shows ['Clients.industry', 'Enterprise.sla']
+    end: acme in ['Due', 'Key', 'Projects']; bolt in ['Clients', 'Enterprise']; proj in ['Due', 'Projects']
+noSilentHidingByDelete       VIOLATED in 1 step(s)
+    start: Enterprise in Clients, Key in Enterprise; acme filed in ['Due', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. deleteCollection(Enterprise)  ->  acme no longer shows ['Clients.industry', 'Enterprise.sla']; bolt no longer shows ['Clients.industry', 'Enterprise.sla']
+    end: acme in ['Due', 'Enterprise', 'Key']; bolt in ['Enterprise']; proj in ['Due', 'Projects']; deleted: ['Enterprise']
+noSilentSurfacing            VIOLATED in 2 step(s)
+    start: Enterprise in Clients, Key in Enterprise; acme filed in ['Due', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. setParent(Enterprise, Due)  ->  acme no longer shows ['Clients.industry']; bolt no longer shows ['Clients.industry']
+    2. setParent(Due, Clients)  ->  acme now shows ['Clients.industry']; bolt now shows ['Clients.industry']
+    end: acme in ['Clients', 'Due', 'Enterprise', 'Key']; bolt in ['Clients', 'Due', 'Enterprise']; proj in ['Clients', 'Due', 'Projects']
+blastWithinFiled             VIOLATED in 1 step(s)
+    start: Enterprise in Clients, Key in Enterprise; acme filed in ['Due', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. deleteCollection(Clients)  ->  acme no longer shows ['Clients.industry']; bolt no longer shows ['Clients.industry']
+    end: acme in ['Clients', 'Due', 'Enterprise', 'Key']; bolt in ['Clients', 'Enterprise']; proj in ['Due', 'Projects']; deleted: ['Clients']
+blastWithinFamily            holds   [TLC, <=4 actions: 3851928 states generated, 608327 distinct states found, 0 states left on queue.]
+oneOwnerPerAction            VIOLATED in 1 step(s)
+    start: Enterprise in Clients, Key in Enterprise; acme filed in ['Due', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. unassign(acme, Key)  ->  acme no longer shows ['Clients.industry', 'Key.rep', 'Enterprise.sla']
+    end: acme in ['Due']; bolt in ['Clients', 'Enterprise']; proj in ['Due', 'Projects']
+oneOwnerPerDefinitionAction  VIOLATED in 1 step(s)
+    start: Enterprise in Clients, Key in Enterprise; acme filed in ['Due', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. setParent(Key, Projects)  ->  acme no longer shows ['Clients.industry', 'Enterprise.sla']
+    end: acme in ['Due', 'Key', 'Projects']; bolt in ['Clients', 'Enterprise']; proj in ['Due', 'Projects']
+childInParent                holds   [TLC, <=4 actions: 3851928 states generated, 608327 distinct states found, 0 states left on queue.]
+coherent                     VIOLATED in 1 step(s)
+    start: Enterprise in Clients, Key in Enterprise; acme filed in ['Due', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. setParent(Key, Projects)  ->  acme no longer shows ['Clients.industry', 'Enterprise.sla']
+    end: acme in ['Due', 'Key', 'Projects']; bolt in ['Clients', 'Enterprise']; proj in ['Due', 'Projects']
+reversible                   VIOLATED in 1 step(s)
+    start: Enterprise in Clients, Key in Enterprise; acme filed in ['Due', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. deleteProperty(Key.rep)  ->  acme no longer shows ['Key.rep']
+    end: acme in ['Clients', 'Due', 'Enterprise', 'Key']; bolt in ['Clients', 'Enterprise']; proj in ['Due', 'Projects']
+reversibleUnassign           holds   [TLC, <=4 actions: 3851928 states generated, 608327 distinct states found, 0 states left on queue.]
+reversibleMove               holds   [TLC, <=4 actions: 3851928 states generated, 608327 distinct states found, 0 states left on queue.]
+reversibleDeleteCollection   VIOLATED in 1 step(s)
+    start: Enterprise in Clients, Key in Enterprise; acme filed in ['Due', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. deleteCollection(Clients)  ->  acme no longer shows ['Clients.industry']; bolt no longer shows ['Clients.industry']
+    end: acme in ['Clients', 'Due', 'Enterprise', 'Key']; bolt in ['Clients', 'Enterprise']; proj in ['Due', 'Projects']; deleted: ['Clients']
+reversibleDeleteProperty     VIOLATED in 1 step(s)
+    start: Enterprise in Clients, Key in Enterprise; acme filed in ['Due', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. deleteProperty(Key.rep)  ->  acme no longer shows ['Key.rep']
+    end: acme in ['Clients', 'Due', 'Enterprise', 'Key']; bolt in ['Clients', 'Enterprise']; proj in ['Due', 'Projects']
+reversibleUnlessDelete       holds   [TLC, <=4 actions: 3851928 states generated, 608327 distinct states found, 0 states left on queue.]
+
+===== model: flat =====
+nothingErased                holds   [TLC, <=4 actions: 603558 states generated, 83493 distinct states found, 0 states left on queue.]
+noSilentHiding               holds   [TLC, <=4 actions: 603558 states generated, 83493 distinct states found, 0 states left on queue.]
+noSilentHidingByMove         holds   [TLC, <=4 actions: 603558 states generated, 83493 distinct states found, 0 states left on queue.]
+noSilentHidingByDelete       holds   [TLC, <=4 actions: 603558 states generated, 83493 distinct states found, 0 states left on queue.]
+noSilentSurfacing            holds   [TLC, <=4 actions: 603558 states generated, 83493 distinct states found, 0 states left on queue.]
+blastWithinFiled             holds   [TLC, <=4 actions: 603558 states generated, 83493 distinct states found, 0 states left on queue.]
+blastWithinFamily            holds   [TLC, <=4 actions: 603558 states generated, 83493 distinct states found, 0 states left on queue.]
+oneOwnerPerAction            holds   [TLC, <=4 actions: 603558 states generated, 83493 distinct states found, 0 states left on queue.]
+oneOwnerPerDefinitionAction  holds   [TLC, <=4 actions: 603558 states generated, 83493 distinct states found, 0 states left on queue.]
+childInParent                holds   [TLC, <=4 actions: 603558 states generated, 83493 distinct states found, 0 states left on queue.]
+coherent                     VIOLATED in 1 step(s)
+    start: no nesting; acme filed in ['Clients', 'Due', 'Enterprise', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Clients', 'Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. unassign(bolt, Clients)  ->  bolt no longer shows ['Clients.industry']
+    end: acme in ['Clients', 'Due', 'Enterprise', 'Key']; bolt in ['Enterprise']; proj in ['Due', 'Projects']
+reversible                   VIOLATED in 1 step(s)
+    start: no nesting; acme filed in ['Clients', 'Due', 'Enterprise', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Clients', 'Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. deleteProperty(Due.due)  ->  acme no longer shows ['Due.due']; proj no longer shows ['Due.due']
+    end: acme in ['Clients', 'Due', 'Enterprise', 'Key']; bolt in ['Clients', 'Enterprise']; proj in ['Due', 'Projects']
+reversibleUnassign           holds   [TLC, <=4 actions: 603558 states generated, 83493 distinct states found, 0 states left on queue.]
+reversibleMove               holds   [TLC, <=4 actions: 603558 states generated, 83493 distinct states found, 0 states left on queue.]
+reversibleDeleteCollection   VIOLATED in 1 step(s)
+    start: no nesting; acme filed in ['Clients', 'Due', 'Enterprise', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Clients', 'Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. deleteCollection(Clients)  ->  acme no longer shows ['Clients.industry']; bolt no longer shows ['Clients.industry']
+    end: acme in ['Clients', 'Due', 'Enterprise', 'Key']; bolt in ['Clients', 'Enterprise']; proj in ['Due', 'Projects']; deleted: ['Clients']
+reversibleDeleteProperty     VIOLATED in 1 step(s)
+    start: no nesting; acme filed in ['Clients', 'Due', 'Enterprise', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Clients', 'Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. deleteProperty(Due.due)  ->  acme no longer shows ['Due.due']; proj no longer shows ['Due.due']
+    end: acme in ['Clients', 'Due', 'Enterprise', 'Key']; bolt in ['Clients', 'Enterprise']; proj in ['Due', 'Projects']
+reversibleUnlessDelete       holds   [TLC, <=4 actions: 603558 states generated, 83493 distinct states found, 0 states left on queue.]
+
+===== model: flat+conventions =====
+nothingErased                holds   [TLC, <=4 actions: 169876 states generated, 30665 distinct states found, 0 states left on queue.]
+noSilentHiding               holds   [TLC, <=4 actions: 169876 states generated, 30665 distinct states found, 0 states left on queue.]
+noSilentHidingByMove         holds   [TLC, <=4 actions: 169876 states generated, 30665 distinct states found, 0 states left on queue.]
+noSilentHidingByDelete       holds   [TLC, <=4 actions: 169876 states generated, 30665 distinct states found, 0 states left on queue.]
+noSilentSurfacing            holds   [TLC, <=4 actions: 169876 states generated, 30665 distinct states found, 0 states left on queue.]
+blastWithinFiled             holds   [TLC, <=4 actions: 169876 states generated, 30665 distinct states found, 0 states left on queue.]
+blastWithinFamily            holds   [TLC, <=4 actions: 169876 states generated, 30665 distinct states found, 0 states left on queue.]
+oneOwnerPerAction            holds   [TLC, <=4 actions: 169876 states generated, 30665 distinct states found, 0 states left on queue.]
+oneOwnerPerDefinitionAction  holds   [TLC, <=4 actions: 169876 states generated, 30665 distinct states found, 0 states left on queue.]
+childInParent                holds   [TLC, <=4 actions: 169876 states generated, 30665 distinct states found, 0 states left on queue.]
+coherent                     holds   [TLC, <=4 actions: 169876 states generated, 30665 distinct states found, 0 states left on queue.]
+reversible                   VIOLATED in 1 step(s)
+    start: no nesting; acme filed in ['Clients', 'Due', 'Enterprise', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Clients', 'Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. deleteProperty(Due.due)  ->  acme no longer shows ['Due.due']; proj no longer shows ['Due.due']
+    end: acme in ['Clients', 'Due', 'Enterprise', 'Key']; bolt in ['Clients', 'Enterprise']; proj in ['Due', 'Projects']
+reversibleUnassign           holds   [TLC, <=4 actions: 169876 states generated, 30665 distinct states found, 0 states left on queue.]
+reversibleMove               holds   [TLC, <=4 actions: 169876 states generated, 30665 distinct states found, 0 states left on queue.]
+reversibleDeleteCollection   VIOLATED in 1 step(s)
+    start: no nesting; acme filed in ['Clients', 'Due', 'Enterprise', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Clients', 'Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. deleteCollection(Clients)  ->  acme no longer shows ['Clients.industry']; bolt no longer shows ['Clients.industry']
+    end: acme in ['Clients', 'Due', 'Enterprise', 'Key']; bolt in ['Clients', 'Enterprise']; proj in ['Due', 'Projects']; deleted: ['Clients']
+reversibleDeleteProperty     VIOLATED in 1 step(s)
+    start: no nesting; acme filed in ['Clients', 'Due', 'Enterprise', 'Key'] shows ['due', 'industry', 'rep', 'sla']; bolt filed in ['Clients', 'Enterprise'] shows ['industry', 'sla']; proj filed in ['Due', 'Projects'] shows ['due']
+    1. deleteProperty(Due.due)  ->  acme no longer shows ['Due.due']; proj no longer shows ['Due.due']
+    end: acme in ['Clients', 'Due', 'Enterprise', 'Key']; bolt in ['Clients', 'Enterprise']; proj in ['Due', 'Projects']
+reversibleUnlessDelete       holds   [TLC, <=4 actions: 169876 states generated, 30665 distinct states found, 0 states left on queue.]

@@ -1,0 +1,12 @@
+init           oneSkeleton    VIOLATED
+init           doNotKept      VIOLATED
+init           skeletonStays  holds   [TLC exhaustive: 1727 states generated, 617 distinct states found, 0 states left on queue.]
+initIfVersion  oneSkeleton    VIOLATED
+initIfVersion  doNotKept      holds   [TLC exhaustive: 1517 states generated, 527 distinct states found, 0 states left on queue.]
+initIfVersion  skeletonStays  holds   [TLC exhaustive: 1517 states generated, 527 distinct states found, 0 states left on queue.]
+initHeal       oneSkeleton    VIOLATED
+initHeal       doNotKept      holds   [TLC exhaustive: 4847 states generated, 1331 distinct states found, 0 states left on queue.]
+initHeal       skeletonStays  holds   [TLC exhaustive: 4847 states generated, 1331 distinct states found, 0 states left on queue.]
+initHealOwn    oneSkeleton    VIOLATED
+initHealOwn    doNotKept      holds   [TLC exhaustive: 7467 states generated, 2217 distinct states found, 0 states left on queue.]
+initHealOwn    skeletonStays  VIOLATED

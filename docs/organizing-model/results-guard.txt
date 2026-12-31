@@ -1,0 +1,13 @@
+# The nested model with the any@v1 guard (module `guarded` in organizing.qnt), TLC exhaustive, every sequence of up to 4 calls.
+# "confirm=<n>" = as implemented; "count token" = proposed: the confirm value repeats the per-collection counts.
+bao only, confirm=<n>        guardedNoSilentHiding        VIOLATED, 1 call:  remove_from_collection(acme, Key, keep_parent=False) -> acme stops showing Clients.industry, Enterprise.sla, Key.rep; no refusal   [625 states generated, 297 distinct]
+bao only, confirm=<n>        guardedExceptDeleteProperty  VIOLATED, 2 calls: the same call after add_to_collection(acme, Clients)   [1692 generated, 671 distinct]
+bao only, confirm=<n>        guardedExceptUnguarded       VIOLATED, 4 calls: add_to_collection(acme, Clients); delete_collection(Enterprise) REFUSED "Clients: 1, Enterprise: 2", n=2; remove_from_collection(acme, Clients); delete_collection(Enterprise, confirm=2) ACCEPTED -> Clients' values hidden on 2 objects, 1 was announced   [167053 generated, 72566 distinct]
+bao only, confirm=<n>        guardSound                   VIOLATED, the same 4 calls   [312913 generated, 130111 distinct]
+bao only, confirm=<n>        guardedNoSilentSurfacing     VIOLATED, 2 calls: remove_from_collection(acme, Key, keep_parent=False); add_to_collection(acme, Enterprise) -> acme shows Clients.industry again, no notice   [7566 generated, 3510 distinct]
+bao only, confirm=<n>        removeOneOwner               holds    [TLC exhaustive: 3827989 states generated, 792624 distinct states found, 0 states left on queue.]
+bao only, count token        guardedExceptUnguarded       holds    [TLC exhaustive: 3826984 states generated, 792121 distinct states found, 0 states left on queue.]
+bao + app user, confirm=<n>  confirmIsFresh               VIOLATED, 4 steps: add_to_collection(acme, Clients); delete_collection(Enterprise) REFUSED "Clients: 1, Enterprise: 2", n=2; add_to_collection(bolt, Clients) (by bao here; the user in the app does the same); delete_collection(Enterprise, confirm=2) ACCEPTED, now hides only Enterprise's values on 2 objects (the refusal is stale; here it over-states)   [744828 generated, 262895 distinct]
+bao + app user, count token  guardedExceptUnguarded       holds    [TLC exhaustive: 17439091 states generated, 2901380 distinct states found, 0 states left on queue.]
+# NOT RUN (stopped for time, x32 allowed one TLC at a time): bao + app user with the count token: guardSound; bao only, count token: guardSound, confirmIsFresh.
+# First three rows were run before the `tokenFix` variable was added to the module (same transitions for confirm=<n>); logs: logs/guard0.*
