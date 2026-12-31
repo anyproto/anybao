@@ -21,9 +21,9 @@ __any_tool__ = True  # agent-callable (ADR-010 §4)
 # second dataset, `data`, holds the records the mini app itself keeps
 # (`any.data.*` in the frame); no function here reads it. Every
 # source write runs the runtime-script guard: author
-# copies of the react/react-dom/useAnytypeState tags are stripped and
-# all three are prepended in load order (they must precede the
-# author's inline script).
+# copies of the `_RUNTIME_SCRIPTS` tags are stripped and all of them
+# are prepended in load order (they must precede the author's inline
+# script).
 #
 # The object's `any` group holds what a client draws and `list_apps`
 # reads (name = the title, description, icon); the record holds `slug`
@@ -67,8 +67,9 @@ _ICON_RULE = ('an icon is required: {"glyph": "<Lucide icon name, e.g. timer>"},
               'user asks for one')
 
 # the embed loads these by relative src; they must precede the
-# author's inline <script>, react before react-dom
-_RUNTIME_SCRIPTS = ["react.js", "react-dom.js", "useAnytypeState.js"]
+# author's inline <script>, react before react-dom; any.js defines
+# `window.any`. The client injects the same list in the same order.
+_RUNTIME_SCRIPTS = ["react.js", "react-dom.js", "useAnytypeState.js", "any.js"]
 
 
 # after the open tag's `>`: an empty body, the close tag, the rest of its line
@@ -315,9 +316,9 @@ def _set_fields(c, space, oid, fields):
 
 def _guard(html):
     """(html, warnings|None): normalize the runtime script tags — strip
-    the author's copies, prepend all three in load order. Presence-only
+    the author's copies, prepend all four in load order. Presence-only
     injection let a wrong-ordered source (react-dom before react) pass
-    untouched and break in every embed; only these three tags are ever
+    untouched and break in every embed; only these four tags are ever
     touched.
     """
     stripped, found = html, []
@@ -404,7 +405,7 @@ def create(space, name, source, description, icon, title=None, state=None, readm
     `var h = React.createElement`, render with
     `ReactDOM.createRoot(document.getElementById("app")).render(h(App))`.
     The required `<script src="./react.js">`-style tags are normalized
-    on every source write — your copies are stripped and the three are
+    on every source write — your copies are stripped and the four are
     prepended in load order (reported as `warnings`) — so just omit
     them.
     """

@@ -15,7 +15,8 @@ SRC = (Path(__file__).resolve().parents[1]
 
 CANONICAL = ('<script src="./react.js"></script>\n'
              '<script src="./react-dom.js"></script>\n'
-             '<script src="./useAnytypeState.js"></script>\n')
+             '<script src="./useAnytypeState.js"></script>\n'
+             '<script src="./any.js"></script>\n')
 
 
 def guard(html):
@@ -30,12 +31,13 @@ def test_missing_tags_are_prepended_in_load_order():
     out, warnings = guard(src)
     assert out == CANONICAL + src
     assert warnings == ["auto-injected missing runtime script(s): "
-                        "react.js, react-dom.js, useAnytypeState.js"]
+                        "react.js, react-dom.js, useAnytypeState.js, any.js"]
 
 
 def test_wrong_order_is_healed():
     # the standup-picker failure: react-dom loads before react
-    src = ('<script src="./react-dom.js"></script>\n'
+    src = ('<script src="./any.js"></script>\n'
+           '<script src="./react-dom.js"></script>\n'
            '<div id="app"></div>\n'
            '<script src="./react.js"></script>\n'
            '<script src="./useAnytypeState.js"></script>\n'
@@ -43,7 +45,7 @@ def test_wrong_order_is_healed():
     out, warnings = guard(src)
     assert out == CANONICAL + '<div id="app"></div>\n<script>render();</script>'
     assert warnings == ["moved runtime script tag(s) to canonical load "
-                        "order: react.js, react-dom.js, useAnytypeState.js"]
+                        "order: react.js, react-dom.js, useAnytypeState.js, any.js"]
 
 
 def test_canonical_source_is_untouched():
@@ -58,7 +60,7 @@ def test_guard_is_idempotent():
     assert twice == once and warnings is None
 
 
-def test_only_the_three_owned_tags_are_touched():
+def test_only_the_four_owned_tags_are_touched():
     src = ('<script src="https://cdn.example/lib.js"></script>\n'
            '<script src="./react.js"></script>\n'
            '<script>inline();</script>')
@@ -68,7 +70,7 @@ def test_only_the_three_owned_tags_are_touched():
                    + '<script>inline();</script>')
     assert warnings == [
         "auto-injected missing runtime script(s): react-dom.js, "
-        "useAnytypeState.js",
+        "useAnytypeState.js, any.js",
         "moved runtime script tag(s) to canonical load order: react.js"]
 
 

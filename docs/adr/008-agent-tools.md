@@ -192,11 +192,11 @@ source. Surface (snake_case):
 `set_state(name, state)`, `get_state(name)`,
 `upsert_readme(name, readme)`. Every source write runs the
 runtime-script guard: author-written `./react.js` / `./react-dom.js` /
-`./useAnytypeState.js` script tags are stripped and all three are
-prepended in canonical load order, reported as warnings (the embed
-loads them by relative src; they must precede the author's inline
+`./useAnytypeState.js` / `./any.js` script tags are stripped and all
+four are prepended in canonical load order, reported as warnings (the
+embed loads them by relative src; they must precede the author's inline
 script, react before react-dom — presence-only injection let a
-wrong-ordered source through broken). Only these three tags are
+wrong-ordered source through broken). Only these four tags are
 touched; everything else in the source is the author's.
 
 ### 7. Authoring & testing discipline
