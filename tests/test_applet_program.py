@@ -411,7 +411,7 @@ def test_the_network_guard_leaves_state_alone(world):
 # the client's method table (any-ui `@any/miniapp-host`, protocol 1)
 METHODS = ("types.list", "collections.list", "objects.query", "objects.subscribe", "objects.get",
            "objects.create", "objects.update", "objects.remove", "records.query", "records.modify",
-           "data.query", "data.subscribe", "data.set", "data.remove", "open")
+           "data.query", "data.subscribe", "data.set", "data.remove", "chat.send", "open")
 
 
 def test_help_of_create_carries_the_authoring_contract():
@@ -422,7 +422,7 @@ def test_help_of_create_carries_the_authoring_contract():
     for word in ("useAnytypeState", "no network", "<form>", "forbidden", "not_found", "unavailable",
                  "invalid_params", '"document"', '"app"', "none names a space",
                  "useAnyQuery(query)", "useAnyData(query)", "{rows, hasNext, loading, error}",
-                 "too_many"):
+                 "too_many", "rate_limited", "start an agent run", "never on load"):
         assert word in text, word
     # the hooks are taught before the one-off query
     assert text.index("useAnyQuery(") < text.index("any.objects.query(")

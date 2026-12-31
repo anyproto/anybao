@@ -445,46 +445,44 @@ def create(space, name, source, description, icon, title=None, state=None, readm
            layout=None, sidebar=True):
     """Create a mini app, in the sidebar → {ok, id, name, shown, pos?, warnings?}.
 
-    Errors (as {ok: False, error}) if the name is taken — use `update`
-    to change an existing one — and without a description or an icon.
+    {ok: False, error} if the name is taken (use `update`), or without
+    a description or an icon.
     `title` is what the user sees (default: the name).
 
-    `description` is for agents, at least 40 characters: what the mini
-    app is for, its screens, its main flows, and where its data lives.
+    `description` is for agents, at least 40 characters: what it is
+    for, its screens, main flows, and where its data lives.
     `readme` is the text for the user. `icon`: `{"glyph": "<Lucide icon
     name>"}`; `{"emoji": "🌱"}` or `{"picture": "<any://f/… link>"}`
-    only when the user asks for one. `sidebar=False` keeps it out of
-    the sidebar; only then `layout` matters: "document" (default: a
+    only when the user asks. `sidebar=False` keeps it out of the
+    sidebar; only then `layout` matters: "document" (default: a
     page with the readme) or "app" (fills the content pane and scrolls
     itself, as in the sidebar).
 
-    Writing one: no JSX, no build step, no external scripts. A mount
-    div plus one inline script, `var h = React.createElement`, render
-    with `ReactDOM.createRoot(document.getElementById("app")).render(h(App))`.
+    No JSX, build step or external scripts: a mount div plus one
+    inline script, `var h = React.createElement`, render with
+    `ReactDOM.createRoot(document.getElementById("app")).render(h(App))`.
     `React`, `ReactDOM`, the hooks and `window.any` are preloaded:
-    leave their script tags out (a source write puts the four in order).
-    The frame has no network: a source that uses fetch, XMLHttpRequest,
-    WebSocket, EventSource or sendBeacon is refused. So is a `<form>`
-    or onSubmit: use a button with onClick, and onKeyDown for Enter.
-    Look, theme colours, sidebar: `get_skill("miniappStyles")` first.
+    leave their script tags out. The frame has no network: a source
+    that uses fetch, XMLHttpRequest, WebSocket, EventSource or
+    sendBeacon is refused. So is a `<form>` or onSubmit: use a button
+    with onClick, and onKeyDown for Enter.
+    Look, colours, layout: `get_skill("miniappStyles")` first.
 
     Where data goes:
     - `useAnytypeState(initial)`, a `React.useState` that survives a
       reload (the `state` field): small UI state only.
     - `any.data`: the mini app's own records, seen nowhere else.
-    - `any.objects`: real objects, for anything the user should see
-      elsewhere (tasks, contacts, notes).
+    - `any.objects`: real objects, for what the user should
+      see elsewhere (tasks, notes).
 
-    Show data with a hook by default: the list stays current with no
-    reload.
+    Show data with a hook by default: it stays current.
     - useAnyQuery(query) (objects), useAnyData(query) (own records)
       → {rows, hasNext, loading, error}; null = no query yet
     - outside React: any.objects.subscribe(query, onPage, onError?),
       any.data.subscribe(…) → stop(); onPage gets the whole page
-    At most 16 open (`too_many`). `query` below: a one-off read, same
-    argument.
+    At most 16 open (`too_many`). `query` below is one-off.
 
-    `window.any` has the rights of the person who runs the mini app.
+    `window.any` has the rights of the person who runs it.
     Each call returns a promise; none names a space.
     - any.types.list(), any.collections.list()
       → [{id, handle, name, description?}]
@@ -503,7 +501,11 @@ def create(space, name, source, description, icon, title=None, state=None, readm
     - any.data.query({filter?, sort?, limit?}) → {records, hasNext}
     - any.data.set(id, {field: value}) (your id; null clears, other
       fields stay), any.data.remove(id) (burns the id) → {id}
-    - any.open(id): shows the object in the client
+    - any.chat.send(text, {chat?, replyTo?}) → {id}; default: the
+      space's general chat. It can start an agent run: send only on a
+      person's action (a button), never on load, in a loop or from a
+      subscription. 10 a minute (`rate_limited`)
+    - any.open(id): opens the object
     row: {id, type, collections, name, description?, icon?, createdAt?,
     modifiedAt?, author?, modifiedBy?, properties}.
     properties, read and write: {<type or collection handle>:
