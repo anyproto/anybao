@@ -136,7 +136,9 @@ def test_miniapp_data_teaches_values_live_views_and_limits():
                    "useAnytypeState", "React.useState", "any.data", "any://u/<person id>",
                    '"any://<object id>"', "option key", "modifiedAt", "general_chat",
                    "loading", "rate_limited", "too_many", "invalid_params", "not_found",
-                   "$gt", "any.open(id)", "useMySettings", '"me-" + m.id', "forbidden",
+                   "$gt", "any.open(id)", "useMySettings", "any.openLink(url)", "`cancelled`",
+                   "any.objects.restore(id)", "{file: [", "unfile", "`A-Za-z0-9._:-`",
+                   '"me-" + m.id', "forbidden",
                    "Every member can read it", "Read once, at open",
                    '{"$not": {"$regex": "^me-"}}'):
         assert needle in body, f"miniappData.md lost {needle!r}"

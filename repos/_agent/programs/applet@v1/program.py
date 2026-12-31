@@ -467,7 +467,7 @@ def create(space, name, source, description, icon, title=None, state=None, readm
     sendBeacon is refused. So is a `<form>` or onSubmit: use a button
     with onClick, and onKeyDown for Enter.
     Read first: `get_skill("miniappStyles")` (look) and
-    `get_skill("miniappData")` (values, limits).
+    `get_skill("miniappData")` (values, more calls).
 
     Where data goes:
     - `React.useState`: view state, not saved.
