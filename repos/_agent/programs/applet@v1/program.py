@@ -337,11 +337,15 @@ def _describe(space, ref):
 
 
 def _set_fields(c, space, oid, fields):
+    """Write record fields; None removes one (the fields are declared
+    strings, so the server refuses a stored null).
+    """
     if not fields:
         return
     c.modify(space, {"objectId": oid, "dataset": _DATASET,
                      "records": [{"id": _RECORD, "upsert": True,
-                                  "ops": [{"type": "$set", "path": k, "value": v}
+                                  "ops": [{"type": "$unset", "path": k} if v is None else
+                                          {"type": "$set", "path": k, "value": v}
                                           for k, v in fields.items()]}]})
 
 

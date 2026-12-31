@@ -184,7 +184,7 @@ runtime dataset `mini_app` (`idRule: user`, `dynamic`, string fields
 record `"main"`, flat string fields `source` (full HTML) / `state`
 (JSON text) / `readme` (markdown); the object's `any.name` is the
 addressing slug. any-ui resolves the type by xKey. Writes are
-per-field `$set` ops (via `modify`) so updating state never rewrites
+per-field `$set` ops, or `$unset` to clear the state (via `modify`), so updating state never rewrites
 source. Surface (snake_case):
 `create(name, source, state?, readme?)`, `update(name, …)`,
 `edit(name, old_string, new_string, replace_all?, block?)`,

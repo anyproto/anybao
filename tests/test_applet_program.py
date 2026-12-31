@@ -219,6 +219,11 @@ class Server:
             case ("post", "modify"):
                 rec = self.records.setdefault(body["objectId"], {"id": "main"})
                 for op in body["records"][0]["ops"]:
+                    if op["type"] == "$unset":
+                        rec.pop(op["path"], None)
+                        continue
+                    # every declared field is a string; the server refuses a null
+                    assert isinstance(op["value"], str), op
                     rec[op["path"]] = op["value"]
                 return {}
             case ("post", "properties", oid, "set", group):
@@ -567,6 +572,18 @@ def test_a_source_write_marks_the_description_stale_and_a_description_clears_it(
     assert ma.get(SID, "timer")["descriptionStale"] is False
     # state is not source
     assert "warnings" not in ma.update(SID, "timer", state={"n": 1})
+
+
+def test_set_state_none_clears_the_state(world):
+    srv, ma, _ = world
+    oid = make(ma, state={"n": 1})
+    assert ma.get_state(SID, "timer") == {"n": 1}
+    assert ma.set_state(SID, "timer", None)["ok"]
+    assert "state" not in srv.records[oid]
+    assert ma.get_state(SID, "timer") is None and ma.get(SID, "timer")["state"] is None
+    assert ma.set_state(SID, "timer", None)["ok"]      # already clear
+    assert ma.set_state(SID, "timer", {"n": 2})["ok"]
+    assert ma.get_state(SID, "timer") == {"n": 2}
 
 
 def test_a_nul_in_the_source_is_not_a_change(world):
