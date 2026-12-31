@@ -26,10 +26,6 @@ def guard(html, fn="_guard"):
     return g[fn](html)
 
 
-def network_error(html):
-    return guard(html, "_network_error")
-
-
 def test_missing_tags_are_prepended_in_load_order():
     src = '<div id="app"></div><script>render();</script>'
     out, warnings = guard(src)
@@ -110,9 +106,10 @@ def test_hostile_source_is_guarded_in_linear_time():
         start = time.perf_counter()
         guard(src)
         assert time.perf_counter() - start < 0.2
-    for src in ("new " * 25_000, "new" + " " * 100_000, "window." * 14_000):
+    for src in ("new " * 25_000, "new" + " " * 100_000, "window." * 14_000,
+                "h(" + " " * 100_000, "<form" * 20_000, "onsubmit" + " " * 100_000):
         start = time.perf_counter()
-        network_error(src)
+        guard(src, "_blocked")
         assert time.perf_counter() - start < 0.2
 
 
@@ -422,9 +419,45 @@ def test_help_of_create_carries_the_authoring_contract():
     text = app.describe(app.use("applet@v1").create)
     for method in METHODS:
         assert f"any.{method}(" in text, method
-    for word in ("useAnytypeState", "no network", "forbidden", "not_found", "unavailable",
+    for word in ("useAnytypeState", "no network", "<form>", "forbidden", "not_found", "unavailable",
                  "invalid_params", '"document"', '"app"', "names\n    a space"):
         assert word in text or word.replace("\n    ", "\n") in text, word
+
+
+@pytest.mark.parametrize("code", [
+    "<form>", "<form class='x'>", "<FORM\nid=a>", "<script>h('form', {}, x)</script>",
+    '<script>React.createElement( "form", null)</script>',
+    "<script>h(Row, {onSubmit: add})</script>", "<script>h(Row, {'onSubmit': add})</script>",
+    '<div onsubmit="go()">', "<script>el.onsubmit = go</script>",
+    "<script>el.addEventListener('submit', go)</script>"])
+def test_a_source_with_a_form_is_refused(world, code):
+    srv, ma, _ = world
+    bad = f"<div>v1</div>{code}"
+    out = ma.create(SID, "timer", bad, DESC, GLYPH)
+    assert out["ok"] is False and "onClick" in out["error"] and "onKeyDown" in out["error"]
+    assert not srv.objects
+    oid = make(ma)
+    before = json.dumps([srv.records[oid], srv.objects[oid]])
+    assert ma.update(SID, "timer", source=bad)["ok"] is False
+    assert ma.edit(SID, "timer", "<div>v1</div>", bad)["ok"] is False
+    assert json.dumps([srv.records[oid], srv.objects[oid]]) == before
+
+
+@pytest.mark.parametrize("code", [
+    "Fill in the form, then submit", "transform(1); platform('x'); format('form')",
+    "setView('form'); push('form')", "h('formula'); h('p', null, 'form')",
+    "<form-field></form-field>", "const onSubmit = () => add(); h('button', {onClick: onSubmit})",
+    "function onSubmit() {}", "h('button', {type: 'submit', onClick: add})"])
+def test_a_source_with_no_form_passes(world, code):
+    _, ma, _ = world
+    make(ma, source=f"<div>v1</div>{code}")
+    assert ma.edit(SID, "timer", "v1", "v2")["ok"]
+
+
+def test_one_refusal_names_the_network_and_the_form(world):
+    _, ma, _ = world
+    error = ma.create(SID, "timer", "<form></form><script>fetch(1)</script>", DESC, GLYPH)["error"]
+    assert "window.any" in error and "onClick" in error
 
 
 def test_a_title_equal_to_another_slug_never_takes_its_address(world):

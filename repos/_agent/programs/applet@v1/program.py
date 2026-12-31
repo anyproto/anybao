@@ -86,6 +86,17 @@ _NETWORK_RX = re.compile(
     r"|\b(?:new\s+|(?:window|self|globalThis)\??\.)(XMLHttpRequest|WebSocket|EventSource)\b"
     r"|\b(sendBeacon)\(")
 
+# The frame's sandbox has no `allow-forms`, so a submit event never
+# fires (ADR-008 §6): a form element, or a submit handler set as an
+# attribute, a prop, a property or a listener. A function that is only
+# named onSubmit passes.
+_FORM_RX = re.compile(
+    r"(<form)[\s/>]"
+    r"|(?:\bcreateElement|(?<![\w$.])h)\(\s*[\"'`](form)[\"'`]"
+    r"|\b(onsubmit)(?:[\"']?:|\s*=\s*[\"'{])"
+    r"|\.(onsubmit)\s*=(?!=)"
+    r"|\baddEventListener\(\s*[\"'`](submit)[\"'`]", re.IGNORECASE)
+
 # after the open tag's `>`: an empty body, the close tag, the rest of its line
 _TAG_END_RX = re.compile(r"\s*</script>[ \t]*\n?")
 
@@ -372,6 +383,21 @@ def _network_error(html):
             "yourself")
 
 
+def _form_error(html):
+    """The refusal of a source with a form, or None."""
+    used = sorted({m[m.lastindex] for m in _FORM_RX.finditer(html)})
+    if not used:
+        return None
+    return (f"nothing was written: the source has a form ({', '.join(used)}), and the frame "
+            "blocks form submission, so its submit never fires. Use a button with onClick, "
+            "and onKeyDown on the input for Enter")
+
+
+def _blocked(html):
+    """Why the frame cannot run this source, or None."""
+    return " ".join(filter(None, (_network_error(html), _form_error(html)))) or None
+
+
 def _ser_state(state):
     """None passes through (field untouched/cleared by the caller's
     contract); a string is written verbatim; anything else JSONifies.
@@ -440,6 +466,8 @@ def create(space, name, source, description, icon, title=None, state=None, readm
     your copies and prepends the four in load order (`warnings`).
     The frame has no network at all: a source that uses fetch,
     XMLHttpRequest, WebSocket, EventSource or sendBeacon is refused.
+    It blocks forms too: no `<form>` or onSubmit (refused); a button
+    with onClick, and onKeyDown for Enter.
     Look, theme colours, sidebar: `get_skill("miniappStyles")` first.
 
     Where data goes:
@@ -502,7 +530,7 @@ def create(space, name, source, description, icon, title=None, state=None, readm
         return {"ok": False,
                 "error": f"mini app '{name}' already exists. Use update()."}
     html, warnings = _guard(source)
-    refused = _network_error(html)
+    refused = _blocked(html)
     if refused:
         return {"ok": False, "error": refused}
     st = _ser_state(state)
@@ -551,7 +579,7 @@ def update(space, name, source=None, state=None, readme=None, title=None,
     fields, props, warnings = {}, {}, []
     if source is not None:
         fields["source"], found = _guard(source)
-        refused = _network_error(fields["source"])
+        refused = _blocked(fields["source"])
         if refused:
             return {"ok": False, "error": refused}
         warnings += found or []
@@ -649,7 +677,7 @@ def edit(space, name, old_string, new_string, replace_all=False, block="source",
     warnings = []
     if block == "source":
         new_block, found = _guard(new_block)
-        refused = _network_error(new_block)
+        refused = _blocked(new_block)
         if refused:
             return {"ok": False, "name": name, "block": block,
                     "error": refused, "length_before": len(current)}

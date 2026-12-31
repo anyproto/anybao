@@ -9,6 +9,7 @@ A page with no CSS already looks like the app:
 
 - `button`: a pill with a thin border, 28px high, a hover fill.
 - `input`, `select`, `textarea`: a rounded field on the input colour.
+  Put them in a `div`, never a `form`: the frame blocks submission.
 - `table`: a line under each row, muted headers. `a`: the accent colour.
 - Page background, text colour, 14px text, and the focus ring.
 
