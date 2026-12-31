@@ -334,6 +334,35 @@ def test_a_source_write_declares_data_on_a_type_that_lacks_it(world, write):
     assert srv.declared == ["data"]
 
 
+def test_layout_is_app_or_document(world):
+    srv, ma, _ = world
+    doc, app = make(ma, "doc"), make(ma, "app", layout="app")
+    assert "layout" not in srv.records[doc] and srv.records[app]["layout"] == "app"
+    srv.reads.clear()
+    assert [(r["name"], r["layout"]) for r in ma.list(SID)] == [
+        ("app", "app"), ("doc", "document")]
+    assert all("source" not in p for p in srv.reads)
+    assert ma.update(SID, "app", title="App")["ok"]         # untouched when omitted
+    assert ma.get(SID, "app")["layout"] == "app"
+    assert ma.update(SID, "app", layout="document")["ok"]
+    assert srv.records[app]["layout"] == ""
+    assert ma.get(SID, "app")["layout"] == "document"
+    assert ma.update(SID, "doc", layout="app")["ok"]
+    assert ma.get(SID, "doc")["layout"] == "app"
+
+
+@pytest.mark.parametrize("layout", ["", "page", "App", 1, ["app"]])
+def test_another_layout_is_refused(world, layout):
+    srv, ma, _ = world
+    out = ma.create(SID, "timer", "<div></div>", DESC, GLYPH, layout=layout)
+    assert out == {"ok": False, "error": 'layout must be "app" or "document"'}
+    assert not srv.objects
+    oid = make(ma)
+    before = json.dumps(srv.records[oid])
+    assert ma.update(SID, "timer", source="<p/>", layout=layout)["ok"] is False
+    assert json.dumps(srv.records[oid]) == before
+
+
 def test_a_title_equal_to_another_slug_never_takes_its_address(world):
     srv, ma, _ = world
     a = make(ma, "notes", title="timer")
@@ -399,7 +428,7 @@ def test_an_applet_with_no_slug_is_addressed_by_its_name(world):
     oid = srv.add("old-app", {"source": "<div>v1</div>", "readme": ""})
     assert ma.get(SID, "old-app")["id"] == oid
     row = {"id": oid, "name": "old-app", "title": "old-app", "description": "",
-           "descriptionStale": False, "icon": None}
+           "descriptionStale": False, "icon": None, "layout": "document"}
     assert ma.list(SID) == [row]
     # no description: nothing goes stale, nothing warns, nothing is backfilled
     out = ma.edit(SID, "old-app", "v1", "v2")

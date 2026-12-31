@@ -46,6 +46,7 @@ _DATASET_DECL = {
     "fields": [{"key": "source", "kind": "string", "mutableBy": "any"},
                {"key": "state", "kind": "string", "mutableBy": "any"},
                {"key": "readme", "kind": "string", "mutableBy": "any"},
+               {"key": "layout", "kind": "string", "mutableBy": "any"},
                {"key": "slug", "kind": "string", "mutableBy": "any"},
                {"key": "sourceDigest", "kind": "string", "mutableBy": "any"},
                {"key": "descriptionFor", "kind": "string", "mutableBy": "any"}]}
@@ -65,6 +66,10 @@ _STALE_WARNING = "description may be stale"
 _ICON_RULE = ('an icon is required: {"glyph": "<Lucide icon name, e.g. timer>"}, or '
               '{"emoji": "🌱"} / {"picture": "<any://f/… link of an image>"} when the '
               'user asks for one')
+
+# the argument -> the record field: "document" is the empty default
+_LAYOUTS = {"app": "app", "document": ""}
+_LAYOUT_RULE = 'layout must be "app" or "document"'
 
 # the embed loads these by relative src; they must precede the
 # author's inline <script>, react before react-dom; any.js defines
@@ -219,7 +224,7 @@ def _missing(c, space, name):
 def _parts(c, space, oid):
     rec = _record(c, space, oid)
     return {"source": _text(rec.get("source")), "state": rec.get("state"),
-            "readme": _text(rec.get("readme")),
+            "readme": _text(rec.get("readme")), "layout": rec.get("layout"),
             "descriptionFor": rec.get("descriptionFor")}
 
 
@@ -243,6 +248,10 @@ def _stale(description, digest, described_for):
 
 def _describes(description):
     return isinstance(description, str) and len(description.strip()) >= _DESCRIPTION_MIN
+
+
+def _layout_ok(layout):
+    return layout is None or (isinstance(layout, str) and layout in _LAYOUTS)
 
 
 def _icon_value(c, icon):
@@ -274,14 +283,15 @@ def _icon_of(value):
         return None
 
 
-def _card(anyg, digest, described_for):
+def _card(anyg, digest, rec):
     """What `get` and `list` say of an applet beside its content;
-    `digest` is that of its current source.
+    `digest` is that of its current source, `rec` its record.
     """
     description = _text(anyg.get("description"))
     return {"title": anyg.get("name"), "description": description,
-            "descriptionStale": _stale(description, digest, described_for),
-            "icon": _icon_of(anyg.get("icon"))}
+            "descriptionStale": _stale(description, digest, rec.get("descriptionFor")),
+            "icon": _icon_of(anyg.get("icon")),
+            "layout": "app" if rec.get("layout") == "app" else "document"}
 
 
 def _describe(space, ref):
@@ -300,7 +310,7 @@ def _describe(space, ref):
     rec = _record(c, space, row["id"], "sourceDigest", "descriptionFor")
     digest = (_source_digest(c, space, row["id"], rec)
               if _any(row).get("description") else "")
-    card = _card(_any(row), digest, rec.get("descriptionFor"))
+    card = _card(_any(row), digest, rec)
     return {"id": row["id"], **{k: card[k] for k in ("title", "description",
                                                      "descriptionStale")}}
 
@@ -384,7 +394,8 @@ def _slice(text, frm, to):
 
 
 @span(kind="mutator")  # noqa: F821 - guest global
-def create(space, name, source, description, icon, title=None, state=None, readme=""):
+def create(space, name, source, description, icon, title=None, state=None, readme="",
+           layout=None):
     """Create a mini app; returns {ok, id, name, warnings?}.
 
     Errors (as {ok: False, error}) if the name is taken — use `update`
@@ -396,7 +407,10 @@ def create(space, name, source, description, icon, title=None, state=None, readm
     `readme` is the text for the user. `icon`: `{"glyph": "<Lucide icon
     name>"}`; `{"emoji": "🌱"}` or `{"picture": "<any://f/… link>"}`
     only when the user asks for one. A new mini app is not in the
-    sidebar: `show_in_sidebar` puts it there.
+    sidebar: `show_in_sidebar` puts it there. `layout`: "document"
+    (default: the frame sits in a page with the readme) or "app" (it
+    fills the content pane and scrolls itself; in the sidebar a mini
+    app always does).
 
     Writing an app: the iframe preloads `React`, `ReactDOM`, and
     `useAnytypeState(initial)` — the persistent `React.useState` (it
@@ -415,6 +429,8 @@ def create(space, name, source, description, icon, title=None, state=None, readm
         return {"ok": False, "error": "source is required (full HTML)"}
     if not _describes(description):
         return {"ok": False, "error": _DESCRIPTION_RULE}
+    if not _layout_ok(layout):
+        return {"ok": False, "error": _LAYOUT_RULE}
     c = _client()
     try:
         stored_icon = _icon_value(c, icon)
@@ -436,6 +452,8 @@ def create(space, name, source, description, icon, title=None, state=None, readm
     digest = _digest(html)
     fields = {"slug": name, "source": html, "readme": readme or "",
               "sourceDigest": digest, "descriptionFor": digest}
+    if _LAYOUTS.get(layout):
+        fields["layout"] = _LAYOUTS[layout]
     if st["text"] is not None:
         fields["state"] = st["text"]
     _set_fields(c, space, oid, fields)
@@ -448,12 +466,13 @@ def create(space, name, source, description, icon, title=None, state=None, readm
 
 @span(kind="mutator")  # noqa: F821 - guest global
 def update(space, name, source=None, state=None, readme=None, title=None,
-           description=None, icon=None):
+           description=None, icon=None, layout=None):
     """Update any subset of the fields → {ok, id, name, warnings?}.
 
     None/omitted fields stay untouched (so update cannot CLEAR state —
-    that's `set_state(space, name, None)`). `title` and `icon` change
-    what the user sees; the name never changes. Pass `description` with
+    that's `set_state(space, name, None)`). `title`, `icon` and `layout`
+    (as in `create`) change what the user sees; the name never changes.
+    Pass `description` with
     every `source` change that alters what the mini app does: without
     one the write succeeds with the warning `description may be stale`.
     A `description` alone marks it as written for the current source.
@@ -475,6 +494,10 @@ def update(space, name, source=None, state=None, readme=None, title=None,
         fields["state"] = st["text"]
     if readme is not None:
         fields["readme"] = readme
+    if not _layout_ok(layout):
+        return {"ok": False, "error": _LAYOUT_RULE}
+    if layout is not None:
+        fields["layout"] = _LAYOUTS[layout]
     if icon is not None:
         try:
             props["icon"] = _icon_value(c, icon)
@@ -575,8 +598,8 @@ def edit(space, name, old_string, new_string, replace_all=False, block="source",
 def get(space, name, frm=None, to=None):
     """The whole mini app, or None when no applet has the name.
 
-    → {id, name, title, description, descriptionStale, icon, source,
-    state, readme}. `descriptionStale` True = the source changed since
+    → {id, name, title, description, descriptionStale, icon, layout,
+    source, state, readme}. `descriptionStale` True = the source changed since
     the description was written: rewrite it with `update`. `icon` has
     the shape `create` takes (None = no icon).
     `state` comes back parsed (raw string if unparseable, None if
@@ -596,7 +619,7 @@ def get(space, name, frm=None, to=None):
         except ValueError:
             state = parts["state"]
     out = {"id": oid, "name": name,
-           **_card(app["any"], _digest(parts["source"]), parts["descriptionFor"]),
+           **_card(app["any"], _digest(parts["source"]), parts),
            "source": parts["source"], "state": state, "readme": parts["readme"]}
     if frm is not None or to is not None:
         out["source"], out["range"] = _slice(parts["source"], frm, to)
@@ -626,13 +649,14 @@ def get_source(space, name, frm=None, to=None):
 def list(space):  # noqa: A001 - the tool surface name (ADR-008 §6)
     """Every custom mini app in the space, sorted by name.
 
-    → [{id, name, title, description, descriptionStale, icon}]. `name`
-    is the address the other functions take, `title` what the user sees.
+    → [{id, name, title, description, descriptionStale, icon, layout}].
+    `name` is the address the other functions take, `title` what the user sees.
     """
     c = _client()
     out = []
     for row in _rows(c, space):
-        rec = _record(c, space, row["id"], "slug", "sourceDigest", "descriptionFor")
+        rec = _record(c, space, row["id"], "slug", "layout", "sourceDigest",
+                      "descriptionFor")
         # only a described applet can be stale
         digest = (_source_digest(c, space, row["id"], rec)
                   if _any(row).get("description") else "")
@@ -640,7 +664,7 @@ def list(space):  # noqa: A001 - the tool surface name (ADR-008 §6)
         if slug:
             _slugs[row["id"]] = slug
         out.append({"id": row["id"], "name": slug or _any(row).get("name"),
-                    **_card(_any(row), digest, rec.get("descriptionFor"))})
+                    **_card(_any(row), digest, rec)})
     return sorted([a for a in out if a["name"]], key=lambda a: a["name"])
 
 
