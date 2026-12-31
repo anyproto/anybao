@@ -117,26 +117,26 @@ def test_any_skill_carries_the_structure_block():
     assert "**Structure.**" in any_md and "**Main Context**" in any_md
     block = " ".join(any_md[any_md.index("**Structure.**"):
                             any_md.index("- Types, collections and properties")].split())
-    for term in ("Reuse first", "a page, no structure", "the app", "a property",
-                 "`choice`", "`relation`", "a person who has a page", "a collection",
-                 "one more flat collection", "Clients AND Enterprise",
-                 "never Enterprise without Clients",
-                 "Never create a nested collection", "a collection with no properties",
-                 "to the parent object", "a type", "never a reason for a type",
-                 "plural", "singular", "`description`",
-                 "c.get_space_context(space)", "c.note_space_context(space, section,",
-                 '`replaces="<old text>"`', "`user_rule=True`",
-                 "a map, not a catalogue", "five more objects", "never the schema",
-                 "alone needs no page", "`date` for time", "the installed app that owns",
-                 "reuses the first one's", "the structure wins", '"Do not"',
-                 "never replace another member's line silently",
+    for term in ("Reuse first", "→ a page", "→ the app", "a typed property",
+                 "`choice`", "`relation`", "`member` for a space member", "`date`",
+                 "a stage change sets it", "never a second list",
+                 "→ a collection with typed properties", "one more flat collection",
+                 "Clients AND Enterprise", "a split the user names gets one per branch",
+                 "Never nest unless asked by that word", "`relation` to the parent",
+                 "A type only when the user says", "two kinds at once",
+                 "Only documents read in order",
+                 "the language the user writes in", "`description`",
+                 "c.get_space_context(space)", 'c.note_space_context(space, "decisions"',
+                 "after every tidy-up", "`contextPage`", "live structure wins", '"Do not"',
+                 "yes to that line is the yes", "`user_rule=True`",
                  'c.get_skill("organize")'):
         assert term in block, f"_any.md Structure block lost {term!r}"
     # the rungs keep their order: page, app, property, collection, flat + atomic, type
-    order = [block.index(t) for t in ("→ a page", "→ the app", "→ a property",
-                                      "→ a collection", "→ one more flat collection", "→ a type")]
+    rungs = ("→ a page", "→ the app", "a typed property", "→ a collection",
+             "→ one more flat collection", "A type only")
+    order = [block.index(t) for t in rungs]
     assert order == sorted(order)
-    assert len(block.split()) <= 870, len(block.split())
+    assert len(block.split()) <= 340, len(block.split())   # always-on budget: zero growth vs main
     # audit of the eval traces: appends land under "Do not"
     assert "append_markdown" not in block
     # ADR-039 D2 (amended): bao organizes flat; the block teaches no `parent` write
@@ -146,12 +146,12 @@ def test_any_skill_carries_the_structure_block():
     loop = (SKILLS_DIR.parent / "programs" / "toolcaller@v1.py").read_text()
     assert "def _space_block(" in loop, "_any.md teaches the Main Context; the loop must load it"
     # D1: the worked example files a page under a collection
-    assert "c.create_collection(s, {" in any_md
+    assert '"collections": ["books"]' in any_md
     assert '"type": "book"' not in any_md and '"book":' not in any_md
     # D3 in conduct, the map of a space out of memory
     core = skills["_core"]
     assert "is the yes" in core and "a listed plan first" in core
-    for rule in ("removes nothing", "needs no yes", "no comment on a rule the user wrote"):
+    for rule in ("filing every member", "do not ask", "no comment on a rule the user wrote"):
         assert rule in core
     assert "built only on a nod" in core
     assert "Main Context" in skills["_memory"]
@@ -200,8 +200,8 @@ def test_mini_apps_are_views_over_structure():
     skills = load_skills_dir(SKILLS_DIR)
     any_md, org = skills["_any"], skills["organize"]
     apps = any_md[any_md.index("**Apps**"):any_md.index("**Spaces.**")]
-    for needle in ("never its home", "set_state", "Main Context",
-                   "before you rename, merge or delete"):
+    for needle in ("only in applet state", "set_state", "properties first, then the applet",
+                   "rename, merge or delete a"):
         assert needle in apps, f"_any.md Apps paragraph lost {needle!r}"
     assert "## Mini apps" in org
     sec = org[org.index("## Mini apps"):org.index("## Main Context upkeep")]
@@ -209,6 +209,19 @@ def test_mini_apps_are_views_over_structure():
                    "Record it", "ma.set_state", "ma.list(s)", "never a parallel"):
         assert needle in sec, f"organize.md Mini apps lost {needle!r}"
     assert "window.any" not in any_md + org      # Miniapps v2 is not on main
+
+
+def test_always_on_skills_do_not_outgrow_main():
+    """The always-on band (_core + _any + _memory) is paid on every LLM
+    turn of every run; users run local models. Main at 54fa729 was
+    25,887 bytes: new guidance is paid for by moving reference to
+    an on-demand skill (`extras`, `organize`).
+    """
+    skills = load_skills_dir(SKILLS_DIR)
+    size = sum(len(skills[n].encode()) for n in SYSTEM_SKILL_ORDER)
+    assert size <= 25887, size
+    first = " ".join(skills["extras"].split("\n\n")[1].split())
+    assert first.endswith(".") and ". " not in first and len(first) <= 200
 
 
 def test_organizing_docs_carry_no_unfilled_placeholder():

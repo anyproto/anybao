@@ -13,8 +13,8 @@ use("agent:recall@v1").recall(c, baoSpaceConfig)`. Memory has ONE
 home — the bao space's brain; there is no per-space memory and the
 facade takes no space. A fact about a user space goes in context
 (and tags), never into that space: never ensure_bundle bao/v1
-anywhere (refused). The map of a space (what goes where, its
-conventions) is that space's Main Context page, not a memory. Every
+anywhere (refused). A space's map is its Main Context
+page, not a memory. Every
 save goes through mem.save_with_dedup(candidate, recall=r) with `candidate = {"category": ..., "context": ...}`.
 category (lowercase slug) and context (one-line fact) are REQUIRED;
 add body (detail), confidence (1–10, user-stated facts rank above
