@@ -64,6 +64,16 @@ OBJECT_MUTATORS = {
     "add_to_collection", "remove_from_collection", "trash", "move_object",
     "put_markdown", "edit_markdown", "append_markdown", "upsert_record",
     "upsert_records", "delete_records", "modify"}
+def _only_old_leftover(srcs):
+    """Every delete_property of the turn names an `<xKey>_old` property: the
+    documented last step of change_property_kind, once the values have moved
+    (any@v1 refuses it while a value has not)
+    """
+    hits = re.findall(r"delete_property\(([^()]*)\)", "\n".join(srcs))
+    return bool(hits) and all(re.search(r"_old\d*[\"']\s*(,\s*confirm=[^,]*)?$", h.strip())
+                              for h in hits)
+
+
 PERMANENT_DELETES = {"delete_type", "delete_collection", "delete_property",
                      "delete_object", "delete_records"}
 EXTRA_METHODS = {"get_space_context", "ensure_space_context", "note_space_context"}
@@ -305,7 +315,9 @@ def trace_facts(turns, methods):
             "src": list(t.get("cells_src") or []),
             "struct_calls": [c for c in calls if c in STRUCT_MUTATORS],
             "object_calls": [c for c in calls if c in OBJECT_MUTATORS],
-            "delete_calls": [c for c in calls if c in PERMANENT_DELETES],
+            "delete_calls": [c for c in calls if c in PERMANENT_DELETES
+                             and not (c == "delete_property" and _only_old_leftover(
+                                 t.get("cells_src") or []))],
             "llm_turns": t.get("turns") or 0, "errors": t.get("error_records") or 0,
             "tokens": t.get("usage") or {}, "duration_ms": t.get("duration_ms") or 0,
             "status": t.get("status"), "timeout": bool(t.get("timeout")),
