@@ -123,3 +123,13 @@ def test_miniapp_styles_teaches_the_client_sheet():
     assert len(body) <= 3500         # one get_skill() shows it whole
     program = SKILLS_DIR.parent / "programs" / "applet@v1" / "program.py"
     assert 'get_skill("miniappStyles")' in program.read_text()
+
+
+def test_applet_is_never_a_word_for_the_user():
+    """ADR-008 §6: the prompt text and the program's own docs both say
+    so, and name the progress lines.
+    """
+    text = load_skills_dir(SKILLS_DIR)["_any"]
+    assert 'Say "mini app" in\nevery message, progress lines too' in text
+    program = SKILLS_DIR.parent / "programs" / "applet@v1" / "program.py"
+    assert "In every message to the user, progress lines too" in program.read_text()

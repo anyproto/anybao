@@ -116,9 +116,11 @@ c.update_object(s, obj_id, {"book": {"rating": 9}})
   search hit's recordId resolves the same way (`filter={"id":
   {"$in": [...]}}`).
 
-**Mini apps** are the apps in a space's sidebar (to the user always
-"mini app", never "applet"). The catalog's: tasks, contacts, CRM,
-journal… (not Folders, nor mail: `c.get_skill("gmailSync")`).
+**Mini apps** are the apps in a space's sidebar. Say "mini app" in
+every message, progress lines too ("I'll read the mini app docs"):
+"applet" is a program's name, not a word for the user. The catalog's:
+tasks, contacts, CRM, journal… (not Folders, nor mail:
+`c.get_skill("gmailSync")`).
 c.list_available_apps() is what can be added and what is on (`on`).
 The user asking for one is the yes: c.setup_app(usecase); your own
 idea, offer first. Read the shape it returns before you add objects

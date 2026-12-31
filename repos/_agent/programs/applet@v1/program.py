@@ -1,9 +1,10 @@
 """Write and manage custom mini apps — embeddable HTML/JS apps of your own.
 
-To the user it is a "mini app"; "applet" is only the code's word. One
-applet = one object addressed by NAME, a slug that never changes
-(lowercase, no spaces, e.g. "coin-flipper"); the user sees its `title`
-and `icon`, agents read its `description`. `source` (full HTML),
+In every message to the user, progress lines too, it is a "mini app";
+"applet" is only this program's name. One applet = one object
+addressed by NAME, a slug that never changes (lowercase, no spaces,
+e.g. "coin-flipper"); the user sees its `title` and `icon`, agents
+read its `description`. `source` (full HTML),
 `state` (JSON) and `readme` are separate fields: a state write never
 rewrites the source. Prefer `edit()` for small changes and
 `get_source(..., frm=, to=)` for big reads. Authoring contract:
