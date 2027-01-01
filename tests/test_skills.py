@@ -141,10 +141,6 @@ def test_any_skill_carries_the_structure_block():
     assert "append_markdown" not in block
     # ADR-039 D2 (amended): bao organizes flat; the block teaches no `parent` write
     assert '"parent"' not in block and "sub-collection" not in block
-    # the drift that killed the old Space Context skill (dropped in 3fcb182): prompt
-    # text that promises a page the loop no longer loads
-    loop = (SKILLS_DIR.parent / "programs" / "toolcaller@v1.py").read_text()
-    assert "def _space_block(" in loop, "_any.md teaches the Main Context; the loop must load it"
     # D1: the worked example files a page under a collection
     assert '"collections": ["books"]' in any_md
     assert '"type": "book"' not in any_md and '"book":' not in any_md

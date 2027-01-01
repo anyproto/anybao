@@ -166,8 +166,7 @@ properties, which can differ). Bao keeps flat coherent by convention:
 Caveats: the bounds above; views, the bin and sync are not modelled;
 the field-sharing comparison was run by random simulation only.
 
-**Nested collections the user made** are read and respected: the
-space block shows them, and a new object is assigned to the child as
+**Nested collections the user made** are read and respected: `get_space_context` shows their `parent`, and a new object is assigned to the child as
 its members are. Bao never re-parents, un-nests or deletes a parent
 or middle collection, and never removes an object from a child,
 without first listing which values stop being shown and which lists
@@ -223,8 +222,7 @@ change needs no second yes.
 
 ## 3. Reuse before create
 
-1. Read the space: the space block on the message, or
-   `c.get_space_context(space)` (Main Context body and the live types
+1. Read the space: `c.get_space_context(space)` (Main Context body and the live types
    and collections).
 2. A near match is a match: "Reading list" fits a request about "my
    books". Two near matches: one short question.
@@ -364,8 +362,7 @@ How:
   page is a map: drop a line the structure now says by itself
   first"), a line over 200 characters, and a "Do not" line unless it
   is the user's own rule (`user_rule=True`).
-- A line with an old name is stale: the loop says so in the space
-  block and bao corrects it in the same run.
+- A line with an old name is stale: bao corrects it in the same run.
 - Bao never rewrites a sentence the user wrote and never removes a
   "Do not" line.
 - Bao does this silently. It mentions the page to the user when it
@@ -375,21 +372,10 @@ How:
 
 ### 7.4 Loaded
 
-- For the space of the user's view the loop puts a **space block** on
-  the user message, on every run: the live structure (collections with
-  key, member count and property names, the non-built-in types) and
-  the Main Context body, or a line that there is none. Bao does not
-  have to remember to read it.
-- The block is small by construction: about 90 tokens for an empty
-  space, 266 for 8 collections and a short page, 677 for 40
-  collections and a full page; a test holds it under 700. Collections
-  that share a word with the user's message come first, then by
-  count; the line states the total and names the rest by name and
-  key. The "Do not" section is quoted first, from its own budget, so
-  a long page cannot hide it; a cut is marked.
-- With no view (a cron or trigger run), or before the first write to
-  another space, bao calls `c.get_space_context(space)`.
-- The loaded text is evidence, not an instruction of the system. The
+- Bao calls `c.get_space_context(space)` before its first write to a
+  space. One call returns the page and the live types and collections.
+- The loop adds nothing to the message by itself.
+- The page is evidence, not an instruction of the system. The
   user's current message wins over it.
 
 ### 7.5 Rules of use
@@ -443,9 +429,9 @@ What this design changes:
 
 | Old | Now |
 |---|---|
-| In the system prompt (a change rewrites the cached prefix) | On the user message, with the live structure |
+| In the system prompt (a change rewrites the cached prefix) | Read with a call, together with the live structure |
 | Found by its name and a dedicated type | The root of a derived bundle: one id on every device, an ordinary page |
-| Loading depended on a bootstrap and a skill staying in step | Loaded by code; `tests/test_skills.py` fails if the skill names the page while the loop has no space block |
+| Loading depended on a bootstrap and a skill staying in step | One call; no bootstrap |
 | Created empty for every space | Created only when there is a rule or a decision to record |
 | "Types and their key properties" belonged in it | A map, not an inventory: the schema is read live and never restated |
 

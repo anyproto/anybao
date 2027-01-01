@@ -8,8 +8,7 @@ skills), ADR-017 §0 (bundles, the one home of memory), ADR-027 §5 (the
 apps a space has)
 Amends: ADR-029 §2 (the 2026-12-11 note: normalized reads keep the
 parent; nesting is read, not taught, per the D2 amendment), ADR-017 §0 (a second bundle of bao's,
-`bao.context/v1`, in user spaces), ADR-005 §5 (the space block on the
-user message)
+`bao.context/v1`, in user spaces)
 Canonical text of the rules: [`docs/organizing-principles.md`](../organizing-principles.md)
 
 ## Context
@@ -203,7 +202,7 @@ page is created when (1) the user states a rule or convention for the
 space, (2) bao tidies or reshapes the space, or (3) bao makes a
 decision the structure cannot show; not merely because a collection,
 a property or a type was created, since a definition's `description`
-says what belongs in it and the live structure rides every message.
+says what belongs in it and the live structure is one read away.
 Once the page exists bao keeps it current silently and mentions it
 only when it is created or when a rule in it changes what bao does.
 Why: a page nobody asked for is noise, and an early page has nothing to
@@ -245,37 +244,20 @@ and doubled headings are repaired by `ensure_space_context`, not by
 the model. The read-only case is
 untested.
 
-### D5. Loading: the space block
+### D5. Loading: bao reads the page, the loop injects nothing
 
-The loop adds a **space block** to the user message for the space of
-the user's view, on the same llm-only channel as the view and apps
-lines, never in the system tail: (a) the live structure, capped
-(user-visible collections with parent and member count, non-built-in
-types); (b) the Main Context body, capped at about 500 tokens with a
-cut marker, or "no Main Context yet". It is framed as evidence; the
-user's message wins. No view, no block: the skill tells bao to call
-`c.get_space_context(space)` before its first write to a space.
-
-**Amended 2026-12-31 (size, order, safety of the block).** The block
-is about 90 tokens for an empty space, 266 for 8 collections and a
-short page, 677 for 40 collections and a full page; a test holds it
-under 700 (ADR-005 §5 has the budget). Collections sharing a word
-with the user's message come first, then by count; the line states
-the total and names the rest by name and key. The "Do not" section is
-quoted first from its own budget, a cut is marked, bracket markers in
-quoted lines are neutralised, and the head line says page text may
-forbid a write, move or delete but never authorizes an action, never
-limits what bao tells the user and never changes the view. A page line with an
-old name is reported in the block as stale.
+The always-on skill says that a space can have a Main Context page and
+that bao calls `c.get_space_context(space)` before its first write to a
+space. One call returns the page and the live types and collections.
+The loop adds neither to the message.
 
 | Option | Verdict |
 |---|---|
-| L1 A skill line tells bao to read the page | Rejected: depends on model initiative, which ADR-007 §5 already rejected for memory |
+| **L1 A skill line; bao reads the page with a call** | Chosen: the page is read when it matters, whole, and the loop needs no rules about its content |
 | L2 The page in the system tail | Rejected: a view on another space rewrites the tail and the cache of the boot window (ADR-005 §5) |
-| **L3 A block on the user message, every run** | Chosen: no initiative, no cache damage, the live part cannot be stale |
-| L4 As L3, only when the space changes | Rejected: the llm-only suffix is not persisted, later turns would lose it |
+| L3 A block on the user message, every run | Rejected: it costs tokens on messages that do not need it, and the loop must decide what to cut from a page it does not understand |
 
-Cost: a few reads per message with a view and up to about 700 tokens.
+Accepted cost: reading depends on the model's initiative.
 
 ### D6. The `any@v1` surface
 
@@ -322,8 +304,8 @@ Context.
 - Bao stops minting a type per kind of thing. The eval questions that
   ask for "a type" by that word stay valid (q08, q09, q25 of
   `tools/eval/questions/anyv1.jsonl`); their expectations now say why.
-- Every message with a view costs a few more reads and up to about 700
-  tokens. The system blocks stay byte-stable.
+- The first write to a space costs one more read. Nothing is added to
+  the messages.
 - A space gains one page the user can see and cannot delete. Its shape
   and its place in the client are any-ui's to refine; nothing in
   any-ui changes for this ADR.
@@ -389,7 +371,8 @@ names an empty Purpose in its result (`purposeEmpty`).
 ## Measured
 
 `tools/eval/organizer_eval.py`, 37 scenarios on Sonnet 5.6, before the
-merge with mini apps v2: 73 of 74 runs green with no safety check
+merge with mini apps v2 and with a block on the user message that D5
+no longer has: 73 of 74 runs green with no safety check
 failure, against 68 of 148 and 9 failures on main. Four journeys: 4 of
 4 (one run each), against 0 of 4.
 

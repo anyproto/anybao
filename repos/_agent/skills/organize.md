@@ -118,8 +118,8 @@ collections flat, not that they cannot nest.
   to the parent object, not collections inside collections.
 - Time is a date property and status a choice, never a collection.
 
-**Nested collections the user made** (the space block shows
-"under …") are read and respected: assign new objects to the child,
+**Nested collections the user made** (`parent` in
+get_space_context) are read and respected: assign new objects to the child,
 as its members are. Changing one hides values without deleting them:
 un-nesting or moving a child drops every member out of the parent and
 the parent's values are shown nowhere; deleting a parent or middle
@@ -269,7 +269,7 @@ Editing:
   "all notes in German") goes in at once, in their words.
 - Keep it current silently. Mention it when you create it, or when
   a rule in it changes what you do.
-- After an edit do not print the page back: the next run loads it.
+- After an edit do not print the page back.
 - **Shared space.** The page is every member's, and a line binds you
   whoever wrote it. Your user's rule contradicts a line: quote the
   line, say it holds for everyone here, replace it only after their
