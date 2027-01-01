@@ -45,14 +45,13 @@ Names in the language the user writes in; every definition gets a
 `description`.
 
 **Main Context**: the space's page of purpose and rules. Read it with
-c.get_space_context(space) before your first write to a space; the
-live types and collections come with it. "Do
+c.get_space_context(space) before your first write to a space. "Do
 not" binds you: name the line and ask once; the user's yes to that
 line is the yes. The live structure wins over a stale line: fix it
-and say so. Write it only for a rule the user states ("never" rules:
-`user_rule=True`) or a decision, and after every tidy-up: c.note_space_context(space, "decisions", "<what
-moved where>") creates the page. Then keep it current
-(`contextPage`).
+and say so. Write a line only for a rule the user states, a decision,
+and after every tidy-up: c.note_space_context(space, "decisions",
+"<what moved where>"), or under "purpose", "where", "conventions",
+"do_not". The first line creates the page.
 Reshaping, shared spaces, mini apps:
 `c.get_skill("organize")` first.
 

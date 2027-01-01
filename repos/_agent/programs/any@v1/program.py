@@ -289,22 +289,12 @@ _BAO_OWN_DEFS = frozenset({"agent_brain", "agent_log", "agent_skill", "program",
 _NO_COUNT_ABOVE = 200   # definitions: past it get_space_context skips the count read
 _CONTEXT_SKELETON = ("## Purpose\n\n## Where things go\n\n## Conventions\n\n"
                      "## Decisions\n\n## Do not\n")
-_CONTEXT_HINT_HAS = (
-    'this space has a Main Context page: a created, renamed or deleted collection '
-    'or type gets, changes or loses its line now, in this run: '
-    'c.note_space_context(space, "where", "<Name>: <what goes in it>") '
-    '(a rename or a delete: replaces="<old name>"; line=None removes the line)')
-_CONTEXT_HINT_NONE = (
-    "no Main Context page here; make one only to record a rule, a convention or a "
-    "decision the structure cannot show: c.note_space_context(space, "
-    '"conventions", "<the rule>") creates the page and writes the line')
-_CONTEXT_HINT_GONE = (
-    "a definition is gone and there is no Main Context page: when this was a "
-    "tidy-up or a merge, record it now, one line: c.note_space_context(space, "
-    '"decisions", "<what moved where>") creates the page')
+_CONTEXT_HINT_DEF = (
+    'its line on the Main Context page changes now: c.note_space_context(space, '
+    '"where", "<Name>: <what goes in it>") (renamed: replaces="<old name>"; '
+    'deleted: also line=None)')
 _CONTEXT_HINT_PROP = (
-    "a property changed: touch the Main Context page only if this changes a "
-    "convention it states (what an empty value means, who fills it): "
+    "only if this changes a convention on the Main Context page: "
     'c.note_space_context(space, "conventions", "<the rule>", '
     'replaces="<text of the old line>")')
 _CONTEXT_SECTIONS = ("purpose", "where", "conventions", "decisions", "do_not")
@@ -5525,7 +5515,7 @@ class _Client:
         self._call("delete", f"/v1/spaces/{space}/types/{tid}")
         self._cat_invalidate(space)
         out = {"hiddenOn": len(held)} if held else {}
-        return self._nudged(space, out, hidden=hidden, deleted=True)
+        return self._nudged(space, out, hidden=hidden)
 
     @_public('mutator', label="Deleting the collection {collection_key} in {space}")
     def delete_collection(self, space, collection_key, confirm=False):
@@ -5554,7 +5544,7 @@ class _Client:
         self._call("delete", f"/v1/spaces/{space}/collections/{cid}")
         self._cat_invalidate(space)
         out = {"warning": warning} if warning else {}
-        return self._nudged(space, out, hidden=hidden, deleted=True)
+        return self._nudged(space, out, hidden=hidden)
 
     # --- membership: the one type, the collections (ADR-029 §4) ---------------
     @_public('mutator', label="Changing the type of {object} to {type_key} in {space}")
@@ -5707,13 +5697,12 @@ class _Client:
             self._repo_spaces = {v for v in aliases.values() if isinstance(v, str)}
         return space in self._repo_spaces and space != self._bao_space
 
-    def _nudged(self, space, out, changed=True, hidden=False, owner=None,
-                deleted=False):
+    def _nudged(self, space, out, changed=True, hidden=False, owner=None):
         """A structural mutator's result plus `contextPage` — the
-        code-level nudge to keep the Main Context page current. Left
-        out for a call that changed nothing, a hidden definition, bao's
-        own stores and the overlay spaces. One cached read; a failed
-        lookup never fails the mutator.
+        code-level nudge to keep an existing Main Context page current.
+        Left out for a space without the page, a call that changed
+        nothing, a hidden definition, bao's own stores and the overlay
+        spaces. One cached read; a failed lookup never fails the mutator.
         """
         if not changed or hidden or self._quiet_defs or self._is_repo_space(space):
             return out
@@ -5727,14 +5716,9 @@ class _Client:
             oid = self._context_page_id(space)
         except (AnyError, LookupError, TypeError, ValueError):
             return out   # the write is done: the nudge is best-effort
-        if owner is not None:
-            # a property alone never asks for a page: only an existing one hears of it
-            if oid:
-                out["contextPage"] = {"objectId": oid, "hint": _CONTEXT_HINT_PROP}
-            return out
-        none = _CONTEXT_HINT_GONE if deleted else _CONTEXT_HINT_NONE
-        out["contextPage"] = {"objectId": oid,
-                              "hint": _CONTEXT_HINT_HAS if oid else none}
+        if oid:   # no page: nothing to keep current
+            out["contextPage"] = {"objectId": oid, "hint": (
+                _CONTEXT_HINT_DEF if owner is None else _CONTEXT_HINT_PROP)}
         return out
 
     def _def_link(self, space, def_id):
@@ -5840,8 +5824,7 @@ class _Client:
     def get_space_context(self, space, counts=True, props=True):
         """What a space is for and how it is organized: its Main Context page + live structure.
 
-        Call it before your first write to a space. Read-only: it never
-        creates the page. → {"objectId": <page id>|None, "markdown":
+        Read-only: it never creates the page. → {"objectId": <page id>|None, "markdown":
         <the page body, "" when there is none>, "structure": {"types":
         [{"key", "name", "count", "link", "app"?}], "collections":
         [{"key", "name", "parent": <xKey>|None, "count", "description",
@@ -5859,10 +5842,7 @@ class _Client:
         with more than 200 definitions or when the read failed. Hidden
         and built-in definitions (page, dataview, miniapp, bin,
         template) and bao's own stores are left out; `app` names the
-        installed catalog app a definition belongs to. The page ("Main
-        Context", one per space) holds only what the structure cannot
-        say: Purpose / Where things go / Conventions / Decisions / Do
-        not — a "Do not" line binds you. `pageUnavailable` = the page
+        installed catalog app a definition belongs to. `pageUnavailable` = the page
         could not be read right now (the space is still syncing, no
         access): `objectId` None then says nothing about whether it
         exists — do not create one, read again later.
@@ -6108,17 +6088,9 @@ class _Client:
         member. `markdown` is only the body of a page that has NONE
         (omitted: five empty sections — Purpose / Where things go /
         Conventions / Decisions / Do not); a page with a body is
-        returned as it is, `created: False`, nothing written. Write a
-        line with `note_space_context(space, section, line)` — THE way
-        to edit the page: it puts the line under the right heading and
-        creates the page itself, so this call is rarely needed. The
-        five "## " headings stay as they are, in order, and "Do not"
-        holds only prohibitions the user stated. 400 words at most, never object
-        lists, counts or facts about the user. Create it only when
-        there is something the live structure cannot say: the user
-        states a rule or a convention, a tidy-up or reshape, a decision
-        with its why — not merely because a collection, type or
-        property was made, and never for read-only work. Also returns
+        returned as it is, `created: False`, nothing written. Rarely
+        needed: `note_space_context` creates the page itself and is THE
+        way to edit it. Also returns
         `link`, and `healed: n` when it removed headings doubled by two
         members creating the page at the same moment.
         """

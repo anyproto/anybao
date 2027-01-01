@@ -131,15 +131,15 @@ def test_a_line_written_after_the_seed_survives_ensure(client, user_space, guest
 def test_structural_mutators_carry_the_nudge(client, user_space, guest_use):
     c = guest_use("any@v1")
     made = c.create_collection(user_space, {"name": "Clients", "description": "Who we sell to"})
-    nudge = made["contextPage"]
-    assert nudge["objectId"] is None and "ensure_space_context" in nudge["hint"]
+    assert "contextPage" not in made                         # no page: no nudge
     assert _context_rows(client, user_space) == []           # the nudge never creates
     # a create that changed nothing carries none
     assert "contextPage" not in c.create_collection(user_space, {"name": "Clients"})
 
     oid = c.ensure_space_context(user_space)["objectId"]
     made = c.create_collection(user_space, {"name": "Suppliers", "description": "Who we buy from"})
-    assert made["contextPage"]["objectId"] == oid and "edit_markdown" in made["contextPage"]["hint"]
+    assert made["contextPage"]["objectId"] == oid
+    assert "note_space_context" in made["contextPage"]["hint"]
     # a new run finds the page with one registry read
     c2 = _new_run(guest_use)
     gone = c2.delete_collection(user_space, "suppliers")

@@ -367,8 +367,9 @@ How:
   "Do not" line.
 - Bao does this silently. It mentions the page to the user when it
   creates it, or when a rule in it changes what bao does.
-- The code nudges: every structural mutator of `any@v1` returns a
-  `contextPage` key that names the page, or says there is none.
+- The code nudges: when the space has the page, every structural
+  mutator of `any@v1` returns a `contextPage` key with the call that
+  updates its line.
 
 ### 7.4 Loaded
 

@@ -127,8 +127,9 @@ def test_any_skill_carries_the_structure_block():
                  "Only documents read in order",
                  "the language the user writes in", "`description`",
                  "c.get_space_context(space)", 'c.note_space_context(space, "decisions"',
-                 "after every tidy-up", "`contextPage`", "live structure wins", '"Do not"',
-                 "yes to that line is the yes", "`user_rule=True`",
+                 "after every tidy-up", "The first line creates the page",
+                 "live structure wins", '"Do not"',
+                 "yes to that line is the yes",
                  'c.get_skill("organize")'):
         assert term in block, f"_any.md Structure block lost {term!r}"
     # the rungs keep their order: page, app, property, collection, flat + atomic, type
@@ -164,7 +165,7 @@ def test_organize_skill_is_on_demand_and_indexed():
     assert first.endswith(".") and ". " not in first and len(first) <= 200, first
     for trigger in ("tidy", "merge", "nested", "Main Context"):
         assert trigger in first
-    for needle in ("c.get_space_context(s)", "c.note_space_context(s, section, line)",
+    for needle in ("c.get_space_context(s)", "help(c.note_space_context)",
                    "listed plan", "Trash, never delete", "more than 10 objects",
                    "c.add_to_collection", "c.remove_from_collection",
                    "## Flat and atomic", "atomic collection", "Clients AND\n  Enterprise",
@@ -174,8 +175,7 @@ def test_organize_skill_is_on_demand_and_indexed():
                    "say what would be hidden", "c.set_type(s, id, \"page\")",
                    "## Purpose", "## Where things go", "## Conventions",
                    "## Decisions", "## Do not", "400 words",
-                   "`line=None` removes it", "live structure wins",
-                   "Never a rule\n  of your own", "What stays out",
+                   "Never a rule\n  of your own",
                    "never be\n  the only copy of a fact", "a map, not a catalogue",
                    "it is inventory", "**Shared space.**", "signed and dated",
                    "another\n  member's yes does not satisfy it", "`confirm`",

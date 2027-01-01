@@ -271,7 +271,8 @@ Accepted cost: reading depends on the model's initiative.
 - The structural mutators (`create_type`, `create_collection`,
   `patch_type`, `patch_collection`, `delete_type`,
   `delete_collection`, `add_property`, `delete_property`) return
-  `"contextPage": {"objectId": <id>|None, "hint"}`: the code-level
+  `"contextPage": {"objectId": <id>, "hint"}` when the space has the
+  page: the code-level
   nudge to record the change (the rule "LLM discipline is asserted in
   code", `docs/testing-plan.md`). Not for hidden, system or
   app-internal definitions, and not in the agent-repo or overlay

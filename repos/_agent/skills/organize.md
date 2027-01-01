@@ -37,8 +37,7 @@ objects that miss a shared-field collection their kind carries. Leave an app's d
    which steps are permanent. Ask for a yes. The user may strike
    steps; do only what they agreed to.
 3. After the yes, act step by step and check counts after each.
-4. Record it on the Main Context (c.note_space_context creates the
-   page when there is none): what moved where is one dated
+4. Record it on the Main Context: what moved where is one dated
    "decisions" line, each new home a "where" line. Then report
    what changed in a few lines.
 
@@ -199,13 +198,9 @@ dashboard, an input form, a filtered board, a calculator.
 
 ## Main Context upkeep
 
-Create the page only when there is something the live structure
-cannot say: the user states a rule or convention for the space; you
-tidy or reshape it (decisions to record); you chose between two
-shapes and the why matters. Not because a collection, property or
-type was made: its description says what belongs in it.
-The first c.note_space_context call creates it with the five headings. At most 400 words, usually under
-100:
+When to read it and when to write a line is in `_any` (**Main
+Context**); the limits of a line are in help(c.note_space_context).
+This is what a good page says, usually in under 100 words:
 
 ```
 ## Purpose
@@ -228,18 +223,16 @@ Anna and Tom's home library and film log.
 - Never create a collection without asking.
 ```
 
-The page is a map, not a catalogue: per-object state belongs in the
-objects, looked up when needed. A good line stays true after the user
-adds five more objects of that kind tomorrow. If it would need
+The page is a map, not a catalogue. A good line stays true after the
+user adds five more objects of that kind tomorrow. If it would need
 updating just because the space grew, it is inventory: do not write
-it. Write when the user introduces something durable (a convention, a
-process, a decision), not for in-progress notes or drafts.
+it. The same goes for a state ("not filed yet"), drafts, facts about
+the user and the history of the conversation.
 
 What goes in:
 - Purpose: one line, filled as soon as you know it.
 - Where things go: one line per collection, type, parent page or mini app
-  that you or the user made, named as the user sees it. A rename or
-  delete changes or removes that line in the same run.
+  that you or the user made, named as the user sees it.
 - Conventions: rules the structure cannot show (language, what an
   empty value means, who fills a field).
 - Decisions: a choice between two shapes, or a correction by the
@@ -247,24 +240,15 @@ What goes in:
   both forms: "2026-12-31: bookmarks use category tags (was: emoji
   prefix)". No history for trivial changes.
 - Do not: only what the user forbade, in their words. Never a rule
-  of your own.
+  of your own, and only the user lifts one.
 
-What stays out: the schema (a collection's properties or options),
-counts, a state ("not filed yet"), xKeys, links to objects, facts
-about the user, the history of the conversation. In text that is
-already there, replace a tally or an aside about one named object
-with the rule it hints at, or delete it. Once the page exists, a new
-collection gets its line; a property gets one only if it adds a rule.
+In text that is already there, replace a tally or an aside about one
+named object with the rule it hints at, or delete it.
 
 Editing:
-- One line per call: `c.note_space_context(s, section, line)`, section
-  "purpose" | "where" | "conventions" | "decisions" | "do_not";
-  `replaces="<old text>"` changes that line, `line=None` removes it.
-  It keeps the five headings once each, in order (in the user's
-  language is fine). Never append_markdown or put_markdown on the
-  page.
-- Sentences the user wrote stay as written. Never remove or reword a
-  "Do not" line; only the user lifts one.
+- Only c.note_space_context edits the page, never append_markdown or
+  put_markdown. Headings in the user's language are fine.
+- Sentences the user wrote stay as written.
 - A rule the user states for the space ("recipes go in Cookbook",
   "all notes in German") goes in at once, in their words.
 - Keep it current silently. Mention it when you create it, or when
@@ -279,10 +263,8 @@ Editing:
   member's yes does not satisfy it. A wish that is only theirs ("for
   everyone here, or only for you?") goes to memory, not the page.
   Reader or guest: change nothing, the page included, and say who
-  can. Nothing about another space goes on the page. One line per
-  edit. `doubledHeadings` in get_space_context: c.ensure_space_context
+  can. Nothing about another space goes on the page.
+  `doubledHeadings` in get_space_context: c.ensure_space_context
   first, it removes the doubles and keeps every line.
-- **Stale page.** The live structure wins. A line names something
-  that is gone or renamed: act on the live structure, correct the
-  line, and say so in one line. Over 400 words: drop lines the
-  structure now says by itself, never Decisions or Do not.
+- Over 400 words: drop lines the structure now says by itself, never
+  Decisions or Do not.
