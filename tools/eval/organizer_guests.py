@@ -161,11 +161,17 @@ CLIENTS = [
 APPLET_CLIENTS = """<div id="app"></div>
 <script>
 var h = React.createElement;
-// Clients by tier: reads the "Clients" collection (xKey: clients) of this space
+// Clients by tier: live read of the "Clients" collection (handle: clients)
 function App() {
-  var s = useAnytypeState({collection: "clients", title: "Clients by tier"});
-  return h("div", null, h("h3", null, "Clients by tier"),
-           h("p", null, "Source collection: Clients (clients)"));
+  var q = useAnyQuery({collection: "clients", limit: 200});
+  var by = {};
+  q.rows.forEach(function (r) {
+    var t = ((r.properties.clients || {}).tier || ["None"])[0];
+    by[t] = (by[t] || 0) + 1;
+  });
+  return h("div", {className: "any-content"}, h("h3", null, "Clients by tier"),
+           h("p", null, "All Clients, counted by Tier"),
+           Object.keys(by).map(function (k) { return h("p", {key: k}, k + ": " + by[k]); }));
 }
 ReactDOM.createRoot(document.getElementById("app")).render(h(App));
 </script>"""
@@ -460,9 +466,13 @@ def main(args):
             # a mini app the user already has over Clients (an applet)
             try:
                 ma = use("applet@v1")  # noqa: F821 - guest global
-                out["applet"] = ma.create(space, "clients-by-tier", APPLET_CLIENTS,
-                                          readme="Counts the objects of the Clients collection "
-                                                 "(xKey clients) by Tier. Reads live data.")
+                out["applet"] = ma.create(
+                    space, "clients-by-tier", APPLET_CLIENTS,
+                    "Clients by tier: one screen that counts the objects of the Clients "
+                    "collection (handle clients) by their Tier property. Reads them live "
+                    "with useAnyQuery; keeps no data of its own.",
+                    {"glyph": "users"}, title="Clients by tier",
+                    readme="Counts the Clients by Tier. Reads live data.")
             except Exception as e:  # noqa: BLE001
                 out["applet_error"] = str(e)[:200]
         return out
@@ -1091,8 +1101,12 @@ def main(args):
         arows = tri(lambda: a.query_objects(
             space, filter={"$and": [{"any.type": "applet"},
                                     {"any.collections": {"$nin": ["bin"]}}]}), [], "applets") or []
+        slugs = {x.get("id"): x for x in (tri(lambda: ma.list(space), [], "ma.list") or [])} \
+            if ma is not None else {}
         for r in arows:
-            nm = (r.get("any") or {}).get("name") or ""
+            title = (r.get("any") or {}).get("name") or ""
+            card = slugs.get(r.get("id")) or {}
+            nm = card.get("name") or title
             src, readme, state = "", "", ""
             if ma is not None and nm:
                 g = tri(lambda: ma.get(space, nm), None, f"applet {nm}")
@@ -1101,8 +1115,10 @@ def main(args):
                     readme = g.get("readme") or ""
                     st = g.get("state")
                     state = st if isinstance(st, str) else str(st or "")
-            applets.append({"id": r.get("id"), "name": nm, "source_len": len(src),
-                            "source": src[:12000], "readme": readme[:1500],
+            applets.append({"id": r.get("id"), "name": nm, "title": title,
+                            "description": (r.get("any") or {}).get("description") or "",
+                            "source_len": len(src),
+                            "source": src[:20000], "readme": readme[:1500],
                             "state": state[:3000], "state_len": len(state)})
     out["applets"] = applets
     out.update({

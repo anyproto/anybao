@@ -165,30 +165,35 @@ per collection, linked.
 
 Structure is the data; a mini app is a view, a shortcut or a small
 tool over it. Catalog apps (c.list_available_apps()) bring ready
-structure: use theirs, never a parallel "Tasks". A custom one
+structure: use theirs, never a parallel "Tasks";
+c.describe_app(space, app) says what one holds. A custom one
 (`ma = use("agent:applet@v1")`) is a surface you write on request: a
 dashboard, an input form, a filtered board, a calculator.
 
 - **Data first.** Whatever the user would find, link, search or keep
-  is objects in a collection. An applet's `state` is one JSON value,
-  invisible to search and to every other view: fine for a calculator's
-  inputs or a view's settings, never the only copy of the user's data.
+  is objects in a collection. `useAnytypeState` and `any.data` are
+  invisible to search and to every other view: fine for a
+  calculator's inputs or a view's settings, never the only copy of
+  the user's data.
 - **Structure first.** Build over what the space has. Nothing fits
   ("a habit tracker"): the ladder first (a Habits collection with its
-  properties), then the applet over it.
-- **How it gets data today.** An applet reads and writes no objects.
-  A dashboard: query, then `ma.set_state(s, name, {...})`; say that it
-  shows the data as of now, and refresh it when asked (or a cron
-  program does). A form: what the user typed is in `ma.get_state`;
-  file it as objects, then clear it.
+  properties), then the mini app over it.
+- **Live, never a copy.** It reads objects with
+  `useAnyQuery({collection: "<handle>"})` and writes them with
+  `any.objects.create({type: "page", collections: ["<handle>"], …})`
+  / `any.objects.update`: no rows pasted into the source or `state`.
+  Choice options come from `any.properties.list("<handle>")`. A form
+  writes into the collection the space already has.
 - **Restraint.** "Show my books by rating" is a query and a linked
-  page, or the collection's own sorted view; no applet. Offer one only
-  for a surface the user will return to and the collection view cannot
-  give.
-- **Handles.** An applet names collections and properties by handle.
-  Before a rename, merge or delete: `ma.list(s)`, read each applet's
-  readme and source for the handle (`ma.get_source`), list the ones
-  that would break in the plan, and fix them in the same run.
+  page, or the collection's own sorted view; no mini app. Offer one
+  only for a surface the user will return to and the collection view
+  cannot give.
+- **Handles.** A mini app names collections and properties by handle;
+  a rename keeps the handle and changes the label. Before a rename,
+  merge or delete: `ma.list(s)`, read each one's description and
+  source for the handle (`ma.get_source`), list the ones that would
+  break or show an old name in the plan, and fix them (`ma.edit`,
+  the description too) in the same run.
 - **Record it.** One line under "Where things go": "Reading board
   (mini app): Books by status". Say "mini app" to the user.
 

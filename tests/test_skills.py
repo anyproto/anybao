@@ -24,13 +24,13 @@ def test_skill_sources_cover_the_system_set():
 
 def test_soul_is_the_only_identity_and_carries_no_heading():
     """ADR-005 §5: the soul opens the prompt verbatim (its first line
-    names Bao, no `# Skill:` heading, free text in any shape); every
+    carries the name, no `# Skill:` heading, free text in any shape); every
     other skill states method, never a second identity; conduct policy
     lives in `_core`, not in the user-editable soul.
     """
     skills = load_skills_dir(SKILLS_DIR)
     soul = skills["_soul"]
-    assert "Bao" in soul.splitlines()[0] and "# Skill" not in soul
+    assert "{agent_name}" in soul.splitlines()[0] and "# Skill" not in soul
     for name, body in skills.items():
         if name == "_soul":
             continue
@@ -194,32 +194,34 @@ def test_organize_skill_is_on_demand_and_indexed():
 def test_mini_apps_are_views_over_structure():
     """ADR-039 / docs/organizing-principles.md §8: structure is the
     data, a mini app a view over it — the always-on lines in `_any`
-    and the section of `organize`. The text matches applet@v1 on main:
-    an applet reads no objects, bao fills it with set_state.
+    and the section of `organize`. The text matches applet@v1: a mini
+    app reads and writes objects live through `window.any`, never from
+    a copy.
     """
     skills = load_skills_dir(SKILLS_DIR)
     any_md, org = skills["_any"], skills["organize"]
-    apps = any_md[any_md.index("**Apps**"):any_md.index("**Spaces.**")]
-    for needle in ("only in applet state", "set_state", "first, then the applet",
-                   "rename, merge or delete a"):
-        assert needle in apps, f"_any.md Apps paragraph lost {needle!r}"
+    apps = any_md[any_md.index("**Mini apps**"):any_md.index("**Spaces.**")]
+    for needle in ("live view over the space's", "never keep the user's records",
+                   "properties first, then the mini app", "rename, merge or delete a"):
+        assert needle in apps, f"_any.md Mini apps paragraph lost {needle!r}"
     assert "## Mini apps" in org
     sec = org[org.index("## Mini apps"):org.index("## Main Context upkeep")]
-    for needle in ("Data first", "Structure first", "Restraint", "Handles",
-                   "Record it", "ma.set_state", "ma.list(s)", "never a parallel"):
+    for needle in ("Data first", "Structure first", "Live, never a copy", "Restraint",
+                   "Handles", "Record it", "useAnyQuery", "any.objects.create",
+                   "any.properties.list", "ma.list(s)", "never a parallel"):
         assert needle in sec, f"organize.md Mini apps lost {needle!r}"
-    assert "window.any" not in any_md + org      # Miniapps v2 is not on main
+    assert "set_state" not in apps + sec and "snapshot" not in apps + sec
 
 
 def test_always_on_skills_do_not_outgrow_main():
     """The always-on band (_core + _any + _memory) is paid on every LLM
-    turn of every run; users run local models. Main at 54fa729 was
-    25,887 bytes: new guidance is paid for by moving reference to
+    turn of every run; users run local models. Main at 6f048ef is
+    26,037 bytes: new guidance is paid for by moving reference to
     an on-demand skill (`extras`, `organize`).
     """
     skills = load_skills_dir(SKILLS_DIR)
     size = sum(len(skills[n].encode()) for n in SYSTEM_SKILL_ORDER)
-    assert size <= 25887, size
+    assert size <= 26037, size
     first = " ".join(skills["extras"].split("\n\n")[1].split())
     assert first.endswith(".") and ". " not in first and len(first) <= 200
 
@@ -235,3 +237,61 @@ def test_organizing_docs_carry_no_unfilled_placeholder():
     assert any(f.name == "organizing-concept.md" for f in files)
     for f in files:
         assert "{{" not in f.read_text(), f"{f.name} has an unfilled placeholder"
+
+
+def test_miniapp_styles_teaches_the_client_sheet():
+    """The on-demand `miniappStyles` skill (ADR-008 §6): the default
+    look, the theme variables, the layout classes. `help(create)` of
+    applet@v1 names it, and its first sentence is the index line.
+    """
+    body = load_skills_dir(SKILLS_DIR)["miniappStyles"]
+    assert body.startswith("# Skill: miniappStyles\n")
+    for needle in ("any-app", "any-sidebar", "any-sidebar-item", "any-content", "any-header",
+                   'layout="app"', "aria-current", "--color-bg-default", "--color-fg-primary",
+                   "--color-fg-secondary", "--color-bg-border", "--color-accent-default",
+                   "--color-danger-default", "@media (max-width"):
+        assert needle in body, f"miniappStyles.md lost {needle!r}"
+    assert "applet" not in body      # the user's word is "mini app"
+    first = " ".join(body.split("\n\n")[1].split())
+    assert first.startswith("The look of a custom mini app") and len(first) <= 200, len(first)
+    assert len(body) <= 3500         # one get_skill() shows it whole
+    program = SKILLS_DIR.parent / "programs" / "applet@v1" / "program.py"
+    assert 'get_skill("miniappStyles")' in program.read_text()
+
+
+def test_miniapp_data_teaches_values_live_views_and_limits():
+    """The on-demand `miniappData` skill (ADR-008 §6): what an author
+    needs beyond the method list that `help(create)` of applet@v1 holds.
+    """
+    body = load_skills_dir(SKILLS_DIR)["miniappData"]
+    assert body.startswith("# Skill: miniappData\n")
+    for needle in ("any.me.get()", "any.members.list()", "any.properties.list(", "canEdit",
+                   "useAnytypeState", "React.useState", "any.data", "any://u/<person id>",
+                   '"any://<object id>"', "option key", "useAnyRecords(",
+                   "any.records.subscribe(", "general_chat",
+                   "loading", "rate_limited", "too_many", "invalid_params", "not_found",
+                   "$gt", "any.open(id)", "useMySettings", "any.openLink(url)", "`cancelled`",
+                   "any.objects.restore(id)", "{file: [", "unfile", "`A-Za-z0-9._:-`",
+                   '"me-" + m.id', "forbidden",
+                   "Every member can read it", "Read once, at open", "never from a copy",
+                   '{"$not": {"$regex": "^me-"}}'):
+        assert needle in body, f"miniappData.md lost {needle!r}"
+    assert "applet" not in body      # the user's word is "mini app"
+    first = " ".join(body.split("\n\n")[1].split())
+    assert first.startswith("Data in a custom mini app") and len(first) <= 200, len(first)
+    # over the inline cap of a cell: its index line says how to print it whole
+    assert "`full_output: true`" in first
+    assert (len(repr(body)) + 3) // 4 <= 1400
+    assert "read again" not in body      # records have a live read
+    program = SKILLS_DIR.parent / "programs" / "applet@v1" / "program.py"
+    assert 'get_skill("miniappData")' in program.read_text()
+
+
+def test_applet_is_never_a_word_for_the_user():
+    """ADR-008 §6: the prompt text and the program's own docs both say
+    so, and name the progress lines.
+    """
+    text = load_skills_dir(SKILLS_DIR)["_any"]
+    assert 'Say "mini app" in\nevery message, progress lines too' in text
+    program = SKILLS_DIR.parent / "programs" / "applet@v1" / "program.py"
+    assert "In every message to the user, progress lines too" in program.read_text()

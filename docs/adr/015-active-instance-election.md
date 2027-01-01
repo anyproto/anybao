@@ -112,9 +112,9 @@ Standby means:
 
 - **Chat watch disconnected** — not merely muted. Nothing lands in
   the watcher's seen-set, so takeover's reconnect snapshot yields the
-  full unanswered backlog (ADR-009 §8). Both devices post under the
-  same `agent.name`, so the other device's replies terminate the
-  backlog scan correctly. No "not ready" bubbles from a standby.
+  full unanswered backlog (ADR-009 §8). The other device's
+  replies ask for no reaction, so they end the backlog scan correctly.
+  No "not ready" bubbles from a standby.
   (Amended 2026-08-24, ADR-018 §3: the watch's gate is no longer
   `active` itself but OWNERSHIP of the enabled `chat-watch` record —
   the election moves that record on takeover, so the default is

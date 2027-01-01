@@ -7,9 +7,12 @@ pub struct Classifier {
 
 const ANY_READ_POST_SUFFIXES: [&str; 4] = ["/query", "/objects/query", "/search", "/aggregate"];
 // `/v1/systemone`: the judge wire (ADR-030 §4) — replays and mocks as a model call
-const LLM_PATH_SUFFIXES: [&str; 4] = [
+// `/v1/responses`: OpenAI's (ADR-005 §1.9); with the version, because a
+// bare `/responses` is also the path of form services
+const LLM_PATH_SUFFIXES: [&str; 5] = [
     "/v1/messages",
     "/chat/completions",
+    "/v1/responses",
     "/v1/complete",
     "/v1/systemone",
 ];
@@ -109,6 +112,13 @@ mod tests {
             c.kind("POST", "https://api.typesafe.ai/v1/systemone"),
             "read"
         );
+        let responses = "https://api.openai.com/v1/responses"; // ADR-005 §1.9
+        assert_eq!(c.cap("POST", responses), "llm.chat");
+        assert_eq!(c.kind("POST", responses), "read");
+        // a form's answers are not a model call
+        let form = "https://api.example.com/forms/f1/responses";
+        assert_eq!(c.cap("POST", form), "net.http");
+        assert_eq!(c.kind("POST", form), "mutate");
         assert_eq!(c.cap("GET", "https://example.com/x"), "net.http");
         assert_eq!(c.cap("POST", "https://example.com/x"), "net.http");
     }

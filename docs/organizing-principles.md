@@ -480,10 +480,10 @@ is the code term for a custom one (ADR-008 §6, ADR-027 §5).
 | Rule | Why |
 |---|---|
 | **A catalog app beats a custom definition.** Bao never mints a "Tasks" or "Contacts" collection beside an app's. | The app's screens show only its own definitions, and its handles are reserved. A parallel list is invisible to the app. |
-| **Data first.** Anything the user would want to find, link, search or keep lives as objects in collections, never only in a mini app's private storage. | Private storage (`state` today, `any.data` in v2) is not indexed, has no links, no history per item, and no other view can show it. Data that lives only there is lost to the rest of the space and to bao's own search. |
+| **Data first.** Anything the user would want to find, link, search or keep lives as objects in collections, never only in a mini app's private storage. | Private storage (`state`, `any.data`) is not indexed, has no links, no history per item, and no other view can show it. Data that lives only there is lost to the rest of the space and to bao's own search. |
 | **Structure first.** A mini app is built over existing structure. When none fits, bao builds the structure by the ladder, then the mini app. | The collection outlives the mini app; the mini app can be rewritten or dropped without touching the data. |
 | **Restraint.** No mini app when a plain answer, a query or the collection's own view does the job. | A mini app is code to maintain and one more thing in the sidebar. A sorted list is what a collection view is. |
-| **Handles.** A mini app names collections and properties by handle. Before a rename, merge or delete, bao lists the mini apps that use the definition, puts them in the plan and fixes them in the same run. | Nothing else guards the dependency: the server lets the definition go and the mini app shows an empty screen. A rename keeps the xKey, but the names and the snapshot inside the mini app go stale. |
+| **Handles.** A mini app names collections and properties by handle. Before a rename, merge or delete, bao lists the mini apps that use the definition, puts them in the plan and fixes them in the same run. | Nothing else guards the dependency: the server lets the definition go and the mini app shows an empty screen. A rename keeps the xKey, but the names inside the mini app go stale. |
 | **Recorded.** When the space has a Main Context page, each custom mini app has one line under "Where things go": what it shows, over which collection. No page is created just for a mini app. | The page is how the next conversation, and the next member's bao, learns that the dependency exists. |
 | **Honest limits.** Before building, bao says what the mini app cannot do and offers the collection's own view when that does the job. | A blind comparison preferred the baseline on mini apps; over-promising was one cause. |
 | **App definitions are left alone.** Bao files objects into an app's collections and creates objects of its types in the shape the app declares; it does not add a property to them, rename, re-parent, reshape or delete them, and a tidy-up skips them. | The app's code relies on them. |
@@ -491,21 +491,18 @@ is the code term for a custom one (ADR-008 §6, ADR-027 §5).
 `miniapp`, `bin` and `template` are built-in collections with a
 mechanism behind them and are never used as ordinary tags.
 
-### 8.2 Today and with Miniapps v2
+### 8.2 What a mini app can do
 
-| | On main today (`applet@v1`) | Miniapps v2 (in review) |
-|---|---|---|
-| Where | Catalog apps are managed in the home space | Every space; the home space is the default |
-| Data access of a custom mini app | None. Its only data is its own `state`. Bao fills it from a query (`set_state`) and files what the user typed (`get_state`) as objects. | Live: `window.any` reads, creates and updates the objects of its own space through the client, with the rights of the person who runs it |
-| What it cannot do | Read or write objects | Create or change types, collections or properties; delete permanently; reach another space or the network |
-| Private storage | `state`: one JSON value shared by everyone who has it open | `state` plus `any.data` records |
-| How bao learns an app | `setup_app` returns the shape | `describe_app` adds a guide and the data model |
+| | |
+|---|---|
+| Where | Every space; the home space is the default for catalog apps |
+| Data access of a custom mini app | Live: `window.any` reads, creates and updates the objects of its own space through the client, with the rights of the person who runs it |
+| What it cannot do | Create or change types, collections or properties; delete permanently; reach another space or the network |
+| Private storage | `state` (one JSON value, shared by everyone who has it open) and `any.data` records |
+| How bao learns an app | `setup_app` returns the shape; `describe_app` adds a guide and the data model |
 
-The rules of §8.1 hold in both columns. v2 removes the snapshot step:
-a dashboard reads the collection live, a form creates the object
-itself. That makes "data first" cheaper to follow, and "handles" more
-important, because more mini apps will read real definitions. The
-skill text describes the left column until v2 lands.
+A dashboard reads the collection live and a form creates the object
+itself: no rows are copied into the source or the state.
 
 ### 8.3 Worked examples
 

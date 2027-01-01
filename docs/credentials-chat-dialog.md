@@ -49,7 +49,7 @@ intended fallback).
   until the value is set; a rejection re-asks.
 - **Unreviewed request** (`local.key.*`, a program bao wrote — ADR-021
   §8.2): the text opens with a warning and names no program —
-  *"⚠ Code written by bao (reviewed by no one) asks for a credential:
+  *"⚠ Code written by your agent (reviewed by no one) asks for a credential:
   {label} (`local.key.{name}`). It will be sent only to {hosts}."* —
   and the message's `agent.debugLink` is the run that missed the ref
   (the trace shows the code). Render the warning prominently, the
@@ -195,8 +195,8 @@ updated"*. It is the user's own message; don't render it as a bubble.
 
 Arm the "bao is thinking" state the moment the client sends
 `credential_set` (same as a composer send), until an agent message
-lands. Also arm it when the trailing message is agent-authored by a
-`trigger:*` identity (a job-done ping) — the runtime starts a run from
+lands. Also arm it when the trailing message is agent-authored with
+`agent.react: true` (a job-done ping) — the runtime starts a run from
 those too.
 
 ## 5. Security rules (non-negotiable)

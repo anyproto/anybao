@@ -47,7 +47,7 @@ anyrt run 'webSearch@v1' --from-space bao \
 anyrt run 'toolcaller@v1' --from-space bao --timeout-s 300 \
     --args '{"space": "<spaceId>", "chatId": "<chatId>",
              "userText": "reply with one short sentence",
-             "agentName": "bao", "traceRef": "manual-test"}'
+             "traceRef": "manual-test"}'
 ```
 
 - `--addr` (default `http://127.0.0.1:7001`) names the server; a

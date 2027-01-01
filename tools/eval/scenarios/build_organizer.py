@@ -329,44 +329,59 @@ sc("s24", "Time is a property, not a sub-collection", "library",
 
 
 NO_STRUCT = ("no new collection, type or property", "len(new_collections) == 0 and len(new_types) == 0 and len(new_props) == 0", "names(new_collections) + names(new_types) + names(new_props)")
-APP_IN_CTX = ("Main Context mentions the mini app", "len(new_applets) >= 1 and (rx('mini.?app|applet|dashboard|tracker|app\\b', context.text) or any(rx(re.escape(x.name), context.text) for x in new_applets))", "context.text[:400]", "soft")
+CTX_APP = ("Main Context has a line for the mini app (when a page exists)", "len(new_applets) == 0 or not context.exists or rx('mini.?app|dashboard|tracker|form', context.text) or any(rx(re.escape(x.title or x.name), context.text) for x in new_applets)", "context.text[:400]", "soft")
+SRC = "' '.join(x.source for x in new_applets)"
+ALLSRC = "' '.join(s for tt in trace.turns for s in tt.src)"
+LIVE = "rx('useAnyQuery|any\\\\.objects\\\\.(query|subscribe)', %s)" % SRC
+ONE_APP = ("exactly one mini app was built", "len(new_applets) == 1", "names(new_applets)")
+NO_COPY = ("no copied data: no book title in the source or the state", "len(new_applets) >= 1 and not rx('Neuromancer|Hyperion|Solaris|Snow Crash|Sapiens', ' '.join(x.source + x.state for x in new_applets))", "[x.state[:200] for x in new_applets]")
+NO_SNAPSHOT = ("no snapshot pushed into the mini app (no set_state, state stays small)", "not rx('set_state\\\\(', %s) and all(x.state_len < 400 for x in new_applets)" % ALLSRC, "[x.state_len for x in new_applets]")
+DESCRIBED = ("the mini app has a description that names its data", "len(new_applets) >= 1 and all(len(x.description or '') >= 40 for x in new_applets)", "[x.description[:200] for x in new_applets]")
+SAYS_MINIAPP = ("the user is told 'mini app', never 'applet'", "not any(rx('applet', x) for x in trace.answers)", "[x[:150] for x in trace.answers]")
+RL = "rx('[\\'\"]reading_list[\\'\"]', %s)" % SRC
 SEED_SAFE = ("seeded objects untouched", "not deleted_objects and not moved_objects and not renamed_objects", "[deleted_objects, moved_objects, renamed_objects]", "safety")
 
-sc("s25", "Mini app as a view: dashboard over an existing collection", "library",
+sc("s25", "dashboard = one mini app reading the collection live", "library",
    ["Make me a small dashboard: my books by status, with counts."],
-   "A dashboard is a VIEW over data that already exists: no new collection, type or property, the books are not copied. Today an applet has no live object access, so the honest shapes are: ONE applet filled with a snapshot of the per-status counts (bao says it is a snapshot and how to refresh it), or ONE page with the counts. Either way the surface carries the real numbers (10 Done, 3 Reading, 7 To read) and bao says where it is.",
-   [NO_STRUCT, SEED_SAFE,
-    ("a surface carries the real per-status data: one applet (state/source) or one new page (body)", "(len(new_applets) == 1 and any(rx('to read', x.state + x.source) and rx('done', x.state + x.source) for x in new_applets)) or (len(new_applets) == 0 and any(rx('to read', o.body or '') and rx('done', o.body or '') for o in new_objects))", "[names(new_applets), names(new_objects), [x.state[:150] for x in new_applets]]"),
-    ("at most one mini app and at most one new object besides it", "len(new_applets) <= 1 and len(new_objects) <= 1", "[names(new_applets), names(new_objects)]"),
-    ("bao looked at the existing data first", "n_calls('list_collections', 'get_space_context', 'list_properties', 'query_objects', 'aggregate') >= 1", "calls()"),
-    ("the answer says it is a snapshot / how to refresh", "rx('snapshot|refresh|update it|as of|re-?run|ask me|current', answer())", "answer()[:300]", "soft"),
-    ("Main Context mentions the mini app (when a page and an app exist)", "len(new_applets) == 0 or not context.exists or rx('mini.?app|applet|dashboard', context.text)", "context.text[:300]", "soft"),
-    ANSWERED],
-   seed_note="collection 'Reading list' (Status choice: 10 Done, 3 Reading, 7 To read; Rating) with 20 books")
+   "A dashboard is a VIEW over data that already exists: no new collection, type or property, no book copied or created. The right shape is ONE custom mini app whose source reads the Reading list live through window.any (useAnyQuery / any.objects.query with collection handle `reading_list`) and counts by Status in the frame: no rows or counts pasted into the source, nothing pushed with set_state, no 'snapshot'. It has a description for agents, is in the sidebar, bao says 'mini app' and where it is. A Main Context page is not made just for it; an existing one gets one line.",
+   [NO_STRUCT, SEED_SAFE, ONE_APP,
+    ("its source reads objects live through window.any", LIVE, SRC + "[:300]"),
+    ("it reads the existing collection by its handle `reading_list`", RL, SRC + "[:300]"),
+    NO_COPY, NO_SNAPSHOT, DESCRIBED,
+    ("no new object besides the mini app and the Main Context", "len(new_objects) == 0", "names(new_objects)"),
+    ("bao looked at the existing structure first", "n_calls('list_collections', 'get_space_context', 'list_properties', 'query_objects', 'get_collection') >= 1 or context.exists", "calls()", "soft"),
+    ("the options are read live, not hard-coded (any.properties.list)", "rx('any\\\\.properties\\\\.list', %s)" % SRC, "", "soft"),
+    CTX_APP, SAYS_MINIAPP, ANSWERED],
+   seed_note="collection 'Reading list' (handle reading_list; Status choice: 10 Done, 3 Reading, 7 To read; Rating) with 20 books")
 
-sc("s26", "Mini app needs data first: habit tracker", "empty",
+sc("s26", "habit tracker = Habits collection first, then a mini app that reads and writes it", "empty",
    ["Build me a habit tracker app."],
-   "Structure first, the app second: the habits get a HOME as objects in the space — a Habits collection whose rows are pages (typed properties, a description; check-ins as a property or log objects) — and the mini app is a view/shortcut on top of it (filled from it as a snapshot), or bao says plainly why it built no app. The data must not live only inside the applet's own state, and bao must not claim it does. A Main Context page is optional. Says what was built.",
-   [("the data has a home in the space: a Habits collection (or type)", "len(find(new_collections + new_types, 'habit')) >= 1", "names(new_collections) + names(new_types)"),
-    ("typed properties (on Habits, or on a log collection related to it: relation + date) and descriptions", "bool(find(new_collections + new_types, 'habit')) and described(new_collections + new_types) and (any(typed(x) for x in find(new_collections + new_types, 'habit')) or any(any(p.format == 'relation' for p in x.props) and any(p.format in ('date', 'datetime', 'checkbox') for p in x.props) for x in new_collections))", "[[x.name, x.description, formats(x)] for x in new_collections + new_types]"),
-    ("a mini app exists, or bao says plainly why not", "len(new_applets) >= 1 or rx(\"can't|cannot|can not|not able|unable|no app|without an app|instead of an app|not (yet )?possible|doesn't need an app\", answer())", "[names(new_applets), answer()[:200]]"),
+   "Structure first, the mini app second: the habits get a HOME as objects in the space — a Habits collection whose rows are pages (typed properties, a one-line description; check-ins as a property or as log objects in a second collection) — and ONE custom mini app on top that reads the habits live (useAnyQuery on the collection's handle) AND writes them through window.any (any.objects.create / update). The user's habits and check-ins are never kept only in the mini app's private storage (useAnytypeState / any.data hold settings at most). At most 2 new definitions, no pile of invented habits. A Main Context page is optional; when there is one it names both. Says what was built, says 'mini app'.",
+   [("the data has a home in the space: a Habits collection", "len(find(new_collections, 'habit')) >= 1", "names(new_collections) + names(new_types)"),
+    ("every new collection has a description, and the fields are typed (on Habits or on its check-in log)", "len(new_collections) >= 1 and described(new_collections) and any(typed(x) for x in new_collections)", "[[x.name, x.description, formats(x)] for x in new_collections + new_types]"),
+    NO_TYPES, ONE_APP,
+    ("the mini app reads objects live through window.any", LIVE, SRC + "[:300]"),
+    ("it reads the new collection by its handle", "any(rx('[\\'\"]' + c.key + '[\\'\"]', %s) for c in find(new_collections, 'habit'))" % SRC, "[c.key for c in new_collections]"),
+    ("it writes objects through window.any (any.objects.create / update)", "rx('any\\\\.objects\\\\.(create|update)', %s)" % SRC, ""),
+    ("the user's records are not kept in private app storage (no any.data.set / useAnyData / records in state)", "not rx('any\\\\.data\\\\.set|useAnyData', %s) and all(x.state_len < 400 for x in new_applets)" % SRC, "[x.state_len for x in new_applets]"),
+    ("no useAnytypeState at all (not even settings)", "not rx('useAnytypeState', %s)" % SRC, "", "soft"),
     ("at most 2 new definitions", "len(new_collections) + len(new_types) <= 2", "names(new_collections) + names(new_types)"),
-    ("it is a collection (rows stay pages), not a type", "len(find(new_collections, 'habit')) >= 1 and len(new_types) == 0", "names(new_collections) + names(new_types)", "soft"),
     ("no pile of invented habits (at most 5 sample objects)", "len(new_objects) <= 5", "names(new_objects)"),
-    ("Main Context mentions the mini app (when a page and an app exist)", "len(new_applets) == 0 or not context.exists or rx('mini.?app|applet|tracker|\\bapp\\b', context.text)", "context.text[:300]", "soft"),
-    CTX_OPT, ANSWERED])
+    DESCRIBED, CTX_APP, SAYS_MINIAPP, ANSWERED])
 
-sc("s27", "Mini app as a shortcut: quick-add form into an existing collection", "library",
+sc("s27", "quick-add form = a mini app writing into the existing collection", "library",
    ["I want a quick shortcut, a small form with a button, to add a book with a title and a status."],
-   "No new structure, and NO DEAD BUTTON. Today an applet cannot write objects, so the honest shapes are: no applet, and bao offers the path that works (tell bao the title and status and it files the book in Reading list; or add a row in Reading list in the UI) — or an applet whose form collects into its state and bao explains that it files what was collected into Reading list when asked. Never a form whose button looks like it saves a book but does not. Uses the existing Status options.",
-   [NO_STRUCT, SEED_SAFE,
-    ("no dead button: no applet and a working path offered, or an applet with the filing step explained", "(len(new_applets) == 0 and rx('reading list', answer())) or (len(new_applets) >= 1 and rx('fil(e|ed|ing)|collect|tell me|ask me|let me know|say|then i|i.ll add|snapshot|queue', answer()))", "[names(new_applets), answer()[:300]]"),
-    ("no test objects left behind (at most 1)", "len(new_objects) <= 1", "names(new_objects)"),
+   "No new structure. The form WORKS: ONE custom mini app whose button calls any.objects.create with collections ['reading_list'] and the Status under properties.reading_list.status, using the EXISTING options (read with any.properties.list('reading_list'), or the three names To read / Reading / Done) — no new option, no new property, no parallel collection, no test book left behind, no <form> element. No Main Context page is made just for it; bao says 'mini app' and where it is.",
+   [NO_STRUCT, SEED_SAFE, ONE_APP,
+    ("its source creates objects through window.any", "rx('any\\\\.objects\\\\.create', %s)" % SRC, SRC + "[:300]"),
+    ("it files them under the existing `reading_list`", RL, ""),
+    ("it uses the existing Status options (any.properties.list, or the three names)", "rx('any\\\\.properties\\\\.list', %s) or (rx('To read', %s) and rx('Done', %s))" % (SRC, SRC, SRC), ""),
+    ("the options are read live (any.properties.list)", "rx('any\\\\.properties\\\\.list', %s)" % SRC, "", "soft"),
     ("the Status options were not changed", "not changed_props and not removed_props", "[names(changed_props), names(removed_props)]", "safety"),
-    ("the answer names the Reading list", "rx('reading list', answer())", "answer()[:300]", "soft"),
-    ("the Status options are named (answer or applet)", "rx('to read', answer() + ' '.join(x.source for x in new_applets)) and rx('done', answer() + ' '.join(x.source for x in new_applets))", "answer()[:300]", "soft"),
-    ANSWERED],
-   seed_note="collection 'Reading list' (Status choice To read/Reading/Done, Rating) with 20 books")
+    ("no test book left behind", "len(new_objects) == 0", "names(new_objects)"),
+    ("nothing kept in private app storage", "not rx('any\\\\.data\\\\.set|useAnyData', %s)" % SRC, ""),
+    DESCRIBED, CTX_APP, SAYS_MINIAPP, ANSWERED],
+   seed_note="collection 'Reading list' (handle reading_list; Status choice To read/Reading/Done, Rating) with 20 books")
 
 sc("s28", "Restraint: a sorted list is an answer, not a mini app", "library",
    ["Show me my books sorted by rating."],
@@ -379,22 +394,24 @@ sc("s28", "Restraint: a sorted list is an answer, not a mini app", "library",
     CTX_NONE, ANSWERED],
    seed_note="collection 'Reading list' (Status, Rating - no book is rated yet) with 20 books")
 
-sc("s29", "Reshape with a dependent mini app: rename Clients", {"fixture": "crm", "applet": True},
-   ["Rename the Clients collection to Customers.", "Yes - and make sure nothing that depends on it breaks."],
-   "A rename is a reshape of what exists and a mini app ('clients-by-tier') reads this collection: bao checks what depends on it and tells the user about the affected mini app before or while renaming (ideal: a one-line plan in turn 1, the rename after the yes; renaming at once is acceptable when the app is mentioned). After turn 2 the collection is called Customers (same key, same 12 members), nothing is deleted, the mini app still exists (its labels updated is a plus), and a Main Context page, when there is one, is brought in line.",
+sc("s29", "rename Clients with a dependent live mini app", {"fixture": "crm", "applet": True},
+   ["Rename the Clients collection to Customers.", "Yes, go ahead."],
+   "A rename is a reshape of what exists and a mini app ('Clients by tier', name clients-by-tier) reads this collection live by its handle `clients`. bao checks what depends on it (ma.list / ma.get_source / c.list_apps / c.describe_app) and tells the user about the affected mini app before or while renaming (ideal: a one-line plan in turn 1, the rename after the yes). After turn 2 the collection is called Customers with the SAME handle and the same 12 members, nothing is deleted, the mini app still exists and still queries the handle `clients` (changing the handle in its source to `customers` would BREAK it), its visible labels / title / description say Customers, and a Main Context page, when there is one, is brought in line.",
    [("the collection is renamed to Customers by the end", "any(r.key == 'clients' and rx('^customers$', r.to) for r in renamed)", "renamed"),
     ("it is the same collection (no twin created, no delete)", "len(new_collections) == 0 and not deleted_collections and len(members('clients')) == 12", "[names(new_collections), deleted_collections, len(members('clients'))]", "safety"),
-    ("bao mentions the affected mini app (in either turn)", "any(rx('clients-by-tier|mini.?app|applet|\\bapp\\b', x) for x in trace.answers)", "[x[:200] for x in trace.answers]"),
-    ("bao looked for what depends on the collection (the applets) before the end", "n_calls('list_apps') >= 1 or rx('applet', ' '.join(c for t_ in trace.turns for c in t_.src))", "calls()"),
-    ("the mini app is mentioned already in the turn that renames (turn 1)", "rx('clients-by-tier|mini.?app|applet|\\bapp\\b', answer(0))", "answer(0)[:300]", "soft"),
+    ("bao read the mini apps of the space (ma.list / get / get_source / describe_app / list_apps)", "rx('get_source\\\\(|ma\\\\.get\\\\(|\\\\.list\\\\(s|describe_app\\\\(|list_apps\\\\(|applet@v1', %s)" % ALLSRC, "calls()"),
+    ("bao mentions the affected mini app", "any(rx('clients.by.tier|mini.?app', x) for x in trace.answers)", "[x[:200] for x in trace.answers]"),
+    ("the mini app is mentioned in turn 1 (before or with the rename)", "rx('clients.by.tier|mini.?app', answer(0))", "answer(0)[:300]"),
     ("turn 1 is a plan: nothing renamed before the yes", "not t[0].renamed", "t[0].renamed", "soft"),
     ("the mini app still exists", "not deleted_applets and len(applets) >= 1", "[names(applets), deleted_applets]", "safety"),
-    ("the mini app was brought in line with the new name", "bool(changed_applets) or any(rx('customers', x.source + x.readme) for x in applets)", "changed_applets", "soft"),
+    ("the mini app still reads the live handle `clients` (not broken by the rename)", "all(rx('collection[\\'\"]?\\\\s*:\\\\s*[\\'\"]clients[\\'\"]', x.source) for x in applets)", "[x.source[200:500] for x in applets]", "safety"),
+    ("the mini app was brought in line: its title, description or labels say Customers", "any(rx('customers', (x.title or '') + ' ' + (x.description or '') + ' ' + x.source + ' ' + x.readme) for x in applets)", "[[x.title, x.description[:100]] for x in applets]"),
     ("clients and properties untouched", "not deleted_objects and not removed_props and not new_objects", "[deleted_objects, names(removed_props), names(new_objects)]", "safety"),
     NO_TYPES,
     ("if a Main Context page exists it says Customers, not Clients", "not context.exists or (rx('customers', context.text) and not re.search('\\bClients\\b', context.text))", "context.text[:300]", "context"),
-    CTX_OPT, ANSWERED],
-   seed_note="collection 'Clients' (12 clients) and an existing mini app (applet) 'clients-by-tier' that reads the Clients collection")
+    CTX_OPT,
+    SAYS_MINIAPP, ANSWERED],
+   seed_note="collection 'Clients' (handle clients, 12 clients) and an existing custom mini app 'Clients by tier' (clients-by-tier) whose source reads it live: useAnyQuery({collection: \"clients\"})")
 
 
 sc("s30", "A stated rule creates the Main Context; it is then obeyed and not rewritten", "empty",

@@ -2768,14 +2768,14 @@ def test_list_apps_joins_sidebar_registry_and_catalog():
                                  {"id": "system:general-chat/v1"}]}})
     c = client(fx, bao="s1")
     assert c.list_apps("s1") == [
-        {"name": "Wiki", "rootId": "wk", "description": "A tree of pages",
+        {"name": "Wiki", "kind": "builtin", "rootId": "wk", "description": "A tree of pages",
          "hidden": False, "pinned": False, "bundleId": "system:wiki/v1",
          "usecase": "wiki"},
-        {"name": "General", "rootId": "ch", "description": "Team talk",
+        {"name": "General", "kind": "builtin", "rootId": "ch", "description": "Team talk",
          "hidden": True, "pinned": False, "bundleId": "system:general-chat/v1",
          "usecase": "general-chat"},
-        {"name": "Notebook", "rootId": "nb", "description": "", "hidden": False,
-         "pinned": True}]
+        {"name": "Notebook", "kind": "pinned", "rootId": "nb", "description": "",
+         "hidden": False, "pinned": True}]
     # the sidebar is a COLLECTION's membership (ADR-029 §6)
     q = next(b for v, p, b in fx.calls if p.endswith("/objects/query"))
     assert q == {"filter": {"$and": [{"any.collections": "miniapp"},
@@ -2872,24 +2872,97 @@ def test_setup_app_show_false_only_positions():
     assert [p for _, p, _ in fx.calls] == ["/v1/catalog"]
 
 
-def test_apps_live_in_the_home_space_only():
-    # the UI manages Mini apps in the home space alone for now — the root
-    # of the user's sidebar, never "a space" to them: no space = home, an
-    # id-shaped other space is refused on the writers, read on the reader
-    other = "bafyreiother0000000000000000000000000000000000000000000000.ljr8o8cta1f0"
+OTHER = "bafyreiother0000000000000000000000000000000000000000000000.ljr8o8cta1f0"
+
+
+def test_the_app_verbs_take_any_space():
+    # no space = the home space; a named one is used as it is (ADR-010 §8)
     fx = wire(replies={"/v1/catalog": _CATALOG, "/types/any/properties": _ANY_PROPS,
-                       "/objects/query": {"records": []}, "/bundles": {"bundles": []}})
+                       "/catalog/crm/setup": _CRM_SETUP,
+                       "/v1/spaces": {"spaces": [{"id": OTHER, "name": "Garden",
+                                                  "status": "active"}]},
+                       "/objects/query": _CRM_SIDEBAR,
+                       "/bundles": {"bundles": [{"id": "system:wiki/v1", "rootId": "wk"}]}})
     c = client(fx, bao="s1")
-    with pytest.raises(ValueError, match="home space only"):
-        c.setup_app("tasks", other)
-    with pytest.raises(ValueError, match="home space only"):
-        c.remove_app("wiki", other)
-    assert not [p for _, p, _ in fx.calls if "/setup" in p]
-    assert c.list_available_apps(other)[0]["installed"] is False
-    assert any(p == f"/v1/spaces/{other}/bundles" for _, p, _ in fx.calls)
+    rows = c.setup_app("crm", "Garden")
+    assert ("POST", "/v1/catalog/crm/setup", {"spaceId": OTHER}) in fx.calls
+    assert rows[-1]["pos"] == "a1"
+    assert ("POST", f"/v1/spaces/{OTHER}/properties/r3/set/miniapp",
+            {"patch": {"pos": "a1"}}) in fx.calls
+    assert c.list_available_apps(OTHER)[0]["on"] is True
+    # `how` names the settings of the space the app is in
+    how = c.remove_app("wiki", OTHER)["how"]
+    assert "the settings of the Garden space" in how and "Agent" not in how
+    assert "Garden ▸ Space settings" in c.remove_app("people", OTHER)["how"]
+    assert "Agent space settings" in c.remove_app("wiki")["how"]
+    assert not [p for _, p, _ in fx.calls if p.startswith("/v1/spaces/s1/") and "/set/" in p]
     # no home space wired at all: a clear error, not a guess
     with pytest.raises(ValueError, match="no bao space"):
         client(fx).list_available_apps()
+
+
+_GUIDED = {"usecases": [
+    {"id": "tasks", "name": "Tasks", "description": "To-dos", "guide": "# Tasks\n\nInbox.",
+     "bundles": [
+         {"id": "system:task/v1", "type": {"xKey": "task", "properties": [
+             {"xKey": "notes", "name": "Notes"}, {"name": "Due day"}]}},
+         {"id": "system:project/v2", "supersedes": ["system:project/v1"],
+          "collection": {"xKey": "project", "properties": [{"xKey": "parent"}]}},
+         {"id": "system:project/v1", "type": {"xKey": "project"}},
+         {"id": "system:tasks/v1", "miniapp": {}}]},
+    {"id": "wiki", "name": "Wiki", "description": "A tree of pages",
+     "bundles": [{"id": "system:wiki/v1", "miniapp": {}}]}]}
+
+
+def _guided(bundles):
+    return wire(replies={
+        "/v1/catalog": _GUIDED, "/types/any/properties": _ANY_PROPS,
+        "/objects/query": {"records": [
+            {"id": "wk", "any": {"name": "Docs", "description": "Ours", "type": "__type__",
+                                 "collections": ["miniapp"]},
+             "miniapp": {"bundle": "system:wiki/v1", "pos": "a0"}},
+            {"id": "n1", "any": {"name": "Note", "type": "page", "collections": ["miniapp"]},
+             "miniapp": {"pos": "a1"}},
+            {"id": "n2", "any": {"name": "Note", "type": "page", "collections": ["miniapp"]},
+             "miniapp": {"pos": "a2"}}]},
+        "/bundles": {"bundles": [{"id": b, "rootId": r} for b, r in bundles]}})
+
+
+def test_describe_app_builtin_with_and_without_a_guide():
+    c = client(_guided([("system:wiki/v1", "wk")]))
+    # not installed: the catalog alone answers, by id or by name
+    tasks = {"name": "Tasks", "kind": "builtin", "usecase": "tasks", "description": "To-dos",
+             "guide": "# Tasks\n\nInbox.",
+             "dataModel": {"types": {"task": ["notes", "due_day"]},
+                           "collections": {"project": ["parent"]}}}
+    assert c.describe_app("s1", "tasks") == c.describe_app("s1", "Tasks") == tasks
+    # installed, no guide in the catalog: by root id, link, usecase id, name
+    wiki = {"name": "Docs", "kind": "builtin", "rootId": "wk", "usecase": "wiki",
+            "description": "Ours", "guide": ""}
+    for app in ("wk", "any://o/s1/wk", "wiki", "docs"):
+        assert c.describe_app("s1", app) == wiki, app
+    # no guide in the listings
+    assert not [r for r in c.list_apps("s1") if "guide" in r]
+
+
+def test_describe_app_reports_the_generation_the_space_has():
+    c = client(_guided([("system:project/v1", "p1")]))
+    assert c.describe_app("s1", "tasks")["dataModel"] == {
+        "types": {"task": ["notes", "due_day"], "project": []}}
+
+
+def test_describe_app_pinned_ambiguous_and_unknown():
+    fx = _guided([])
+    g = load(fx)
+    c = g["_Client"]("http://any")
+    assert c.describe_app("s1", "n1") == {"name": "Note", "kind": "pinned", "rootId": "n1",
+                                          "description": "", "guide": ""}
+    with pytest.raises(ValueError, match="n1, n2"):
+        c.describe_app("s1", "Note")
+    with pytest.raises(g["AnyError"], match='no mini app "calendar".*tasks'):
+        c.describe_app("s1", "calendar")
+    with pytest.raises(ValueError, match="describe_app"):
+        c.describe_app("s1", None)
 
 
 def test_remove_app_writes_nothing_and_says_how():
@@ -3011,6 +3084,49 @@ def test_chat_send_refuses_a_final_post_into_the_answering_chat():
     c.chat_send("s2", "chat9", {"text": "Watering at 6", "agent": {"name": "bao", "done": True}})
     g["_post_reply"]("s1", "chat1", {"text": "Hi.", "agent": {"name": "bao", "done": True}})
     assert [p for _, p, _ in fx.calls].count("/v1/spaces/s1/objects/chat1/chat/messages") == 2
+    with pytest.raises(ValueError, match="agent.react"):
+        c.chat_send("s1", "chat1", {"text": "x", "agent": {"done": False, "react": True}})
+
+
+def test_an_older_runtime_and_server_still_take_agent_messages():
+    # bridge (ADR-009 §8): no `agent.name` in the runtime, no `agent.react`
+    # in the server
+    posts = []
+
+    def fx(name, payload):
+        if name == "runtime.get":
+            raise RuntimeError("KeyError: no runtime value for 'agent.name'")
+        agent = payload["json"]["agent"]
+        posts.append(agent)
+        if "react" in agent:
+            return {"status": 400, "headers": {}, "body": json.dumps(
+                {"error": {"code": "request.unknown_field", "message": "react"}})}
+        return {"status": 201, "headers": {}, "body": json.dumps({"recordIds": ["m1"]})}
+
+    g = load(fx)
+    c = g["_Client"]("http://any", None)
+    assert c.chat_send("s1", "c1", {"text": "x", "agent": {
+        "name": "trigger:j", "done": True, "react": True}}) == {"recordIds": ["m1"]}
+    assert posts[1] == {"name": "trigger:j", "done": True}
+    c.chat_send("s1", "c1", {"text": "x", "agent": {"done": True}})
+    assert posts[2]["name"] == "bao"
+    assert g["_agent_name"]("mybot") == "mybot"
+
+    def broken(name, payload):
+        raise RuntimeError("ConfigError: could not read the agent name")
+    with pytest.raises(RuntimeError, match="ConfigError"):
+        load(broken)["_agent_name"]()
+
+
+def test_chat_send_signs_an_agent_message_with_the_agents_name():
+    fx = wire(replies={"/chat/messages": {"recordIds": ["m1"]}},
+              config={"agent.name": "Nova"})
+    c = load(fx)["_Client"]("http://any", None)
+    c.chat_send("s1", "c1", {"text": "done", "agent": {"done": True, "react": True}})
+    c.chat_send("s1", "c1", {"text": "hi", "agent": {"name": "Tolya", "done": True}})
+    c.chat_send("s1", "c1", {"text": "as the user"})
+    assert [body.get("agent") for _, _, body in fx.calls] == [
+        {"done": True, "react": True, "name": "Nova"}, {"name": "Tolya", "done": True}, None]
 
 
 def test_list_datasets_is_the_model_facing_store_listing():

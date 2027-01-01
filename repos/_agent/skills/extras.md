@@ -62,6 +62,5 @@ container, when you mean one row.
   help(c.search) has them all.
 
  Posting elsewhere needs
-`{"text": …, "agent": {"name": <author label>, "done": true}}` — the
-name is what the chat shows as sender, not a signature in the text
-(`help(c.chat_send)`).
+`{"text": …, "agent": {"done": true}}` — it is signed with your name;
+add `"name"` only to post as someone else (`help(c.chat_send)`).

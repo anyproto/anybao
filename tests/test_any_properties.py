@@ -278,6 +278,33 @@ def test_create_object_encodes_and_mints_before_the_post():
     assert r["objectId"] == "oNEW" and r["createdOptions"][0]["key"] == "blocked"
 
 
+@pytest.mark.parametrize("write", [
+    lambda c, group: c.create_object("s1", {"type": "book", "collections": ["person"],
+                                            "initialProperties": group}),
+    lambda c, group: c.update_object("s1", "o1", group)])
+def test_a_new_option_on_a_collection_goes_through_the_collections_route(write):
+    # the server answers `/types/<collection id>` with 400 type.not_a_type
+    tags = {"id": "pTAG", "name": "Tags", "xKey": "tags", "kind": "array",
+            "xFormat": {"type": "choice", "config": {"multiple": True}, "options": {}}}
+
+    def person(verb, path, body, reply):
+        assert "/types/bafyPERSON" not in path, (verb, path)
+        if path.endswith("/s1/collections"):
+            return {"collections": [{"id": "bafyPERSON", "name": "Person", "xKey": "person"}]}
+        if path.endswith("/collections/bafyPERSON/properties"):
+            return {"properties": [tags]}
+        return reply
+
+    fx = rig(records=[{"id": "o1", "any": {"type": "bafyBOOK", "collections": ["bafyPERSON"]}}],
+             extra=person)
+    r = write(client(fx), {"person": {"tags": ["Supplier"]}})
+    [(verb, path, patch)] = posts(fx, "/properties/pTAG")
+    assert (verb, path) == ("PATCH", "/v1/spaces/s1/collections/bafyPERSON/properties/pTAG")
+    assert patch["set"]["xFormat.options.supplier.name"] == "Supplier"
+    assert r["createdOptions"][0]["key"] == "supplier"
+    assert r["resolved"] == {"person.tags": ["supplier"]}
+
+
 # --- hydration + filters -----------------------------------------------------
 
 def test_links_hydrate_to_stubs_with_one_batched_query():
