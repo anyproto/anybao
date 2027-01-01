@@ -3011,6 +3011,36 @@ def test_chat_send_refuses_a_final_post_into_the_answering_chat():
         c.chat_send("s1", "chat1", {"text": "x", "agent": {"done": False, "react": True}})
 
 
+def test_an_older_runtime_and_server_still_take_agent_messages():
+    # bridge (ADR-009 §8): no `agent.name` in the runtime, no `agent.react`
+    # in the server
+    posts = []
+
+    def fx(name, payload):
+        if name == "runtime.get":
+            raise RuntimeError("KeyError: no runtime value for 'agent.name'")
+        agent = payload["json"]["agent"]
+        posts.append(agent)
+        if "react" in agent:
+            return {"status": 400, "headers": {}, "body": json.dumps(
+                {"error": {"code": "request.unknown_field", "message": "react"}})}
+        return {"status": 201, "headers": {}, "body": json.dumps({"recordIds": ["m1"]})}
+
+    g = load(fx)
+    c = g["_Client"]("http://any", None)
+    assert c.chat_send("s1", "c1", {"text": "x", "agent": {
+        "name": "trigger:j", "done": True, "react": True}}) == {"recordIds": ["m1"]}
+    assert posts[1] == {"name": "trigger:j", "done": True}
+    c.chat_send("s1", "c1", {"text": "x", "agent": {"done": True}})
+    assert posts[2]["name"] == "bao"
+    assert g["_agent_name"]("mybot") == "mybot"
+
+    def broken(name, payload):
+        raise RuntimeError("ConfigError: could not read the agent name")
+    with pytest.raises(RuntimeError, match="ConfigError"):
+        load(broken)["_agent_name"]()
+
+
 def test_chat_send_signs_an_agent_message_with_the_agents_name():
     fx = wire(replies={"/chat/messages": {"recordIds": ["m1"]}},
               config={"agent.name": "Nova"})

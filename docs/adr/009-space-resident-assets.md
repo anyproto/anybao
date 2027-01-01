@@ -314,8 +314,11 @@ mechanics are:
   the user entered needs no flag: it is the user's message (ADR-021 §5).
   **Bridge (2027-01-01)**: any-ui finds job notices by a
   `trigger:<job>` name, so jobs still sign with one beside the flag,
-  and a `trigger:` name without the flag counts as a request. Both end
-  when any-ui reads `agent.react`.
+  and a `trigger:` name without the flag counts as a request. Programs
+  reach devices that still run an older app: without `agent.name` in
+  the runtime they sign with the `agentName` argument, else "bao", and
+  a server that refuses `react` gets the message without it. All of it
+  ends before the release.
 - **Deferred messages (amended 2026-07-23)**: a message that would
   start a conversation while overlays are still pending is queued in
   memory and answered once ready (previously it was consumed and

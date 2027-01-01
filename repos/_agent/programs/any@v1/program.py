@@ -5502,8 +5502,18 @@ class _Client:
                 raise ValueError("agent.react in the chat you are answering in "
                                  "would start a run on your own message")
             if not agent.get("name"):
-                name = effect("runtime.get", {"key": "agent.name"})["value"]  # noqa: F821
-                body = {**body, "agent": {**agent, "name": name}}
+                agent = {**agent, "name": _agent_name()}
+                body = {**body, "agent": agent}
+            if agent.get("react"):
+                try:
+                    return self._post_message(space, chat_id, body)
+                except AnyError as e:
+                    # Bridge (2027-01-01, ADR-009 §8): a server without
+                    # `agent.react` refuses the field; nothing was written
+                    if e.status != 400:
+                        raise
+                    body = {**body, "agent": {k: v for k, v in agent.items()
+                                              if k != "react"}}
         return self._post_message(space, chat_id, body)
 
     # The agent runs as the user's account: "own" below is every message
@@ -6721,6 +6731,18 @@ _ANSWERING = None
 def _answering_in(space, chat_id):
     global _ANSWERING
     _ANSWERING = (space, chat_id)
+
+
+def _agent_name(fallback=None):
+    """The agent's name (ADR-006 §3). Bridge (2027-01-01): a runtime
+    that does not serve `agent.name` gets `fallback`, else "bao".
+    """
+    try:
+        return effect("runtime.get", {"key": "agent.name"})["value"]  # noqa: F821
+    except Exception as e:
+        if not str(e).startswith("KeyError"):
+            raise   # a failed config read stays loud
+        return fallback or "bao"
 
 
 def _post_reply(space, chat_id, body):

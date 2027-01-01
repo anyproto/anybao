@@ -55,8 +55,6 @@ class World:
 
     # --- guest globals -----------------------------------------------------
     def effect(self, name, payload=None):
-        if name == "runtime.get":
-            return {"value": {"agent.name": "Nova"}[payload["key"]]}
         if name == "mailbox.drain":
             items, self.mail = self.mail, []
             return {"items": items}
@@ -140,6 +138,9 @@ class World:
                 if body is None:
                     raise LookupError(f"no skill named {name!r}; known: ")
                 return body
+
+            def _agent_name(self, fallback=None):
+                return "Nova"
 
             def me(self):
                 # BOB-192: the account the agent runs as — the user line

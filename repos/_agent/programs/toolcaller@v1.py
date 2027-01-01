@@ -1519,12 +1519,13 @@ def main(args):
     tier = args.get("tier", TIER)
     max_turns = args.get("maxTurns", MAX_TURNS)
     max_tokens = args.get("maxTokensTotal", MAX_TOKENS_TOTAL)
-    agent_name = effect("runtime.get", {"key": "agent.name"})["value"]  # noqa: F821
     quiet = args.get("quiet", False)
     code_space = args.get("codeSpace") or space
     overlays = args.get("overlays") or {}
 
     c = use("any@v1")  # noqa: F821 - guest global
+    # the argument is an older runtime's (bridge 2027-01-01, ADR-009 §8)
+    agent_name = c._agent_name(args.get("agentName"))
     llm = use("llm@v1")  # noqa: F821
     hist = use("history@v1")  # noqa: F821
     ar = use("autorecall@v1")  # noqa: F821
