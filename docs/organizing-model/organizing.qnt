@@ -3,8 +3,7 @@
 /**
  * Organizing a space: NESTED collections versus FLAT + ATOMIC collections.
  *
- * The model is the any server's real behaviour, confirmed on rig c
- * (shared/reports/nesting-semantics.md):
+ * The model is the any server's real behaviour, confirmed on a rig:
  *
  *   - a value is stored on the object under its OWNER collection and is never
  *     removed by any action here;
@@ -253,7 +252,7 @@ module flat {
   action go = step
 }
 
-/// The tester report PRO-2725 as a test, and the two start states agree.
+/// The tester report (a move out of the parent) as a test, and the two start states agree.
 module reports {
   import organizing.*
   action doIt(a: Act): bool = all {

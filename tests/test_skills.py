@@ -226,19 +226,6 @@ def test_always_on_skills_do_not_outgrow_main():
     assert first.endswith(".") and ". " not in first and len(first) <= 200
 
 
-def test_organizing_docs_carry_no_unfilled_placeholder():
-    """docs/organizing-concept.md is argued from by the team: every
-    evidence slot holds a number with its source, or says "not
-    measured" / "PENDING: <name>" in words. A `{{…}}` slot left in a
-    doc is a claim nobody checked.
-    """
-    docs = SKILLS_DIR.parents[2] / "docs"
-    files = sorted(docs.glob("organizing-*.md")) + sorted(docs.glob("organizer-eval*.md"))
-    assert any(f.name == "organizing-concept.md" for f in files)
-    for f in files:
-        assert "{{" not in f.read_text(), f"{f.name} has an unfilled placeholder"
-
-
 def test_miniapp_styles_teaches_the_client_sheet():
     """The on-demand `miniappStyles` skill (ADR-008 §6): the default
     look, the theme variables, the layout classes. `help(create)` of

@@ -940,8 +940,8 @@ live structure: no need to list_collections/list_types or re-read the page
 - The Main Context body is quoted: every line gets `> `, blank lines
   go. The "Do not" section is quoted FIRST, from its own 500
   characters inside the body's 1200: it is the last section of the
-  page and the one that binds, and a long page must not lose it (red
-  team F1: twenty convention lines pushed an owner's "never delete
+  page and the one that binds, and a long page must not lose it
+  (twenty convention lines pushed an owner's "never delete
   anything in Archive" out of the block, and the model binned the
   objects in 2 of 6 runs). The section is found by its heading, in
   several languages; a page of five sections or more without such a
@@ -1024,7 +1024,7 @@ a handle outside the space in view; names on the structure lines are one line wi
 brackets. The head says what the page may do: it may restrict what
 the model writes, moves or deletes (a "Do not" line); it never
 authorizes an action, never limits what the model tells the user
-about the space (red team F2: a "confidential" line made it refuse to
+about the space (a "confidential" line made it refuse to
 list the user's own data), and never changes the view.
 
 The rules are those of the view line. The block is llm-only: the

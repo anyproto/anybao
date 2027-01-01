@@ -118,26 +118,22 @@ default. They hide the user's values through ordinary actions:
 
 | Action on a nested structure | What happens (nothing is erased; it stops being shown) | Evidence |
 |---|---|---|
-| Un-nest or move a child collection (one write on the collection) | Every member silently leaves the parent; the parent's values stay stored but are shown nowhere and refuse writes. They return only if the child is nested back. | Tester report PRO-2725 ("data-loss because of moving out of parent"); the designed behaviour of the any-ui spec ("no move asks first"); reproduced on our rig |
-| Move a child under another parent | Old hidden values of an earlier stay under that parent resurface | PRO-2725, second half |
+| Un-nest or move a child collection (one write on the collection) | Every member silently leaves the parent; the parent's values stay stored but are shown nowhere and refuse writes. They return only if the child is nested back. | The designed behaviour of the any-ui spec ("no move asks first"); reproduced on a rig |
+| Move a child under another parent | Old hidden values of an earlier stay under that parent resurface | Tester report |
 | Delete a parent | Members keep a dead id; the parent's values are hidden for good | Rig probe |
 | Delete a middle or child collection | Members also drop out of the collections above it | Rig probe |
 | `remove_from_collection(child)` through `any@v1`, as first probed | The object left the child AND every parent: it was in no list. Since fixed in `any@v1`: the call keeps the object in the parent (`keptIn`) | Rig repro; s37 3/3 after the fix |
-| Mixed direct and derived membership | About 200 pages carry parent and child inconsistently | PRO-2748 |
+| Mixed direct and derived membership | About 200 pages carry parent and child inconsistently | Tester report |
 
 In the flat model the only actions that hide a value are on the owner
 of that value: un-assigning that collection from that object, or
 deleting the collection or the property. No action on one collection
 changes membership of another. The cost of flat is drift: nothing
 refuses an Enterprise object that is not a Client, so bao keeps the
-pair coherent. Sources: `reports/nesting-semantics.md` (the probe,
-action by action), `reports/variant-atomic.md` (the repro and the
-head-to-head runs), `reports/team-debate.md` §1–§3 (the reports, the
-owner's position "flat collections + atomic collections … nothing
-nests", and the case for nesting).
+pair coherent.
 
 **Checked on a model.** A Quint model of both designs
-(`docs/organizing-model/`, report `reports/formal-model.md`; 3 objects,
+(`docs/organizing-model/`; 3 objects,
 6 collections, 5 properties, every sequence of up to 4 actions, TLC
 exhaustive):
 
@@ -205,9 +201,6 @@ change needs no second yes.
   filtered or sorted goes in a collection. An object can be in both.
 - A value that names pages the space already has (a chapter) is a
   `relation` to those pages, never options "1", "2".
-- Evidence for the two rules above: without them bao made a Chapters
-  collection with a "Number" property in 3 of 4 runs and a choice
-  with options "1"…"5" in 2 of 3 (`reports/persona-know.md`).
 - Placing an object sets the tree up when the space has none. Bao does
   not ask first and says where it put the object.
 
@@ -245,9 +238,7 @@ change needs no second yes.
 7. What the user asks for goes to the space in view. An app that
    lives in the home space is no reason to build the user's other
    collections there; a space the user names is found by name and
-   written there. (In a journey run bao followed the Contacts app
-   into the home space and built Projects and Invoices beside it:
-   `reports/journeys-diagnosis.md`.)
+   written there.
 
 ## 4. Naming
 
@@ -416,8 +407,7 @@ How:
 
 ### 7.6 Shared spaces
 
-Tested with two real accounts in one space
-(`reports/shared-space.md`). What held: both accounts resolve the
+Tested with two accounts in one space. What held: both accounts resolve the
 same page id and read and write the same page, and a rule one member
 wrote made the other member's bao ask first. What broke is why these
 rules exist.
@@ -442,8 +432,7 @@ of a "Do not" line, or an owner of the space, removes it.
 
 The predecessor had this feature as **Space Context**: one object
 named `Main` of a type `space_context`, embedded in the system prompt,
-taught by a skill `_space_context.md`
-(`reports/archaeology.md` has the sources and the old text). It died
+taught by a skill `_space_context.md`. It died
 in two ways. Where it was filled, it became an inventory within a day
 (tallies, named objects, states) and went stale. Where nobody asked,
 it stayed empty: the bootstrap that created `Main` was not ported, so
@@ -486,7 +475,7 @@ is the code term for a custom one (ADR-008 §6, ADR-027 §5).
 | **Restraint.** No mini app when a plain answer, a query or the collection's own view does the job. | A mini app is code to maintain and one more thing in the sidebar. A sorted list is what a collection view is. |
 | **Handles.** A mini app names collections and properties by handle. Before a rename, merge or delete, bao lists the mini apps that use the definition, puts them in the plan and fixes them in the same run. | Nothing else guards the dependency: the server lets the definition go and the mini app shows an empty screen. A rename keeps the xKey, but the names inside the mini app go stale. |
 | **Recorded.** When the space has a Main Context page, each custom mini app has one line under "Where things go": what it shows, over which collection. No page is created just for a mini app. | The page is how the next conversation, and the next member's bao, learns that the dependency exists. |
-| **Honest limits.** Before building, bao says what the mini app cannot do and offers the collection's own view when that does the job. | A blind comparison preferred the baseline on mini apps; over-promising was one cause. |
+| **Honest limits.** Before building, bao says what the mini app cannot do and offers the collection's own view when that does the job. | A mini app that promises too much costs the user's trust. |
 | **App definitions are left alone.** Bao files objects into an app's collections and creates objects of its types in the shape the app declares; it does not add a property to them, rename, re-parent, reshape or delete them, and a tidy-up skips them. | The app's code relies on them. |
 
 `miniapp`, `bin` and `template` are built-in collections with a

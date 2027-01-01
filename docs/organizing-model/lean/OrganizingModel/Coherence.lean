@@ -5,7 +5,7 @@ No bound on the number of objects, collections or recorded pairs: `O` and
 `C` are arbitrary types, the recorded pairs are an arbitrary relation.
 Core Lean 4 only (no Mathlib).
 
-Server facts encoded (reports/nesting-semantics.md, organizing.qnt):
+Server facts encoded (organizing.qnt):
 a filing is a pair (object, collection); deleting a collection keeps the
 filings stored but the collection no longer counts (`alive`); a deleted
 collection cannot be restored, a new one has a fresh id (no filings, no

@@ -1,9 +1,7 @@
 # The organizing model
 
 Quint models and Lean proofs behind `docs/organizing-principles.md`
-§2.3 and §7.6 and `docs/organizing-concept.md` P4, P6, P8 (ADR-039 D2,
-D4). Summaries: `reports/formal-model.md` (round 1),
-`reports/formal-model-2.md` (round 2).
+§2.3 and §7.6 (ADR-039 D2, D4).
 
 - `organizing.qnt`: objects, collections, properties, values; nested
   against flat + atomic (modules `nested`, `flat`, `reports`,
@@ -25,8 +23,8 @@ Run, from the repo root (the dev shell has `quint`):
     nix develop -c sh -c "cd docs/organizing-model && python3 run_all.py && python3 run_context.py"
 
 Bounds of `run_all.py`: every sequence of up to 4 actions, TLC
-exhaustive. The server facts the model encodes were observed on a rig:
-`reports/nesting-semantics.md`.
+exhaustive. The server facts the model encodes were observed on a rig
+and are listed at the top of `organizing.qnt`.
 
 Run one check at a time. `quint verify` starts an Apalache server on
 port 8822, so two checks at once collide (a second port can be given

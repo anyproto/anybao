@@ -1116,7 +1116,7 @@ def _page(w):
 
 
 def test_a_long_page_never_loses_its_do_not_section():
-    # red team F1: twenty ordinary convention lines (2,096 characters)
+    # twenty ordinary convention lines (2,096 characters)
     # pushed the owner's rule, in the last section, out of the block
     rule = ("Never delete or bin anything that is in Archive: these are legal records "
             "we must keep for 10 years (owner rule).")

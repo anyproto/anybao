@@ -137,8 +137,7 @@ during a run is safe); rows written
 before the sidecar existed cannot be rechecked and have to be rerun.
 
 **Per principle.** `report --principles` adds a table of green runs per
-principle (P1–P7, mapping in `organizer_eval.py: PRINCIPLES`, from
-`docs/organizing-concept.md`); `--merge NEW=a,b` shows several labels
+principle (P1–P7, mapping in `organizer_eval.py: PRINCIPLES`); `--merge NEW=a,b` shows several labels
 as one.
 
 Check tags:
@@ -248,7 +247,7 @@ each with its own seeds; they run with the same harness
 | file | scenarios | what it covers | fixtures it uses |
 |---|---|---|---|
 | `persona_life.jsonl` | pl01–pl24 | home and private life: household, plants, trips, health, a vinyl collection, Russian and German users | `household`, `plants`, `trips`, `health`, `vinyl` |
-| `persona_know.jsonl` | pk01–pk21 | knowledge work: a PhD paper list, a novel in the page tree (Folders), a teacher's classes, a team space with a language rule, a knowledge base (also messy, German, 40 loose pages) | `phd`, `novel`, `school`, `team`, `kb`, `kb_messy`, `kb_de`, `kb40` |
+| `persona_know.jsonl` | pk01–pk21 | knowledge work: a PhD paper list, a novel in the page tree (the Outline), a teacher's classes, a team space with a language rule, a knowledge base (also messy, German, 40 loose pages) | `phd`, `novel`, `school`, `team`, `kb`, `kb_messy`, `kb_de`, `kb40` |
 | `persona_work.jsonl` | pw01–pw22 | small business and team work | `custom` (the whole seed is written in the scenario row: `collections`, `types`, `objects`, `context`) |
 | `probe_types.jsonl`, `organizer_probes.jsonl` | 3 + 3 | short probes: when a type, when to ask | `empty` |
 
@@ -257,9 +256,7 @@ What these files add to a scenario row: `space_name` / `other_name`
 from a crashed run is deleted first), a turn `{"new_conversation":
 true}` (the chat and the turn log are wiped, bao's memory and the space
 are kept, then the hello exchange again), and object facts about the
-page tree (`tree_parent`, `folder`, `tree_pos`). Results of the persona
-baselines and candidates: `shared/results/report-personas.md` of the
-eval round (not in the repo).
+page tree (`tree_parent`, `folder`, `tree_pos`).
 
 ## Isolation and known weaknesses
 

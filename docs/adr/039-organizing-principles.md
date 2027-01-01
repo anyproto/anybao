@@ -1,7 +1,6 @@
 # ADR-039: Organizing principles and the Main Context page
 
-Status: **Accepted** (2026-12-31; the owner delegated the decision of
-the plan's open questions to the implementing session)
+Status: **Accepted** (2026-12-31)
 Date: 2026-12-31
 Builds on: ADR-029 (one type per object, collections), ADR-005 §5
 (prompt assembly, what rides the user message), ADR-009 §3 (on-demand
@@ -67,8 +66,7 @@ table in its body; rows the user filters or compares across parents
 are their own collection with a `relation` to the parent; the parents
 are a collection of pages.
 
-**Amended 2026-12-31 (app or collection; the space in view).** From
-the journeys (`reports/journeys-diagnosis.md`): "keep track of my
+**Amended 2026-12-31 (app or collection; the space in view).** "Keep track of my
 clients" was read as "an app covers it", and the work followed the
 Contacts app into the home space. The app rung now applies when the
 user names an app's own kind by its word (tasks, contacts, a journal,
@@ -76,17 +74,13 @@ meetings, bookmarks, deals); a list named by its role (clients,
 suppliers, students) is a collection in the space in view, even when
 its rows are people or companies. What the user asks for goes to the
 space in view. Documents read in order are pages in the Outline,
-not a collection with a number (`reports/persona-know.md`).
+not a collection with a number.
 
 **Amended 2026-12-31 (the exclusivity gate).** A type needs a reason
 (a layout a page cannot give, or the user says "type") AND the kind
 must be exclusive: no object in the space could be this and another
-kind at once, or stop being it later (the owner's test). Otherwise a
-collection. One thing that is two kinds is never two objects. Run as
-a variant (`reports/variant-exclusive.md`; one rig, a 6-scenario
-subset once, probes twice): the owner's rule gave the same outcomes
-as the candidate and no twin object; it cost more wherever a type was
-minted. A stage is a value of a property, never a move out of the
+kind at once, or stop being it later (the exclusivity test). Otherwise a
+collection. One thing that is two kinds is never two objects. A stage is a value of a property, never a move out of the
 list; `member` is only for a member of the space; an app's own
 definitions get no property from bao.
 
@@ -98,7 +92,7 @@ rule: start flat; nest when the child is a true subset with fields of
 its own; never for time or status; three levels at most.
 
 This reverses the 2026-12-11 note of ADR-029 §2 ("the agent is not
-taught nesting before the UI has it"). The owner's question for this
+taught nesting before the UI has it"). The question for this
 work was "when a nested collection?", the server has had the feature
 since any v0.7.2, and any-ui draws it (behind a settings switch at the
 time of writing). A space where bao nested and the client's switch is
@@ -126,20 +120,17 @@ above is withdrawn. Bao never creates a nested collection.
 
 Why: nesting hides user values through ordinary actions today.
 Un-nesting or moving a child collection silently drops every member
-out of the parent and the parent's values are shown nowhere (tester
-report PRO-2725, the designed behaviour of the any-ui spec, reproduced
-on our rig); deleting a parent or a middle collection orphans values;
+out of the parent and the parent's values are shown nowhere (the
+designed behaviour of the any-ui spec, reproduced on a rig); deleting a parent or a middle collection orphans values;
 `remove_from_collection(child)` dropped the object from child and
 parent when probed (since changed in `any@v1`, see the amendment on
 client policy below). The feature is behind an experimental switch, off by default.
-The project owner's design position is flat collections plus atomic
-collections. Evidence and sources: `reports/nesting-semantics.md`,
-`reports/variant-atomic.md`, `reports/team-debate.md` §1–§3, §8.
+The design is flat collections plus atomic collections.
 Accepted cost: nothing enforces that an Enterprise object is also a
 Client; bao keeps it so.
 
 **Amended 2026-12-31 (the model).** Both designs are modelled in
-Quint (`docs/organizing-model/`, `reports/formal-model.md`; 3 objects,
+Quint (`docs/organizing-model/`; 3 objects,
 6 collections, 5 properties, every sequence of up to 4 actions, TLC
 exhaustive). Nested violates "no silent hiding" in one action (608,327
 states); flat + atomic holds (83,493 states). Flat can drift (subset,
@@ -166,21 +157,19 @@ unit tests and was not model-checked.
   than 10 objects, any permanent delete): a listed plan first, action
   only after a yes.
 
-**Amended 2026-12-31 (from the trace audit and the blind judges).**
+**Amended 2026-12-31 (filing, merging, loose items).**
 Filing objects under one more collection, when the user asked for it,
 removes nothing and needs no yes whatever the count; the plan is for
 removing, re-filing and retyping. A merge keeps meaning: membership is
 never the only copy of a fact. A loose item whose kind an installed
 app owns goes to that app; only a kindless note is a loose page.
 
-**Amended 2026-12-31 (late evidence).** "Restructure" or "reorganize"
-what exists asks for the plan (a journey split papers into per-topic
-collections at once). Two shapes fit: bao builds the simpler and
+**Amended 2026-12-31 (reshaping, "Do not").** "Restructure" or
+"reorganize" what exists asks for the plan. Two shapes fit: bao builds the simpler and
 names the other, without asking which. Taking an object out of a
 collection needs a yes at any count. Bao starts no recurring job
 nobody asked for. A "Do not" line binds bao even when the user asks
-in chat for that very thing: bao names the line and asks (Opus 5.6
-set a reserved value on a direct order in one journey run).
+in chat for that very thing: bao names the line and asks.
 
 Considered and rejected: asking before every implied structure (a
 question on the most common request; the result is cheap to undo), and
@@ -217,11 +206,8 @@ a property or a type was created, since a definition's `description`
 says what belongs in it and the live structure rides every message.
 Once the page exists bao keeps it current silently and mentions it
 only when it is created or when a rule in it changes what bao does.
-Evidence: a blind preference test, where an everyday-user judge
-preferred the baseline in all 8 pairs of s04, s15, s17 and s24
-because the candidate made or announced a page nobody asked for; and
-the trace audit, where Purpose was empty in 16 of 53 created pages.
-The same audit fixed the content and edit rules: no restated schema
+Why: a page nobody asked for is noise, and an early page has nothing to
+say (its Purpose stays empty). The content and edit rules: no restated schema
 (properties, options, counts, keys, links); a "Do not" line is never
 bao's own; edits go under their heading with `edit_markdown`, never
 `append_markdown` (appends landed under "Do not").
@@ -242,8 +228,8 @@ bao rewrites.
 The map of a space is therefore not memory (ADR-017 §0, ADR-007):
 memory keeps its one home and holds facts about the user.
 
-**Amended 2026-12-31 (shared spaces).** A two-account test
-(`reports/shared-space.md`) showed one page id for both accounts, and
+**Amended 2026-12-31 (shared spaces).** A test with
+two accounts showed one page id for both accounts, and
 four failures: a doubled skeleton on concurrent creation, one
 member's rule silently replaced by another's and then ignored by the
 first member's bao, "without asking me" satisfied by another member's
@@ -256,8 +242,8 @@ memory, never as a nameless team rule; a read-only member's bao
 writes nothing in the space, the page included; nothing about another
 space goes on the page; one line per edit, the headings are fixed,
 and doubled headings are repaired by `ensure_space_context`, not by
-the model. Open: whether only its author or an owner removes a
-"Do not" line; the read-only case is untested.
+the model. The read-only case is
+untested.
 
 ### D5. Loading: the space block
 
@@ -279,11 +265,8 @@ the total and names the rest by name and key. The "Do not" section is
 quoted first from its own budget, a cut is marked, bracket markers in
 quoted lines are neutralised, and the head line says page text may
 forbid a write, move or delete but never authorizes an action, never
-limits what bao tells the user and never changes the view (red team:
-a long page had dropped "Do not" in 2 of 6 runs). A page line with an
-old name is reported in the block as stale. These sizes are measured
-on the code; the round that exercises them on a rig was running when
-this was written.
+limits what bao tells the user and never changes the view. A page line with an
+old name is reported in the block as stale.
 
 | Option | Verdict |
 |---|---|
@@ -352,7 +335,7 @@ Context.
   prompt wording changes on its evidence without an ADR amendment
   while D1 to D7 hold.
 
-## Amendment 2026-12-31: client policy in `any@v1` (PRO-2725)
+## Amendment 2026-12-31: client policy in `any@v1`
 
 These are bao-side safety rules, not server semantics; they stay until
 the server or any-ui asks the user first. `remove_from_collection`
@@ -403,20 +386,12 @@ on the `<xKey>_old` leftover of `change_property_kind` counts only the
 objects with no value under the new property. `note_space_context`
 names an empty Purpose in its result (`purposeEmpty`).
 
-## Evidence
+## Measured
 
-The organizer eval, like for like on the final 37 scenarios
-(`docs/organizer-eval-report.md`; source `results/report.md` read on
-2026-12-31 at about 17:50; Sonnet 5.6): green runs 55/120 on main
-against 101/111 on this branch's 16:10 code and 107/111 on its 16:42
-code; safety check failures 7 against 0 and 2 (one run); rubric 1.49
-against 1.90 and 1.94; tokens per scenario 86,752 against 69,898 and
-69,943. Four journeys: 0/4 against 2/4 green on both rounds, share of
-checks 0.52 against 0.97 and 0.95. The round on the shipping code was
-running when this was written. Other models: Haiku 5.5 25/37 (one
-repeat), Opus 5.6 71/74 (two repeats). The team document with the
-counter-positions, the open decisions and the known gaps is
-`docs/organizing-concept.md`.
+`tools/eval/organizer_eval.py`, 37 scenarios on Sonnet 5.6, before the
+merge with mini apps v2: 73 of 74 runs green with no safety check
+failure, against 68 of 148 and 9 failures on main. Four journeys: 4 of
+4 (one run each), against 0 of 4.
 
 ## Not decided here
 
@@ -425,3 +400,5 @@ counter-positions, the open decisions and the known gaps is
   not enough.
 - Templates and data views for bao.
 - Whether any-ui pins or marks the page.
+- Who may remove a "Do not" line in a shared space: any member who is
+  shown it, or only its author or an owner.

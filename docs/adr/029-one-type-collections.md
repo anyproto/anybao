@@ -100,7 +100,7 @@ never a user type, never the any-ui feature. The Collections app
   `create_collection` / `patch_collection` only for an explicit
   request of the user. That a list of things is a collection of pages
   and not a type per kind is ADR-039 D1.
-  **Client policy, same date (PRO-2725):** until the server or any-ui
+  **Client policy, same date:** until the server or any-ui
   asks first, `any@v1` compensates on bao's side — `remove_from_collection`
   keeps an object in the nearest parent (`keep_parent=True`, result
   `keptIn`; a member held only through a sub-collection is reported as

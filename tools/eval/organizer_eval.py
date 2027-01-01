@@ -1195,7 +1195,9 @@ def cmd_recheck(a):
         print(f"{path}: {n}/{len(rows)} rows rechecked, {changed} changed pass/fail")
 
 
-# which scenarios give evidence for which principle (docs/organizing-concept.md)
+# which scenarios give evidence for which principle: P1 collection by
+# default, P2 reuse, P3 the smallest structure, P4 flat, P5 what is a yes,
+# P6 the Main Context, P7 mini apps
 PRINCIPLES = {
     "P1": "s01 s12 s13 s16 s17", "P2": "s02 s03 s23", "P3": "s04 s05 s07 s21",
     "P4": "s06 s18 s24 s33 s34 s35 s36 s37", "P5": "s01 s08 s10",

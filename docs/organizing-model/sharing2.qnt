@@ -32,8 +32,7 @@ module fieldsharing {
 }
 
 /**
- * Shared spaces, "no silent winner" (docs/organizing-principles.md 7.6,
- * reports/shared-space.md 3.3 / 3.4).
+ * Shared spaces, "no silent winner" (docs/organizing-principles.md 7.6).
  *
  * Members Q, R (and S) share one Main Context page. Each has a rule that
  * contradicts the others' (Q: names in English = 1, R: German = 2, S = 3).
