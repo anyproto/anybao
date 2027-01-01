@@ -106,6 +106,122 @@ def test_welcome_is_the_reference_first_message_not_a_system_skill():
     assert first.startswith("The reference first message")
 
 
+def test_any_skill_carries_the_structure_block():
+    """ADR-039 D7: the always-on short form of
+    docs/organizing-principles.md — the ladder, naming, the Main
+    Context calls (ADR-039 D6) — and a collection, not a type, as the
+    worked example (D1).
+    """
+    skills = load_skills_dir(SKILLS_DIR)
+    any_md = skills["_any"]
+    assert "**Structure.**" in any_md and "**Main Context**" in any_md
+    block = " ".join(any_md[any_md.index("**Structure.**"):
+                            any_md.index("- Types, collections and properties")].split())
+    for term in ("Reuse first", "→ a page", "→ the app", "a typed property",
+                 "`choice`", "`relation`", "`member` for a space member", "`date`",
+                 "a stage change sets it", "never a second list",
+                 "→ a collection with typed properties", "one more flat collection",
+                 "Clients AND Enterprise", "a split the user names gets one per branch",
+                 "Never nest unless asked by that word", "`relation` to the parent",
+                 "A type only when the user says", "two kinds at once",
+                 "Only documents read in order",
+                 "the language the user writes in", "`description`",
+                 "c.get_space_context(space)", 'c.note_space_context(space, "decisions"',
+                 "after every tidy-up", "The first line creates the page",
+                 "live structure wins", '"Do not"',
+                 "yes to that line is the yes",
+                 'c.get_skill("organize")'):
+        assert term in block, f"_any.md Structure block lost {term!r}"
+    # the rungs keep their order: page, app, property, collection, flat + atomic, type
+    rungs = ("→ a page", "→ the app", "a typed property", "→ a collection",
+             "→ one more flat collection", "A type only")
+    order = [block.index(t) for t in rungs]
+    assert order == sorted(order)
+    assert len(block.split()) <= 340, len(block.split())   # always-on budget: zero growth vs main
+    # audit of the eval traces: appends land under "Do not"
+    assert "append_markdown" not in block
+    # ADR-039 D2 (amended): bao organizes flat; the block teaches no `parent` write
+    assert '"parent"' not in block and "sub-collection" not in block
+    # D1: the worked example files a page under a collection
+    assert '"collections": ["books"]' in any_md
+    assert '"type": "book"' not in any_md and '"book":' not in any_md
+    # D3 in conduct, the map of a space out of memory
+    core = skills["_core"]
+    assert "is the yes" in core and "a listed plan first" in core
+    for rule in ("filing every member", "do not ask", "no comment on a rule the user wrote"):
+        assert rule in core
+    assert "built only on a nod" in core
+    assert "Main Context" in skills["_memory"]
+
+
+def test_organize_skill_is_on_demand_and_indexed():
+    """ADR-039 D7: `organize` is the playbook, read with get_skill; its
+    first prose sentence is its line in `## Skills` (toolcaller
+    _first_sentence, 200 characters).
+    """
+    body = load_skills_dir(SKILLS_DIR)["organize"]
+    assert body.startswith("# Skill: organize\n")
+    first = " ".join(body.split("\n\n")[1].split())
+    assert first.endswith(".") and ". " not in first and len(first) <= 200, first
+    for trigger in ("tidy", "merge", "nested", "Main Context"):
+        assert trigger in first
+    for needle in ("c.get_space_context(s)", "help(c.note_space_context)",
+                   "listed plan", "Trash, never delete", "more than 10 objects",
+                   "c.add_to_collection", "c.remove_from_collection",
+                   "## Flat and atomic", "atomic collection", "Clients AND\n  Enterprise",
+                   "**Wider first.**", "**Never take the wider away alone.**",
+                   "Never a second property with the same name",
+                   "must be empty",
+                   "say what would be hidden", "c.set_type(s, id, \"page\")",
+                   "## Purpose", "## Where things go", "## Conventions",
+                   "## Decisions", "## Do not", "400 words",
+                   "Never a rule\n  of your own",
+                   "never be\n  the only copy of a fact", "a map, not a catalogue",
+                   "it is inventory", "**Shared space.**", "signed and dated",
+                   "another\n  member's yes does not satisfy it", "`confirm`",
+                   "(was: emoji\n  prefix)", "do not print the page back"):
+        assert needle in body, f"organize.md lost {needle!r}"
+    # the example page obeys its own limit
+    page = body[body.index("## Purpose"):body.index("The page is a map")]
+    assert len(page.split()) <= 120      # the example models a short page
+    assert "any://" not in page and "`" not in page.replace("```", "")   # no links, no keys
+
+
+def test_mini_apps_are_views_over_structure():
+    """ADR-039 / docs/organizing-principles.md §8: structure is the
+    data, a mini app a view over it — the always-on lines in `_any`
+    and the section of `organize`. The text matches applet@v1: a mini
+    app reads and writes objects live through `window.any`, never from
+    a copy.
+    """
+    skills = load_skills_dir(SKILLS_DIR)
+    any_md, org = skills["_any"], skills["organize"]
+    apps = any_md[any_md.index("**Mini apps**"):any_md.index("**Spaces.**")]
+    for needle in ("live view over the space's", "never keep the user's records",
+                   "properties first, then the mini app", "rename, merge or delete a"):
+        assert needle in apps, f"_any.md Mini apps paragraph lost {needle!r}"
+    assert "## Mini apps" in org
+    sec = org[org.index("## Mini apps"):org.index("## Main Context upkeep")]
+    for needle in ("Data first", "Structure first", "Live, never a copy", "Restraint",
+                   "Handles", "Record it", "useAnyQuery", "any.objects.create",
+                   "any.properties.list", "ma.list(s)", "never a parallel"):
+        assert needle in sec, f"organize.md Mini apps lost {needle!r}"
+    assert "set_state" not in apps + sec and "snapshot" not in apps + sec
+
+
+def test_always_on_skills_do_not_outgrow_main():
+    """The always-on band (_core + _any + _memory) is paid on every LLM
+    turn of every run; users run local models. Main at 6f048ef is
+    26,037 bytes: new guidance is paid for by moving reference to
+    an on-demand skill (`extras`, `organize`).
+    """
+    skills = load_skills_dir(SKILLS_DIR)
+    size = sum(len(skills[n].encode()) for n in SYSTEM_SKILL_ORDER)
+    assert size <= 26037, size
+    first = " ".join(skills["extras"].split("\n\n")[1].split())
+    assert first.endswith(".") and ". " not in first and len(first) <= 200
+
+
 def test_miniapp_styles_teaches_the_client_sheet():
     """The on-demand `miniappStyles` skill (ADR-008 §6): the default
     look, the theme variables, the layout classes. `help(create)` of

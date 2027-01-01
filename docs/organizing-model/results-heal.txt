@@ -1,0 +1,164 @@
+# heal.qnt, run 2026-12-31. heal = 2 devices, 2 headings, 2 lines; heal3 = 3 devices, 1 heading, 2 lines.
+# initImpl = the rule as implemented; initFirst = first copy stays, later copies deleted only when empty;
+# initFirstAll = first copy stays, every later copy deleted (proposed).
+# "holds" = TLC explored every reachable state. A violated check stops at the first violation.
+heal  initImpl     linesKept       holds     [TLC exhaustive: 23633 states generated, 1140 distinct states found, 0 states left on queue.]
+heal  initImpl     neverZero       VIOLATED  [TLC: 9868 states generated, 735 distinct states found, 284 states left on queue.]
+  shortest trace found by simulation (H<heading>.<copy>; line<writer>(H<heading>); a line with no heading copy before it in its section has lost its heading):
+    0. dev1: (blank) | dev2: (blank)  || all synced: (blank)
+    1. dev1: (blank) [seed read] | dev2: (blank)  || all synced: (blank)
+    2. dev1: H1.1 H2.1 | dev2: (blank)  || all synced: H1.1 H2.1
+    3. dev1: H1.1 H2.1 | dev2: (blank) [seed read]  || all synced: H1.1 H2.1
+    4. dev1: H1.1 H2.1 | dev2: H1.2 H2.2  || all synced: H1.1 H1.2 H2.1 H2.2
+    5. dev1: H1.1 H1.2 H2.1 H2.2 | dev2: H1.1 H1.2 H2.1 H2.2  || all synced: H1.1 H1.2 H2.1 H2.2
+    6. dev1: H1.1 H2.1 | dev2: H1.1 H1.2 H2.1 H2.2  || all synced: H1.1 H2.1
+    7. dev1: H1.1 H2.1 | dev2: H1.1 H1.2 line2(H1) H2.1 H2.2  || all synced: H1.1 line2(H1) H2.1
+    8. dev1: H1.1 H2.1 | dev2: H1.2 line2(H1) H2.1  || all synced: line2(H1) H2.1
+heal  initImpl     lineInSection   VIOLATED  [TLC: 5923 states generated, 507 distinct states found, 209 states left on queue.]
+  shortest trace found by simulation (H<heading>.<copy>; line<writer>(H<heading>); a line with no heading copy before it in its section has lost its heading):
+    0. dev1: (blank) | dev2: (blank)  || all synced: (blank)
+    1. dev1: (blank) | dev2: (blank) [seed read]  || all synced: (blank)
+    2. dev1: (blank) | dev2: H1.2 H2.2  || all synced: H1.2 H2.2
+    3. dev1: (blank) [seed read] | dev2: H1.2 H2.2  || all synced: H1.2 H2.2
+    4. dev1: H1.1 H2.1 | dev2: H1.2 H2.2  || all synced: H1.1 H1.2 H2.1 H2.2
+    5. dev1: H1.1 H2.1 | dev2: H1.2 H2.2 line2(H2)  || all synced: H1.1 H1.2 H2.1 H2.2 line2(H2)
+    6. dev1: H1.1 H1.2 H2.1 H2.2 line2(H2) | dev2: H1.1 H1.2 H2.1 H2.2 line2(H2)  || all synced: H1.1 H1.2 H2.1 H2.2 line2(H2)
+    7. dev1: H1.1 H1.2 H2.1 line1(H2) H2.2 line2(H2) | dev2: H1.1 H1.2 H2.1 H2.2 line2(H2)  || all synced: H1.1 H1.2 H2.1 line1(H2) H2.2 line2(H2)
+    8. dev1: H1.1 H1.2 H2.1 line1(H2) H2.2 line2(H2) | dev2: H1.1 H2.2 line2(H2)  || all synced: H1.1 line1(H2) H2.2 line2(H2)
+heal  initImpl     healIdempotent  holds     [TLC exhaustive: 23633 states generated, 1140 distinct states found, 0 states left on queue.]
+heal  initImpl     endSafe         VIOLATED  [TLC: 8524 states generated, 634 distinct states found, 201 states left on queue.]
+  shortest trace found by simulation (H<heading>.<copy>; line<writer>(H<heading>); a line with no heading copy before it in its section has lost its heading):
+    0. dev1: (blank) | dev2: (blank)  || all synced: (blank)
+    1. dev1: (blank) | dev2: (blank) [seed read]  || all synced: (blank)
+    2. dev1: (blank) | dev2: H1.2 H2.2  || all synced: H1.2 H2.2
+    3. dev1: (blank) [seed read] | dev2: H1.2 H2.2  || all synced: H1.2 H2.2
+    4. dev1: H1.1 H2.1 | dev2: H1.2 H2.2  || all synced: H1.1 H1.2 H2.1 H2.2
+    5. dev1: H1.1 H2.1 | dev2: H1.2 H2.2 line2(H2)  || all synced: H1.1 H1.2 H2.1 H2.2 line2(H2)
+    6. dev1: H1.1 H1.2 H2.1 H2.2 line2(H2) | dev2: H1.1 H1.2 H2.1 H2.2 line2(H2)  || all synced: H1.1 H1.2 H2.1 H2.2 line2(H2)
+    7. dev1: H1.1 H1.2 H2.1 line1(H2) H2.2 line2(H2) | dev2: H1.1 H1.2 H2.1 H2.2 line2(H2)  || all synced: H1.1 H1.2 H2.1 line1(H2) H2.2 line2(H2)
+    8. dev1: H1.1 H1.2 H2.1 line1(H2) H2.2 line2(H2) | dev2: H1.1 H2.2 line2(H2)  || all synced: H1.1 line1(H2) H2.2 line2(H2)
+heal  initImpl     noEmptyDouble   holds     [TLC exhaustive: 23633 states generated, 1140 distinct states found, 0 states left on queue.]
+heal  initImpl     noDouble        VIOLATED  [TLC: 9074 states generated, 702 distinct states found, 324 states left on queue.]
+  shortest trace found by simulation (H<heading>.<copy>; line<writer>(H<heading>); a line with no heading copy before it in its section has lost its heading):
+    0. dev1: (blank) | dev2: (blank)  || all synced: (blank)
+    1. dev1: (blank) [seed read] | dev2: (blank)  || all synced: (blank)
+    2. dev1: H1.1 H2.1 | dev2: (blank)  || all synced: H1.1 H2.1
+    3. dev1: H1.1 H2.1 line1(H2) | dev2: (blank)  || all synced: H1.1 H2.1 line1(H2)
+    4. dev1: H1.1 H2.1 line1(H2) line1(H2) | dev2: (blank)  || all synced: H1.1 H2.1 line1(H2) line1(H2)
+    5. dev1: H1.1 H2.1 line1(H2) line1(H2) | dev2: (blank) [seed read]  || all synced: H1.1 H2.1 line1(H2) line1(H2)
+    6. dev1: H1.1 H2.1 line1(H2) line1(H2) | dev2: H1.2 H2.2  || all synced: H1.1 H1.2 H2.1 line1(H2) H2.2 line1(H2)
+    7. dev1: H1.1 H1.2 H2.1 line1(H2) H2.2 line1(H2) | dev2: H1.1 H1.2 H2.1 line1(H2) H2.2 line1(H2)  || all synced: H1.1 H1.2 H2.1 line1(H2) H2.2 line1(H2)
+    8. dev1: H1.1 H2.1 line1(H2) H2.2 line1(H2) | dev2: H1.1 H1.2 H2.1 line1(H2) H2.2 line1(H2)  || all synced: H1.1 H2.1 line1(H2) H2.2 line1(H2)
+    9. dev1: H1.1 H2.1 line1(H2) H2.2 line1(H2) | dev2: H1.1 H2.1 line1(H2) H2.2 line1(H2)  || all synced: H1.1 H2.1 line1(H2) H2.2 line1(H2)
+heal  initFirst    linesKept       holds     [TLC exhaustive: 22417 states generated, 1046 distinct states found, 0 states left on queue.]
+heal  initFirst    neverZero       holds     [TLC exhaustive: 22417 states generated, 1046 distinct states found, 0 states left on queue.]
+heal  initFirst    lineInSection   holds     [TLC exhaustive: 22417 states generated, 1046 distinct states found, 0 states left on queue.]
+heal  initFirst    healIdempotent  holds     [TLC exhaustive: 22417 states generated, 1046 distinct states found, 0 states left on queue.]
+heal  initFirst    endSafe         holds     [TLC exhaustive: 22417 states generated, 1046 distinct states found, 0 states left on queue.]
+heal  initFirst    noEmptyDouble   VIOLATED  [TLC: 4072 states generated, 353 distinct states found, 142 states left on queue.]
+  shortest trace found by simulation (H<heading>.<copy>; line<writer>(H<heading>); a line with no heading copy before it in its section has lost its heading):
+    0. dev1: (blank) | dev2: (blank)  || all synced: (blank)
+    1. dev1: (blank) | dev2: (blank) [seed read]  || all synced: (blank)
+    2. dev1: (blank) [seed read] | dev2: (blank) [seed read]  || all synced: (blank)
+    3. dev1: (blank) [seed read] | dev2: H1.2 H2.2  || all synced: H1.2 H2.2
+    4. dev1: (blank) [seed read] | dev2: H1.2 H2.2 line2(H2)  || all synced: H1.2 H2.2 line2(H2)
+    5. dev1: (blank) [seed read] | dev2: H1.2 line2(H1) H2.2 line2(H2)  || all synced: H1.2 line2(H1) H2.2 line2(H2)
+    6. dev1: H1.1 H2.1 | dev2: H1.2 line2(H1) H2.2 line2(H2)  || all synced: H1.1 H1.2 line2(H1) H2.1 H2.2 line2(H2)
+    7. dev1: H1.1 H1.2 line2(H1) H2.1 H2.2 line2(H2) | dev2: H1.1 H1.2 line2(H1) H2.1 H2.2 line2(H2)  || all synced: H1.1 H1.2 line2(H1) H2.1 H2.2 line2(H2)
+heal  initFirst    noDouble        VIOLATED  [TLC: 4216 states generated, 437 distinct states found, 201 states left on queue.]
+  shortest trace found by simulation (H<heading>.<copy>; line<writer>(H<heading>); a line with no heading copy before it in its section has lost its heading):
+    0. dev1: (blank) | dev2: (blank)  || all synced: (blank)
+    1. dev1: (blank) | dev2: (blank) [seed read]  || all synced: (blank)
+    2. dev1: (blank) [seed read] | dev2: (blank) [seed read]  || all synced: (blank)
+    3. dev1: (blank) [seed read] | dev2: H1.2 H2.2  || all synced: H1.2 H2.2
+    4. dev1: (blank) [seed read] | dev2: H1.2 H2.2 line2(H2)  || all synced: H1.2 H2.2 line2(H2)
+    5. dev1: (blank) [seed read] | dev2: H1.2 line2(H1) H2.2 line2(H2)  || all synced: H1.2 line2(H1) H2.2 line2(H2)
+    6. dev1: H1.1 H2.1 | dev2: H1.2 line2(H1) H2.2 line2(H2)  || all synced: H1.1 H1.2 line2(H1) H2.1 H2.2 line2(H2)
+    7. dev1: H1.1 H1.2 line2(H1) H2.1 H2.2 line2(H2) | dev2: H1.1 H1.2 line2(H1) H2.1 H2.2 line2(H2)  || all synced: H1.1 H1.2 line2(H1) H2.1 H2.2 line2(H2)
+heal  initFirstAll linesKept       holds     [TLC exhaustive: 20553 states generated, 896 distinct states found, 0 states left on queue.]
+heal  initFirstAll neverZero       holds     [TLC exhaustive: 20553 states generated, 896 distinct states found, 0 states left on queue.]
+heal  initFirstAll lineInSection   holds     [TLC exhaustive: 20553 states generated, 896 distinct states found, 0 states left on queue.]
+heal  initFirstAll healIdempotent  holds     [TLC exhaustive: 20553 states generated, 896 distinct states found, 0 states left on queue.]
+heal  initFirstAll endSafe         holds     [TLC exhaustive: 20553 states generated, 896 distinct states found, 0 states left on queue.]
+heal  initFirstAll noEmptyDouble   holds     [TLC exhaustive: 20553 states generated, 896 distinct states found, 0 states left on queue.]
+heal  initFirstAll noDouble        holds     [TLC exhaustive: 20553 states generated, 896 distinct states found, 0 states left on queue.]
+heal3 initImpl     linesKept       holds     [TLC exhaustive: 6397471 states generated, 92321 distinct states found, 0 states left on queue.]
+heal3 initImpl     neverZero       VIOLATED  [TLC: 109479 states generated, 4564 distinct states found, 2610 states left on queue.]
+  shortest trace found by simulation (H<heading>.<copy>; line<writer>(H<heading>); a line with no heading copy before it in its section has lost its heading):
+    0. dev1: (blank) | dev2: (blank) | dev3: (blank)  || all synced: (blank)
+    1. dev1: (blank) | dev2: (blank) [seed read] | dev3: (blank)  || all synced: (blank)
+    2. dev1: (blank) [seed read] | dev2: (blank) [seed read] | dev3: (blank)  || all synced: (blank)
+    3. dev1: H1.1 | dev2: (blank) [seed read] | dev3: (blank)  || all synced: H1.1
+    4. dev1: H1.1 | dev2: H1.2 | dev3: (blank)  || all synced: H1.1 H1.2
+    5. dev1: H1.1 H1.2 | dev2: H1.1 H1.2 | dev3: (blank)  || all synced: H1.1 H1.2
+    6. dev1: H1.1 H1.2 line1(H1) | dev2: H1.1 H1.2 | dev3: (blank)  || all synced: H1.1 H1.2 line1(H1)
+    7. dev1: H1.2 line1(H1) | dev2: H1.1 H1.2 | dev3: (blank)  || all synced: H1.2 line1(H1)
+    8. dev1: H1.2 line1(H1) | dev2: H1.1 | dev3: (blank)  || all synced: line1(H1)
+heal3 initImpl     lineInSection   VIOLATED  [TLC: 78659 states generated, 3481 distinct states found, 2190 states left on queue.]
+  shortest trace found by simulation (H<heading>.<copy>; line<writer>(H<heading>); a line with no heading copy before it in its section has lost its heading):
+    0. dev1: (blank) | dev2: (blank) | dev3: (blank)  || all synced: (blank)
+    1. dev1: (blank) [seed read] | dev2: (blank) | dev3: (blank)  || all synced: (blank)
+    2. dev1: (blank) [seed read] | dev2: (blank) | dev3: (blank) [seed read]  || all synced: (blank)
+    3. dev1: H1.1 | dev2: (blank) | dev3: (blank) [seed read]  || all synced: H1.1
+    4. dev1: H1.1 | dev2: (blank) | dev3: H1.3  || all synced: H1.1 H1.3
+    5. dev1: H1.1 | dev2: (blank) | dev3: H1.3 line3(H1)  || all synced: H1.1 H1.3 line3(H1)
+    6. dev1: H1.1 H1.3 line3(H1) | dev2: (blank) | dev3: H1.1 H1.3 line3(H1)  || all synced: H1.1 H1.3 line3(H1)
+    7. dev1: H1.1 H1.3 line3(H1) | dev2: (blank) | dev3: H1.1 line3(H1) H1.3 line3(H1)  || all synced: H1.1 line3(H1) H1.3 line3(H1)
+    8. dev1: H1.3 line3(H1) | dev2: (blank) | dev3: H1.1 line3(H1) H1.3 line3(H1)  || all synced: line3(H1) H1.3 line3(H1)
+heal3 initImpl     healIdempotent  holds     [TLC exhaustive: 6397471 states generated, 92321 distinct states found, 0 states left on queue.]
+heal3 initImpl     endSafe         VIOLATED  [TLC: 47808 states generated, 2342 distinct states found, 1487 states left on queue.]
+  shortest trace found by simulation (H<heading>.<copy>; line<writer>(H<heading>); a line with no heading copy before it in its section has lost its heading):
+    0. dev1: (blank) | dev2: (blank) | dev3: (blank)  || all synced: (blank)
+    1. dev1: (blank) [seed read] | dev2: (blank) | dev3: (blank)  || all synced: (blank)
+    2. dev1: (blank) [seed read] | dev2: (blank) | dev3: (blank) [seed read]  || all synced: (blank)
+    3. dev1: H1.1 | dev2: (blank) | dev3: (blank) [seed read]  || all synced: H1.1
+    4. dev1: H1.1 | dev2: (blank) | dev3: H1.3  || all synced: H1.1 H1.3
+    5. dev1: H1.1 | dev2: (blank) | dev3: H1.3 line3(H1)  || all synced: H1.1 H1.3 line3(H1)
+    6. dev1: H1.1 H1.3 line3(H1) | dev2: (blank) | dev3: H1.1 H1.3 line3(H1)  || all synced: H1.1 H1.3 line3(H1)
+    7. dev1: H1.1 H1.3 line3(H1) | dev2: (blank) | dev3: H1.1 line3(H1) H1.3 line3(H1)  || all synced: H1.1 line3(H1) H1.3 line3(H1)
+    8. dev1: H1.3 line3(H1) | dev2: (blank) | dev3: H1.1 line3(H1) H1.3 line3(H1)  || all synced: line3(H1) H1.3 line3(H1)
+heal3 initImpl     noEmptyDouble   holds     [TLC exhaustive: 6397471 states generated, 92321 distinct states found, 0 states left on queue.]
+heal3 initImpl     noDouble        VIOLATED  [TLC: 59911 states generated, 2681 distinct states found, 1543 states left on queue.]
+  shortest trace found by simulation (H<heading>.<copy>; line<writer>(H<heading>); a line with no heading copy before it in its section has lost its heading):
+    0. dev1: (blank) | dev2: (blank) | dev3: (blank)  || all synced: (blank)
+    1. dev1: (blank) [seed read] | dev2: (blank) | dev3: (blank)  || all synced: (blank)
+    2. dev1: (blank) [seed read] | dev2: (blank) | dev3: (blank) [seed read]  || all synced: (blank)
+    3. dev1: (blank) [seed read] | dev2: (blank) | dev3: H1.3  || all synced: H1.3
+    4. dev1: H1.1 | dev2: (blank) | dev3: H1.3  || all synced: H1.1 H1.3
+    5. dev1: H1.1 line1(H1) | dev2: (blank) | dev3: H1.3  || all synced: H1.1 line1(H1) H1.3
+    6. dev1: H1.1 line1(H1) line1(H1) | dev2: (blank) | dev3: H1.3  || all synced: H1.1 line1(H1) H1.3 line1(H1)
+    7. dev1: H1.1 line1(H1) H1.3 line1(H1) | dev2: (blank) | dev3: H1.1 line1(H1) H1.3 line1(H1)  || all synced: H1.1 line1(H1) H1.3 line1(H1)
+    8. dev1: H1.1 line1(H1) H1.3 line1(H1) | dev2: H1.1 line1(H1) H1.3 line1(H1) | dev3: H1.1 line1(H1) H1.3 line1(H1)  || all synced: H1.1 line1(H1) H1.3 line1(H1)
+heal3 initFirst    linesKept       holds     [TLC exhaustive: 3778834 states generated, 56874 distinct states found, 0 states left on queue.]
+heal3 initFirst    neverZero       holds     [TLC exhaustive: 3778834 states generated, 56874 distinct states found, 0 states left on queue.]
+heal3 initFirst    lineInSection   holds     [TLC exhaustive: 3778834 states generated, 56874 distinct states found, 0 states left on queue.]
+heal3 initFirst    healIdempotent  not run   [its TLC process was stopped by the memory guard on the check machine]
+heal3 initFirst    endSafe         holds     [TLC exhaustive: 3778834 states generated, 56874 distinct states found, 0 states left on queue.]
+heal3 initFirst    noEmptyDouble   VIOLATED  [TLC: 19382 states generated, 1023 distinct states found, 671 states left on queue.]
+  shortest trace found by simulation (H<heading>.<copy>; line<writer>(H<heading>); a line with no heading copy before it in its section has lost its heading):
+    0. dev1: (blank) | dev2: (blank) | dev3: (blank)  || all synced: (blank)
+    1. dev1: (blank) | dev2: (blank) | dev3: (blank) [seed read]  || all synced: (blank)
+    2. dev1: (blank) | dev2: (blank) [seed read] | dev3: (blank) [seed read]  || all synced: (blank)
+    3. dev1: (blank) | dev2: H1.2 | dev3: (blank) [seed read]  || all synced: H1.2
+    4. dev1: (blank) | dev2: H1.2 | dev3: H1.3  || all synced: H1.2 H1.3
+    5. dev1: (blank) | dev2: H1.2 | dev3: H1.3 line3(H1)  || all synced: H1.2 H1.3 line3(H1)
+    6. dev1: (blank) | dev2: H1.2 H1.3 line3(H1) | dev3: H1.2 H1.3 line3(H1)  || all synced: H1.2 H1.3 line3(H1)
+    7. dev1: H1.2 H1.3 line3(H1) | dev2: H1.2 H1.3 line3(H1) | dev3: H1.2 H1.3 line3(H1)  || all synced: H1.2 H1.3 line3(H1)
+heal3 initFirst    noDouble        VIOLATED  [TLC: 25134 states generated, 1253 distinct states found, 766 states left on queue.]
+  shortest trace found by simulation (H<heading>.<copy>; line<writer>(H<heading>); a line with no heading copy before it in its section has lost its heading):
+    0. dev1: (blank) | dev2: (blank) | dev3: (blank)  || all synced: (blank)
+    1. dev1: (blank) | dev2: (blank) | dev3: (blank) [seed read]  || all synced: (blank)
+    2. dev1: (blank) | dev2: (blank) [seed read] | dev3: (blank) [seed read]  || all synced: (blank)
+    3. dev1: (blank) | dev2: H1.2 | dev3: (blank) [seed read]  || all synced: H1.2
+    4. dev1: (blank) | dev2: H1.2 | dev3: H1.3  || all synced: H1.2 H1.3
+    5. dev1: (blank) | dev2: H1.2 | dev3: H1.3 line3(H1)  || all synced: H1.2 H1.3 line3(H1)
+    6. dev1: (blank) | dev2: H1.2 H1.3 line3(H1) | dev3: H1.2 H1.3 line3(H1)  || all synced: H1.2 H1.3 line3(H1)
+    7. dev1: H1.2 H1.3 line3(H1) | dev2: H1.2 H1.3 line3(H1) | dev3: H1.2 H1.3 line3(H1)  || all synced: H1.2 H1.3 line3(H1)
+heal3 initFirstAll linesKept       holds     [as part of allHold, the conjunction of all seven, below; not run on its own]
+heal3 initFirstAll neverZero       holds     [as part of allHold, the conjunction of all seven, below; not run on its own]
+heal3 initFirstAll lineInSection   holds     [as part of allHold, the conjunction of all seven, below; not run on its own]
+heal3 initFirstAll healIdempotent  holds     [as part of allHold, the conjunction of all seven, below; not run on its own]
+heal3 initFirstAll endSafe         holds     [as part of allHold, the conjunction of all seven, below; not run on its own]
+heal3 initFirstAll noEmptyDouble   holds     [as part of allHold, the conjunction of all seven, below; not run on its own]
+heal3 initFirstAll noDouble        holds     [as part of allHold, the conjunction of all seven, below; not run on its own]
+heal3 initFirstAll allHold         holds     [TLC exhaustive: 5841601 states generated, 74118 distinct states found, 0 states left on queue.]

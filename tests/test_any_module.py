@@ -73,8 +73,12 @@ def load(fx, now=1_787_673_600.0, offset_s=0):
 # space ids; the flat module functions (the public surface, ADR-010 §8)
 # validate spaceConfig shape and are covered by the flat-surface tests
 # with an id-shaped space.
-def client(fx, base="http://any", bao=None):
-    return load(fx)["_Client"](base, bao)
+def client(fx, base="http://any", bao=None, nudge=False):
+    # the `contextPage` nudge of the structural mutators (one extra
+    # registry read, one extra result key) is off unless a test asks
+    c = load(fx)["_Client"](base, bao)
+    c._quiet_defs = 0 if nudge else 1
+    return c
 
 
 # id-shaped (dotted, long, no spaces) — passes the module _sid guard
@@ -3405,3 +3409,892 @@ def test_favorites_need_a_tech_space():
     with pytest.raises(g["AnyError"]) as e:
         g["_Client"]("http://any", None).list_favorites()
     assert e.value.code == "favorites.unavailable"
+
+
+# --- the Main Context page, the contextPage nudge, nesting (ADR-039) ------------
+
+_CTX = "/bundles/bao.context%2Fv1"
+_NEST = {"/types": {"types": [
+             {"id": "page", "name": "page", "xKey": "page", "builtIn": True},
+             {"id": "bafyINV", "name": "Invoice", "xKey": "invoice"},
+             {"id": "bafyBRAIN", "name": "Agent Brain", "xKey": "agent_brain"},
+             {"id": "bafyHID", "name": "Store", "xKey": "store", "hidden": True}]},
+         "/collections": {"collections": [
+             {"id": "collection", "xKey": "collection", "builtIn": True},
+             {"id": "bin", "xKey": "bin", "hidden": True, "builtIn": True},
+             {"id": "template", "xKey": "template", "hidden": True, "builtIn": True},
+             {"id": "bafyCL", "name": "Clients", "xKey": "clients",
+              "description": "Who we sell to"},
+             {"id": "bafyENT", "name": "Enterprise", "xKey": "enterprise",
+              "parentId": "bafyCL"},
+             {"id": "bafyINVS", "name": "Invoices", "xKey": "invoices",
+              "meta": {"defaultType": "invoice"}},
+             {"id": "bafyWIKI", "name": "Wiki", "xKey": "wiki"}]},
+         "/v1/catalog": {"usecases": [
+             {"id": "wiki", "bundles": [{"id": "system:wiki/v1",
+                                         "collection": {"xKey": "wiki"}}]}]}}
+
+
+def _missing(fx, suffix):
+    """`fx` with a 404 on the paths that end with `suffix`."""
+    def wrapped(name, payload):
+        if name.startswith("http.") and payload["url"].partition("?")[0].endswith(suffix):
+            fx.calls.append((name.removeprefix("http.").upper(), payload["url"], None))
+            return {"status": 404, "headers": {}, "body": json.dumps(
+                {"error": {"code": "bundle.not_found", "message": "no"}})}
+        return fx(name, payload)
+    wrapped.calls = fx.calls
+    return wrapped
+
+
+_AGG = {"/objects/aggregate": {"records": [{
+    "types": [{"id": "bafyINV", "n": 3}, {"id": "page", "n": 9}],
+    "collections": [{"id": "bafyCL", "n": 2}, {"id": "bafyENT", "n": 1}]}]}}
+_WIKI_ON = {"/bundles": {"bundles": [{"id": "system:wiki/v1", "rootId": "bafyWIKI"}]}}
+
+
+def test_get_space_context_without_a_page_creates_nothing():
+    fx = wire(replies={**_NEST, **_AGG, **_WIKI_ON})
+    got = client(fx).get_space_context("s1")
+    assert got["objectId"] is None and got["markdown"] == "" and "pageUnavailable" not in got
+    # listed user definitions only: no builtin, hidden or bao-own row
+    assert got["structure"]["types"] == [{"key": "invoice", "name": "Invoice", "count": 3}]
+    assert got["structure"]["collections"] == [
+        {"key": "clients", "name": "Clients", "parent": None, "count": 2,
+         "description": "Who we sell to", "app": False},
+        {"key": "enterprise", "name": "Enterprise", "parent": "clients", "count": 1,
+         "description": "", "app": False},
+        {"key": "invoices", "name": "Invoices", "parent": None, "count": 0,
+         "description": "", "app": False},
+        {"key": "wiki", "name": "Wiki", "parent": None, "count": 0,
+         "description": "", "app": "wiki"}]
+    # read-only: one aggregate is the only POST; bin and templates are not counted
+    posts = [(p, b) for v, p, b in fx.calls if v != "GET"]
+    assert [p.rsplit("/", 1)[-1] for p, _ in posts] == ["aggregate"]
+    assert posts[0][1]["pipeline"][0] == {
+        "$match": {"any.collections": {"$nin": ["bin", "template"]}}}
+
+
+def test_get_space_context_app_tag_needs_the_app_installed():
+    # a hand-made `wiki` collection in a space without the app is the user's
+    got = client(wire(replies={**_NEST, **_AGG})).get_space_context("s1")
+    assert got["structure"]["collections"][-1]["app"] is False
+
+
+def test_get_space_context_counts_false_runs_no_aggregate():
+    fx = wire(replies={**_NEST, **_AGG})
+    got = client(fx).get_space_context("s1", counts=False)
+    assert {r["count"] for r in got["structure"]["collections"]} == {None}
+    assert got["structure"]["types"][0]["count"] is None
+    assert not [1 for v, _, _ in fx.calls if v != "GET"]
+
+
+def test_get_space_context_reads_the_page_body():
+    fx = wire(replies={"/bundles": {"bundles": [{"id": "bao.context/v1", "rootId": "ctx1"}]},
+                       "/editor_blocks/markdown": {"content": "## Purpose\nBooks"}, **_NEST})
+    got = client(fx).get_space_context("s1")
+    assert (got["objectId"], got["markdown"]) == ("ctx1", "## Purpose\nBooks")
+    assert got["structure"]["collections"][0]["count"] == 0   # no aggregate rows
+
+
+def test_get_space_context_survives_an_unready_registry():
+    fx = wire(replies=_NEST)
+
+    def unready(name, payload):
+        if name.startswith("http.") and payload["url"].endswith("/bundles"):
+            return {"status": 409, "headers": {}, "body": json.dumps(
+                {"error": {"code": "bundle.not_ready", "message": "syncing"}})}
+        return fx(name, payload)
+    got = client(unready).get_space_context("s1")
+    assert got["objectId"] is None and got["pageUnavailable"] == "bundle.not_ready"
+    assert [r["key"] for r in got["structure"]["types"]] == ["invoice"]
+
+
+def test_ensure_space_context_seeds_only_an_empty_body():
+    def run(installed, have, markdown=None, version="v1"):
+        fx = wire(replies={"/bundles": {"bundle": {"rootId": "ctx1", "derived": True},
+                                        "installed": installed},
+                           "/editor_blocks/markdown": {"content": have, "version": version},
+                           **_NEST})
+        c = client(fx)
+        out = c.ensure_space_context("s1", markdown)
+        assert out["objectId"] == "ctx1"
+        puts = [b for v, p, b in fx.calls if v == "PUT"]
+        return out["created"], puts, fx
+
+    created, [put], fx = run(True, "")
+    assert created is True and put["ifVersion"] == "v1"   # written only if still unread-since
+    assert [ln for ln in put["content"].splitlines() if ln] == [
+        "## Purpose", "## Where things go", "## Conventions", "## Decisions", "## Do not"]
+    post = next(b for v, p, b in fx.calls if v == "POST" and p.endswith("/bundles"))
+    assert post == {"id": "bao.context/v1", "rootType": "page", "name": "Main Context",
+                    "derived": True}
+    # a page with a body is never overwritten, whatever `installed` says
+    assert run(False, "## Purpose\nmine", "NEW")[:2] == (False, [])
+    assert run(True, "## Purpose\nmine", "NEW")[:2] == (False, [])
+    # an install that died before its body is healed; the headings go first,
+    # the given markdown as a second conditional write
+    assert run(False, "  \n")[0] is True
+    created, puts, _ = run(False, "", "## Purpose\nmine")
+    assert created is True and [p["content"] for p in puts][1] == "## Purpose\nmine"
+    assert puts[0]["content"].startswith("## Purpose\n\n## Where things go")
+    assert all(p["ifVersion"] == "v1" for p in puts)
+    # a server without versions: seeded by append, which deletes nothing
+    created, puts, fx = run(False, "", version=None)
+    assert created is True and puts == []
+    assert [p.rsplit("/", 1)[-1] for v, p, _ in fx.calls if v == "POST"][-1] == "append"
+
+
+def test_a_seed_that_lost_the_race_writes_nothing():
+    # B read the body blank; A seeded and the user typed a line; B's PUT
+    # carries the version of its read and is refused: nothing is deleted
+    fx = wire(replies={"/bundles": {"bundle": {"rootId": "ctx1"}, "installed": False},
+                       "/editor_blocks/markdown": {"content": "", "version": "v1"}, **_NEST})
+
+    def raced(name, payload):
+        if name == "http.put":
+            fx.calls.append(("PUT", payload["url"], payload.get("json")))
+            return {"status": 409, "headers": {}, "body": json.dumps({"error": {
+                "code": "markdown.conflict", "message": "the body changed",
+                "details": {"content": "## Purpose\n\n## Do not\n\n- never delete",
+                            "version": "v2"}}})}
+        return fx(name, payload)
+    out = client(raced).ensure_space_context("s1")
+    assert out == {"objectId": "ctx1", "id": "ctx1", "created": False,
+                   "markdown": "## Purpose\n\n## Do not\n\n- never delete"}
+    assert len([1 for v, _, _ in fx.calls if v == "PUT"]) == 1
+
+
+def test_ensure_space_context_never_falls_back_to_a_created_root():
+    fx = wire(status=403, replies={"": {"error": {"code": "acl.denied", "message": "no"}}})
+    c = client(fx)
+    c._types_cache["s1"] = {"by_id": {}, "by_xkey": {}, "rows": [], "crows": []}
+    with pytest.raises(Exception, match="acl.denied"):
+        c.ensure_space_context("s1")
+    assert len([1 for v, p, _ in fx.calls if v == "POST" and p.endswith("/bundles")]) == 1
+
+
+def test_the_nudge_is_on_for_a_client_as_the_module_builds_it():
+    # client() above turns the nudge off for the older exact-result
+    # tests; the module's own _Client carries it
+    fx = wire(replies={_CTX: {"bundle": {"rootId": "ctx1"}}, **_NEST})
+    c = load(fx)["_Client"]("http://any", None)
+    assert c.delete_collection("s1", "clients")["contextPage"]["objectId"] == "ctx1"
+    assert c.delete_type("s1", "invoice")["contextPage"]
+
+
+def test_property_changes_nudge_only_an_existing_page():
+    fx = wire(replies={_CTX: {"bundle": {"rootId": "ctx1"}}, **_NEST, "propId": "p1"})
+    c = client(fx, nudge=True)
+    got = c.add_property("s1", "clients", {"name": "Region"})["contextPage"]
+    assert got["objectId"] == "ctx1" and "only if this changes a convention" in got["hint"]
+    assert 'c.note_space_context(space, "conventions"' in got["hint"]
+    assert "append_markdown" not in got["hint"]
+
+
+def test_new_definition_without_a_description_is_reminded():
+    fx = wire(replies={**_NEST, "/collections": {**_NEST["/collections"],
+                                                 "collectionId": "bafyNEW"}})
+    c = client(fx, nudge=True)
+    assert "patch_collection" in c.create_collection("s1", {"name": "Books"})[
+        "descriptionMissing"]
+    assert "descriptionMissing" not in c.create_collection(
+        "s1", {"name": "Films", "description": "Films we watched"})
+    assert "descriptionMissing" not in c.create_collection("s1", {"name": "Clients"})
+
+
+def test_definition_rows_carry_their_link():
+    fx = wire(replies={**_NEST, **_AGG, "/collections/bafyCL": {
+        "id": "bafyCL", "xKey": "clients", "name": "Clients"}})
+    c = client(fx)
+    rows = {r["xKey"]: r.get("link") for r in c.list_collections(SID)}
+    assert rows["clients"] == f"any://o/{SID}/bafyCL" and rows["template"] is None
+    types = {r["xKey"]: r.get("link") for r in c.list_types(SID)}
+    assert types == {"page": None, "invoice": f"any://o/{SID}/bafyINV",
+                     "agent_brain": f"any://o/{SID}/bafyBRAIN",
+                     "store": f"any://o/{SID}/bafyHID"}
+    st = c.get_space_context(SID)["structure"]
+    assert st["collections"][0]["link"] == f"any://o/{SID}/bafyCL"
+    assert st["types"][0]["link"] == f"any://o/{SID}/bafyINV"
+    assert c.patch_collection(SID, "clients", {"description": "x"})["link"] \
+        == f"any://o/{SID}/bafyCL"
+
+
+def test_structure_rows_name_the_first_properties():
+    fx = wire(replies={**_NEST, **_AGG, "/collections/bafyCL/properties": {"properties": [
+        {"id": f"p{i}", "name": f"P{i}", "xKey": f"p{i}"} for i in range(8)]}})
+    c = client(fx)
+    st = c.get_space_context("s1")["structure"]["collections"]
+    assert st[0]["props"] == ["P0", "P1", "P2", "P3", "P4", "P5"] and "props" not in st[1]
+    n = len(fx.calls)
+    assert "props" not in client(fx).get_space_context("s1", props=False)[
+        "structure"]["collections"][0]
+    assert not [p for _, p, _ in fx.calls[n:] if p.endswith("/properties")]
+
+
+def test_edit_markdown_takes_the_short_forms():
+    fx = wire()
+    c = client(fx)
+    want = {"edits": [{"oldText": "a", "newText": "b"}]}
+    c.edit_markdown("s1", "o1", "a", "b")
+    assert fx.calls[-1][2] == want
+    c.edit_markdown("s1", "o1", {"old": "a", "new": "b"})
+    assert fx.calls[-1][2] == want
+    c.edit_markdown("s1", "o1", [{"oldText": "a", "newText": "b"}])
+    assert fx.calls[-1][2] == want
+    with pytest.raises(TypeError, match="oldText"):
+        c.edit_markdown("s1", "o1", [{"oldText": "a"}], "b")
+
+
+def test_member_property_is_a_slug_and_takes_member_names():
+    props = {"properties": [{"id": "pM", "name": "Owner", "xKey": "owner", "kind": "array",
+                             "xFormat": {"type": "member"}}], "propId": "pNEW"}
+    fx = wire(replies={**_NEST, "/collections/bafyCL/properties": props,
+                       "/members": {"members": [
+                           {"identity": "A1", "name": "Ann", "status": "active"},
+                           {"identity": "B2", "name": "Bob", "status": "active"}]},
+                       "/objects": {"objectId": "o1"}})
+    c = client(fx)
+    c.add_property("s1", "clients", {"name": "Manager", "xFormat": {"type": "member"}})
+    assert fx.calls[-1][2]["kind"] == "array"
+    c.create_object("s1", {"name": "Acme", "collections": ["clients"],
+                           "initialProperties": {"clients": {"owner": "ann"}}})
+    assert fx.calls[-1][2]["initialProperties"]["bafyCL"] == {"pM": ["any://u/A1"]}
+    with pytest.raises(ValueError, match="member property"):
+        c.create_object("s1", {"name": "x", "collections": ["clients"],
+                               "initialProperties": {"clients": {"owner": "Zed"}}})
+    with pytest.raises(ValueError, match="valid slugs:.*member"):
+        c.add_property("s1", "clients", {"name": "X", "xFormat": {"type": "person"}})
+
+
+def test_a_new_option_on_a_collection_choice_patches_the_collection_route():
+    props = {"properties": [{"id": "pG", "name": "Genre", "xKey": "genre", "kind": "array",
+                             "xFormat": {"type": "choice", "options": {}}}]}
+    fx = wire(replies={**_NEST, "/collections/bafyCL/properties": props,
+                       "/objects": {"objectId": "o1"}})
+    c = client(fx)
+    c.create_object("s1", {"name": "Dune", "collections": ["clients"],
+                           "initialProperties": {"clients": {"genre": "Sci-fi"}}})
+    [patch] = [p for v, p, _ in fx.calls if v == "PATCH"]
+    assert patch == "/v1/spaces/s1/collections/bafyCL/properties/pG"
+
+
+def test_structural_mutators_carry_the_context_page_nudge():
+    fx = _missing(wire(replies={**_NEST, "/collections": {
+        **_NEST["/collections"], "collectionId": "bafyNEW"}, "propId": "pNEW"}), _CTX)
+    c = client(fx, nudge=True)
+    made = c.create_collection("s1", {"name": "Books"})
+    assert "contextPage" not in made      # no page: nothing to keep current
+    # cached per space: the second mutator makes no second registry read
+    assert "contextPage" not in c.delete_collection("s1", "clients")
+    assert len([1 for _, p, _ in fx.calls if p.endswith(_CTX)]) == 1
+    # the page exists: its id rides the nudge
+    fx = wire(replies={_CTX: {"bundle": {"rootId": "ctx1"}}, **_NEST})
+    c = client(fx, nudge=True)
+    got = c.patch_collection("s1", "clients", {"description": "x"})["contextPage"]
+    assert got["objectId"] == "ctx1" and "c.note_space_context(space" in got["hint"]
+    assert c.delete_type("s1", "invoice")["contextPage"]["objectId"] == "ctx1"
+
+
+def test_the_nudge_skips_hidden_definitions_noops_and_never_fails():
+    fx = wire(replies={_CTX: {"bundle": {"rootId": "ctx1"}}, **_NEST,
+                       "/types": {**_NEST["/types"], "typeId": "bafyNEW"}})
+    c = client(fx, nudge=True)
+    assert "contextPage" not in c.delete_type("s1", "store")           # hidden
+    assert "contextPage" not in c.create_collection("s1", {"name": "Clients"})  # no change
+    assert "contextPage" not in c.create_type(
+        "s1", {"name": "Cache", "hidden": True, "body": False})
+    # a failing lookup is swallowed: the mutator's result stands
+    c = client(wire(replies=_NEST), nudge=True)
+
+    def boom(space, bundle_id):
+        raise type(c).__init__.__globals__["AnyError"](409, "bundle.not_ready", "syncing")
+    c.get_bundle = boom
+    assert c.delete_collection("s1", "clients") == {}
+    # an overlay (repo) space takes no nudge and no page
+    c = client(wire(replies=_NEST), nudge=True)
+    c._repo_spaces = {"s1"}
+    assert c.delete_collection("s1", "clients") == {}
+    with pytest.raises(ValueError, match="repo spaces"):
+        c.ensure_space_context("s1")
+
+
+def test_collection_parent_on_create_patch_and_list():
+    fx = wire(replies={**_NEST, "/collections": {**_NEST["/collections"],
+                                                 "collectionId": "bafyNEW"}})
+    c = client(fx)
+    c.create_collection("s1", {"name": "Partners", "parent": "clients",
+                               "defaultType": "invoice"})
+    post = next(b for v, p, b in fx.calls if v == "POST" and p.endswith("/collections"))
+    assert post == {"name": "Partners", "xKey": "partners", "parentId": "bafyCL",
+                    "meta": {"defaultType": "invoice"}}
+    # an existing collection is never re-parented by create
+    kept = c.create_collection("s1", {"name": "Invoices", "parent": "clients"})
+    assert kept["created"] is False and "parent" in kept["unchangedFields"]
+    fx.calls.clear()
+    assert c.patch_collection("s1", "invoices", {"parent": "clients"})["changed"] == ["parent"]
+    assert ("PATCH", "/v1/spaces/s1/collections/bafyINVS", {"parentId": "bafyCL"}) in fx.calls
+    c.patch_collection("s1", "enterprise", {"parent": None})
+    assert ("PATCH", "/v1/spaces/s1/collections/bafyENT", {"parentId": ""}) in fx.calls
+    with pytest.raises(ValueError, match="its own parent"):
+        c.patch_collection("s1", "clients", {"parent": "clients"})
+    with pytest.raises(ValueError, match="is a type, not a collection"):
+        c.patch_collection("s1", "clients", {"parent": "invoice"})
+    # defaultType: set by xKey, cleared with None
+    c.patch_collection("s1", "clients", {"defaultType": "invoice"})
+    assert fx.calls[-1][2] == {"meta": {"defaultType": "invoice"}}
+    c.patch_collection("s1", "invoices", {"defaultType": None})
+    assert fx.calls[-1][2] == {"meta": {"defaultType": ""}}
+    rows = {r["xKey"]: r["parent"] for r in c.list_collections("s1")}
+    assert rows["enterprise"] == "clients" and rows["clients"] is None
+
+
+def test_create_object_takes_the_collections_default_type():
+    fx = wire(replies={**_NEST, "/objects": {"objectId": "o1"}})
+    c = client(fx)
+    assert c.create_object("s1", {"name": "INV-1", "collections": ["invoices"]})["type"] \
+        == "invoice"
+    assert fx.calls[-1][2]["type"] == "bafyINV"
+    # no defaultType among the collections: a page, nothing echoed
+    out = c.create_object("s1", {"name": "Acme", "collections": ["clients"]})
+    assert "type" not in out and fx.calls[-1][2]["type"] == "page"
+    # an explicit type wins
+    c.create_object("s1", {"name": "x", "type": "page", "collections": ["invoices"]})
+    assert fx.calls[-1][2]["type"] == "page"
+
+
+def test_normalize_keeps_direct_collections_when_an_ancestor_adds_one():
+    fx = wire(replies={**_NEST, "/objects/query": {"records": [
+        {"id": "o1", "any": {"name": "Acme", "type": "page",
+                             "collections": ["bafyENT", "bafyCL"],
+                             "directCollections": ["bafyENT"]}}]}})
+    [rec] = client(fx).query_objects("s1")
+    assert rec["any"]["collections"] == ["enterprise", "clients"]
+    assert rec["any"]["directCollections"] == ["enterprise"]
+    # a trashed object: `bin` alone does not make the lists differ
+    fx = wire(replies={**_NEST, "/objects/query": {"records": [
+        {"id": "o1", "any": {"type": "page", "collections": ["bafyCL", "bin"],
+                             "directCollections": ["bafyCL"]}}]}})
+    [rec] = client(fx).query_objects("s1")
+    assert "directCollections" not in rec["any"]
+
+
+def test_default_type_dedupes_by_type_id_without_a_refetch():
+    two = {**_NEST, "/collections": {"collections": [
+        {"id": "bafyA", "name": "A", "xKey": "a", "meta": {"defaultType": "invoice"}},
+        {"id": "bafyB", "name": "B", "xKey": "b", "meta": {"defaultType": "bafyINV"}},
+        {"id": "bafyC", "name": "C", "xKey": "c", "meta": {"defaultType": "gone"}}]},
+        "/objects": {"objectId": "o1"}}
+    fx = wire(replies=two)
+    c = client(fx)
+    # the same type named by xKey and by id is ONE type
+    assert c.create_object("s1", {"name": "x", "collections": ["a", "b"]})["type"] == "invoice"
+    # a handle no type carries reads as absent, and costs no second listing
+    n = len(fx.calls)
+    assert "type" not in c.create_object("s1", {"name": "y", "collections": ["c"]})
+    assert [p for v, p, _ in fx.calls[n:] if v == "GET"] == []
+
+
+def test_app_state_does_not_require_a_superseded_bundle_row():
+    # the catalog lists project/v1 beside project/v2 (which supersedes
+    # it): a space set up on v2 holds no v1 row and is still installed
+    c = client(wire())
+    u = {"id": "tasks", "bundles": [
+        {"id": "system:task/v1"},
+        {"id": "system:project/v2", "supersedes": ["system:project/v1"]},
+        {"id": "system:project/v1"},
+        {"id": "system:tasks/v1", "miniapp": {}}]}
+    reg = {i: {"id": i, "rootId": "r" + i} for i in
+           ("system:task/v1", "system:project/v2", "system:tasks/v1")}
+    assert c._app_state(u, reg, [])["installed"] is True
+    reg_old = {i: {"id": i} for i in ("system:task/v1", "system:project/v1", "system:tasks/v1")}
+    assert c._app_state(u, reg_old, [])["installed"] is True
+    del reg["system:task/v1"]
+    assert c._app_state(u, reg, [])["installed"] is False
+
+
+# --- nesting safety: a change must not hide values without a yes ----------------
+
+def _nested_fx(direct, values=True, extra=None):
+    rec = {"id": "o1", "any": {"type": "page", "directCollections": direct,
+                               "collections": ["bafyENT", "bafyCL"]}}
+    if values:
+        rec["bafyCL"] = {"pS": ["lead"]}
+    return wire(replies={**_NEST, "/objects/query": {"records": [rec]},
+                         "/objects/o1": {"record": rec}, **(extra or {})})
+
+
+def test_remove_from_a_child_keeps_the_object_in_the_parent():
+    fx = _nested_fx(["bafyENT"])
+    c = client(fx)
+    assert c.remove_from_collection("s1", "o1", "enterprise") == {"keptIn": ["clients"]}
+    writes = [(v, p.rsplit("/", 1)[-1]) for v, p, _ in fx.calls if v in ("POST", "DELETE")]
+    assert writes == [("POST", "bafyCL"), ("DELETE", "bafyENT")]   # filed first, then unfiled
+    # already filed under the parent by hand: nothing to keep
+    fx = _nested_fx(["bafyENT", "bafyCL"])
+    assert client(fx).remove_from_collection("s1", "o1", "enterprise") == {}
+    assert [v for v, _, _ in fx.calls if v == "POST"] == []
+    # the caller's word: out of the parents too
+    fx = _nested_fx(["bafyENT"], values=False)
+    assert client(fx).remove_from_collection("s1", "o1", "enterprise",
+                                             keep_parent=False) == {}
+    assert [v for v, _, _ in fx.calls if v == "POST"] == []
+    # … refused while it holds filled values under a parent, until the value is repeated
+    fx = _nested_fx(["bafyENT"])
+    c = client(fx)
+    for bad in (False, True, 1, "clients:2"):
+        with pytest.raises(ValueError, match=r'keep_parent=False.*\(clients:1\).*Nothing was'):
+            c.remove_from_collection("s1", "o1", "enterprise", keep_parent=False, confirm=bad)
+    assert not [1 for v, _, _ in fx.calls if v == "DELETE"]
+    assert c.remove_from_collection("s1", "o1", "enterprise", keep_parent=False,
+                                    confirm="clients:1") == {}
+    assert [p.rsplit("/", 1)[-1] for v, p, _ in fx.calls if v == "DELETE"] == ["bafyENT"]
+    # a flat collection: no read of the object, the old wire
+    fx = _nested_fx(["bafyINVS"])
+    assert client(fx).remove_from_collection("s1", "o1", "invoices") == {}
+    assert not [p for _, p, _ in fx.calls if p.endswith("/objects/o1")]
+
+
+def test_un_nesting_that_hides_values_needs_confirm():
+    fx = _nested_fx(["bafyENT"])
+    c = client(fx)
+    with pytest.raises(ValueError, match=r"hide values.*1 from clients.*confirm='clients:1' "):
+        c.patch_collection("s1", "enterprise", {"parent": None})
+    # the value is the interlock: True, a number, or another text is refused the same way
+    for bad in (True, 1, "yes"):
+        with pytest.raises(ValueError, match="confirm='clients:1' "):
+            c.patch_collection("s1", "enterprise", {"parent": None}, confirm=bad)
+    assert not [1 for v, _, _ in fx.calls if v == "PATCH"]
+    out = c.patch_collection("s1", "enterprise", {"parent": None}, confirm="clients:1")
+    assert "1 from clients" in out["warning"] and "no longer shown" in out["warning"]
+    assert ("PATCH", "/v1/spaces/s1/collections/bafyENT", {"parentId": ""}) in fx.calls
+    # members leave the parent but hold no values there: done, with the warning
+    fx = _nested_fx(["bafyENT"], values=False)
+    out = client(fx).patch_collection("s1", "enterprise", {"parent": None})
+    assert out["warning"].startswith("objects left collections: 1 from clients (")
+    # the member is in the parent by hand too: nothing leaves, no warning
+    fx = _nested_fx(["bafyENT", "bafyCL"])
+    assert "warning" not in client(fx).patch_collection("s1", "enterprise", {"parent": None})
+    # nesting a flat collection hides nothing: no member read at all
+    fx = _nested_fx(["bafyINVS"])
+    client(fx).patch_collection("s1", "invoices", {"parent": "clients"})
+    assert not [1 for v, p, _ in fx.calls if p.endswith("/objects/query")]
+
+
+def test_deleting_a_nested_collection_needs_confirm_a_flat_one_does_not():
+    fx = _nested_fx(["bafyENT"])
+    c = client(fx)
+    with pytest.raises(ValueError, match="delete_collection.*would hide values"):
+        c.delete_collection("s1", "enterprise")
+    assert not [1 for v, _, _ in fx.calls if v == "DELETE"]
+    with pytest.raises(ValueError, match="confirm='clients:1' "):
+        c.delete_collection("s1", "enterprise", confirm=True)
+    out = c.delete_collection("s1", "enterprise", confirm="clients:1")
+    assert "1 from enterprise" in out["warning"] and "1 from clients" in out["warning"]
+    # the parent of a child: its members through the child leave it
+    fx = _nested_fx(["bafyENT"])
+    with pytest.raises(ValueError, match="1 from clients"):
+        client(fx).delete_collection("s1", "clients")
+    # flat, members without values there: deleted at once, with the warning
+    fx = _nested_fx(["bafyINVS"])
+    out = client(fx).delete_collection("s1", "invoices")
+    assert out["warning"].startswith("objects left collections: 1 from invoices")
+    # flat, members WITH values under it: refused until the number is repeated
+    fx = _nested_fx(["bafyCL"])
+    with pytest.raises(ValueError, match="deleting .clients. would hide.*confirm='clients:1' "):
+        client(fx).delete_collection("s1", "clients")
+    assert client(fx).delete_collection("s1", "clients", confirm="clients:1")["warning"]
+    # empty: nothing to say
+    fx = wire(replies=_NEST)
+    assert client(fx).delete_collection("s1", "invoices") == {}
+
+
+def test_the_guard_refuses_past_the_member_cap_even_without_values():
+    recs = [{"id": f"o{i}", "any": {"type": "page", "directCollections": ["bafyENT"]}}
+            for i in range(1000)]
+    fx = wire(replies={**_NEST, "/objects/query": {"records": recs}})
+    c = client(fx)
+    with pytest.raises(ValueError, match=r"there are more.*confirm=1000 "):
+        c.patch_collection("s1", "enterprise", {"parent": None})
+    assert c.patch_collection("s1", "enterprise", {"parent": None}, confirm=1000)["warning"]
+
+
+def test_remove_from_a_parent_held_through_a_child_says_so():
+    fx = _nested_fx(["bafyENT"])
+    c = client(fx)
+    assert c.remove_from_collection("s1", "o1", "clients") == {
+        "removed": False, "heldThrough": ["enterprise"]}
+    assert not [1 for v, _, _ in fx.calls if v in ("POST", "DELETE")]
+
+
+def test_get_space_context_reads_the_catalog_fresh():
+    fx = wire(replies={**_NEST, **_AGG})
+    c = client(fx)
+    c.list_collections("s1")
+    c._catalog("s1")
+    n = len(fx.calls)
+    c.get_space_context("s1", counts=False, props=False)
+    assert len([1 for v, p, _ in fx.calls[n:] if p.endswith("/collections")]) == 1
+
+
+def test_member_values_are_checked_against_the_roster():
+    props = {"properties": [{"id": "pM", "name": "Owner", "xKey": "owner", "kind": "array",
+                             "xFormat": {"type": "member"}}]}
+    fx = wire(replies={**_NEST, "/collections/bafyCL/properties": props,
+                       "/members": {"members": [
+                           {"identity": "A1", "name": "Ann", "status": "removed"},
+                           {"identity": "A2", "name": "Ann", "status": "active"},
+                           {"identity": "B1", "name": "Bob", "status": "active"},
+                           {"identity": "B2", "name": "Bob", "status": "active"}]},
+                       "/objects": {"objectId": "o1"}})
+    c = client(fx)
+
+    def write(v):
+        c.create_object("s1", {"name": "x", "collections": ["clients"],
+                               "initialProperties": {"clients": {"owner": v}}})
+        return fx.calls[-1][2]["initialProperties"]["bafyCL"]["pM"]
+    assert write("Ann") == ["any://u/A2"]            # the active one wins
+    assert write("any://u/B2") == ["any://u/B2"]     # a roster uri passes
+    with pytest.raises(ValueError, match="matches 0"):
+        write("any://u/NOBODY")                      # a uri of no member does not
+    with pytest.raises(ValueError, match=r"matches 2: Bob \(any://u/B1\), Bob \(any://u/B2\)"):
+        write("Bob")
+
+
+def test_doubled_context_headings_are_reported_and_healed():
+    doubled = ("## Purpose\n\n## Purpose\n\n- a\n\n## Do not\n\n## Do not\n\n"
+               "## Notes\n\nx\n\n## Notes\n\ny")
+
+    def h(i, text):
+        return {"id": i, "type": "heading", "text": text, "style": {"level": 2}, "nav": {}}
+
+    def line(i, text):
+        return {"id": i, "type": "paragraph", "text": text, "nav": {}}
+    blocks = {"records": [h("b1", "Purpose"), h("b2:1", "Purpose"), line("b3", "a"),
+                          h("b4", "Do not"), h("b5", "Do not"),
+                          h("b6", "Notes"), line("b7", "x"), h("b8", "Notes"), line("b9", "y")]}
+    fx = wire(replies={"/bundles": {"bundles": [{"id": "bao.context/v1", "rootId": "ctx1"}],
+                                    "bundle": {"rootId": "ctx1"}, "installed": False},
+                       "/editor_blocks/markdown": {"content": doubled, "version": "v1"},
+                       "/v1/spaces/s1/query": blocks, **_NEST})
+    c = client(fx)
+    c._collection = lambda space, oid, dataset, _retried=False: "editor_blocks"
+    assert "ensure_space_context" in c.get_space_context("s1", counts=False)["doubledHeadings"]
+    out = c.ensure_space_context("s1")
+    assert out["created"] is False and out["healed"] == 3
+    gone = [p.rsplit("/", 1)[-1] for v, p, _ in fx.calls if v == "DELETE"]
+    # the model-checked rule: the FIRST copy always stays, every later copy
+    # that directly follows a copy (only lines between) goes, no line is
+    # touched — which copy stays never depends on lines, so two devices
+    # delete the same blocks. The colon of a block id stays as it is.
+    assert gone == ["b2:1", "b5", "b8"]
+
+
+def test_heal_leaves_copies_with_another_heading_between_them():
+    def h(i, text):
+        return {"id": i, "type": "heading", "text": text, "style": {"level": 2}, "nav": {}}
+    fx = wire(replies={"/v1/spaces/s1/query": {"records": [
+        h("b1", "Purpose"), h("b2", "Do not"), h("b3", "Purpose")]}, **_NEST})
+    c = client(fx)
+    c._collection = lambda space, oid, dataset, _retried=False: "editor_blocks"
+    assert c._heal_context("s1", "ctx1", "## Purpose\n## Do not\n## Purpose") == 0
+    assert not [1 for v, _, _ in fx.calls if v == "DELETE"]
+
+
+def test_app_rows_carry_the_link_of_their_root():
+    fx = wire(replies={"/objects/query": {"records": [
+        {"id": "root1", "any": {"name": "Tasks"}, "miniapp": {"bundle": "system:tasks/v1"}}]}})
+    [row] = client(fx).list_apps(SID)
+    assert row["link"] == f"any://o/{SID}/root1" and row["rootId"] == "root1"
+
+
+# --- note_space_context: one line under the right heading -----------------------
+
+def _page_fx(extra_rows=(), heads=("Purpose", "Where things go", "Conventions",
+                                    "Decisions", "Do not")):
+    rows = [{"id": f"h{i}", "type": "heading", "text": t, "style": {"level": 2},
+             "nav": {"pos": f"a{i * 2}"}} for i, t in enumerate(heads)]
+    rows = sorted([*rows, *extra_rows], key=lambda r: r["nav"]["pos"])
+    fx = wire(replies={"/bundles": {"bundle": {"rootId": "ctx1"}, "installed": False},
+                       "/editor_blocks/markdown": {"content": "## Purpose", "version": "v1"},
+                       "/v1/spaces/s1/query": {"records": rows}, **_NEST})
+    c = client(fx)
+    c._collection = lambda space, oid, dataset, _retried=False: "editor_blocks"
+    c._check_body = lambda space, oid: None
+    return c, fx
+
+
+def _line(i, pos, text, kind="list_item"):
+    return {"id": i, "type": kind, "text": text, "nav": {"pos": pos}}
+
+
+def test_note_space_context_adds_a_bullet_at_the_end_of_its_section():
+    c, fx = _page_fx([_line("w1", "a3", "Books: what we read")])
+    out = c.note_space_context("s1", "where", "- Films: what we watched")
+    # an empty Purpose is named in the result of a write to another section
+    assert 'note_space_context(space, "purpose"' in out.pop("purposeEmpty")
+    assert out == {"objectId": "ctx1", "section": "where", "changed": True}
+    c1, _ = _page_fx([_line("p1", "a1", "Our reading", "paragraph")])
+    assert "purposeEmpty" not in c1.note_space_context("s1", "where", "Films: watched")
+    v, path, body = fx.calls[-1]
+    assert (v, path.rsplit("/", 1)[-1]) == ("POST", "blocks")
+    assert body["type"] == "list_item" and body["text"] == "Films: what we watched"
+    assert "a3" < body["nav"]["pos"] < "a4"     # after the last line, before Conventions
+    assert not [1 for v, _, _ in fx.calls if v == "PUT"]   # never a whole-page write
+    # the last section: after its heading; the heading text and a number name a section too
+    c.note_space_context("s1", "Do not", "Never delete books", user_rule=True)
+    assert fx.calls[-1][2]["nav"]["pos"] > "a8"
+    c.note_space_context("s1", 3, "Ratings are 1 to 5")
+    assert "a4" < fx.calls[-1][2]["nav"]["pos"] < "a6"
+    # the same line twice writes nothing
+    n = len([1 for _, p, _ in fx.calls if p.endswith("/blocks")])
+    assert c.note_space_context("s1", "where", "Books: what we read")["changed"] is False
+    assert len([1 for _, p, _ in fx.calls if p.endswith("/blocks")]) == n
+
+
+def test_note_space_context_replaces_and_removes_one_line():
+    c, fx = _page_fx([_line("w1", "a3", "Clients: who we sell to"),
+                      _line("w2", "a3V", "Films: what we watched"),
+                      _line("p1", "a1", "Family library", "paragraph")])
+    c.note_space_context("s1", "where", "Customers: who we sell to", replaces="Clients")
+    assert fx.calls[-1] == ("PATCH", "/v1/spaces/s1/objects/ctx1/editor/editor_blocks/blocks/w1",
+                            {"set": {"text": "Customers: who we sell to"}})
+    c.note_space_context("s1", "where", None, replaces="films")
+    assert fx.calls[-1][:2] == (
+        "DELETE", "/v1/spaces/s1/objects/ctx1/editor/editor_blocks/blocks/w2")
+    # Purpose is one line: a new one replaces it
+    c.note_space_context("s1", "purpose", "Our reading and films")
+    assert fx.calls[-1][1].endswith("/blocks/p1")
+    with pytest.raises(ValueError, match="0 lines under .where. contain .Nope..*Clients"):
+        c.note_space_context("s1", "where", "x", replaces="Nope")
+    with pytest.raises(ValueError, match="2 lines"):
+        c.note_space_context("s1", "where", "x", replaces="wh")
+
+
+def test_note_space_context_refusals():
+    c, fx = _page_fx()
+    for args, kw, msg in (
+            (("do_not", "Never nest collections"), {}, "user_rule=True"),
+            (("where", "Books go to `reading_list`"), {}, "schema or inventory"),
+            (("where", "See any://o/s/x"), {}, "schema or inventory"),
+            (("where", "a\nb"), {}, "ONE line"),
+            (("where", "x" * 201), {}, "ONE line"),
+            (("sideways", "x"), {}, "not one of"),
+            (("where", None), {}, "pass a `line`")):
+        with pytest.raises(ValueError, match=msg):
+            c.note_space_context("s1", *args, **kw)
+    assert not fx.calls        # refused before any read or write
+
+
+def test_note_space_context_finds_translated_headings_by_position():
+    c, fx = _page_fx(heads=("Zweck", "Wo was hingehört", "Konventionen",
+                            "Entscheidungen", "Nicht tun"))
+    c.note_space_context("s1", "conventions", "Bewertung von 1 bis 5")
+    assert "a4" < fx.calls[-1][2]["nav"]["pos"] < "a6"
+    c, _ = _page_fx(heads=("Purpose", "Notes"))
+    with pytest.raises(ValueError, match="five"):
+        c.note_space_context("s1", "decisions", "x")
+
+
+def test_hints_name_note_space_context():
+    fx = wire(replies={_CTX: {"bundle": {"rootId": "ctx1"}}, **_NEST, "propId": "p1"})
+    c = client(fx, nudge=True)
+    assert 'c.note_space_context(space, "where"' in c.patch_collection(
+        "s1", "clients", {"description": "x"})["contextPage"]["hint"]
+    assert "c.note_space_context(space" in c.add_property(
+        "s1", "clients", {"name": "Region"})["contextPage"]["hint"]
+
+
+def test_lexid_between_and_ascii_slugs():
+    g = load(wire())
+    between, slug = g["_lexid_between"], g["_slugify_xkey"]
+    for a, b in (("a0", "a2"), ("a0", "a1"), ("a", "a01"), ("", "a0"), ("a3", "a3V"), ("Zz", "a")):
+        assert a < between(a, b) < b, (a, b)
+    assert between("a5", "") > "a5" and between("a5", "a5") > "a5"
+    assert slug("Книги") == "knigi" and slug("Bücher") == "buecher"
+    assert slug("Straße der Öfen") == "strasse_der_oefen"
+    assert slug("Список Дел") == "spisok_del" and slug("Café") == "cafe"
+    assert slug("Agent Memory") == "agent_memory" and slug("ComicBook") == "comic_book"
+    assert slug("本") == "u672c" and slug("本").isascii()
+
+
+def test_a_definition_minted_under_the_old_slug_is_reused():
+    fx = wire(replies={**_NEST, "/collections": {"collections": [
+        {"id": "bafyK", "name": "Книги", "xKey": "книги"}], "collectionId": "bafyNEW"}})
+    c = client(fx)
+    out = c.create_collection("s1", {"name": "Книги"})
+    assert (out["xKey"], out["created"]) == ("книги", False)
+    out = c.create_collection("s1", {"name": "Фильмы"})
+    assert (out["xKey"], out["created"]) == ("filmy", True)
+
+
+# --- second trace audit: N7 a–c, N1 --------------------------------------------
+
+def test_relation_by_name_resolves_the_keys_of_its_filter():
+    props = {"properties": [{"id": "pA", "name": "Author", "xKey": "author", "kind": "array",
+                             "xFormat": {"type": "relation", "relation": {
+                                 "filter": json.dumps({"any.collections": "invoices"})}}}]}
+    fx = wire(replies={**_NEST, "/collections/bafyCL/properties": props,
+                       "/objects/query": {"records": [{"id": "oA", "any": {"name": "Ann"}}]},
+                       "/objects": {"objectId": "o1"}})
+    c = client(fx)
+    c.create_object("s1", {"name": "Dune", "collections": ["clients"],
+                           "initialProperties": {"clients": {"author": "Ann"}}})
+    lookup = next(b for v, p, b in fx.calls if p.endswith("/objects/query"))
+    # the stored condition names the collection by xKey; the wire takes its id
+    assert {"any.collections": "bafyINVS"} in lookup["filter"]["$and"]
+    assert fx.calls[-1][2]["initialProperties"]["bafyCL"] == {"pA": ["any://oA"]}
+
+
+def test_icon_inside_the_any_group_is_normalized():
+    fx = wire(replies={**_NEST, "/objects": {"objectId": "o1"}})
+    c = client(fx)
+    top = c.create_object("s1", {"name": "A", "icon": {"emoji": "🥞"}}) and fx.calls[-1][2]
+    want = top["initialProperties"]["any"]["icon"]
+    assert want.startswith("icon:v2:")
+    for draft in ({"emoji": "🥞"}, "🥞", want):
+        c.create_object("s1", {"initialProperties": {"any": {"name": "A", "icon": draft}}})
+        assert fx.calls[-1][2]["initialProperties"]["any"]["icon"] == want
+    c.update_object("s1", "o1", {"any": {"icon": {"emoji": "🥞"}}})
+    assert fx.calls[-1][2] == {"patch": {"icon": want}}
+
+
+def test_patch_property_takes_the_relation_filter_as_a_dict():
+    props = {"properties": [{"id": "pA", "name": "Author", "xKey": "author", "kind": "array",
+                             "xFormat": {"type": "relation"}}]}
+    fx = wire(replies={**_NEST, "/collections/bafyCL/properties": props})
+    c = client(fx)
+    c.patch_property("s1", "clients", "author",
+                     set={"xFormat.relation.filter": {"any.collections": "invoices"}})
+    assert fx.calls[-1][2] == {"set": {"xFormat.relation.filter":
+                                       json.dumps({"any.collections": "invoices"})}}
+    with pytest.raises(ValueError, match="only xFormat.relation.filter"):
+        c.patch_property("s1", "clients", "author", set={"xFormat.config": {"multiple": True}})
+
+
+def test_ensure_space_context_result_explains_itself():
+    fx = wire(replies={"/bundles": {"bundle": {"rootId": "ctx1"}, "installed": False},
+                       "/editor_blocks/markdown": {"content": "## Purpose\n\nBooks",
+                                                   "version": "v1"}, **_NEST})
+    out = client(fx).ensure_space_context(SID)
+    assert list(out)[0] == "link" and out["link"] == f"any://o/{SID}/ctx1"
+    assert out["objectId"] == out["id"] == "ctx1" and out["created"] is False
+    assert out["markdown"] == "## Purpose\n\nBooks"
+    assert client(fx).update_object(SID, "o1", {"name": "x"})["link"] == f"any://o/{SID}/o1"
+
+
+# --- impact guards on retype / delete_type / delete_property; page cap; bin (UPDATE 8) ---
+
+_INV_PROPS = {"/bafyINV/properties": {"properties": [
+    {"id": "pAMT", "name": "Amount", "xKey": "amount", "kind": "number"},
+    {"id": "pDUE", "name": "Due", "xKey": "due", "kind": "date"}]}}
+
+
+def test_set_type_refuses_to_hide_filled_values_until_the_number_is_confirmed():
+    rec = {"id": "o1", "any": {"type": "bafyINV", "name": "Inv 7"},
+           "bafyINV": {"pAMT": 120, "pDUE": ""}}
+    fx = wire(replies={"/objects/o1": {"record": rec}, **_INV_PROPS, **_NEST})
+    c = client(fx)
+    with pytest.raises(ValueError, match=r"1 filled value.*Amount.*confirm=1 \(that number"):
+        c.set_type("s1", "o1", "page")
+    with pytest.raises(ValueError, match="Nothing was changed"):
+        c.set_type("s1", "o1", "page", confirm=True)
+    assert not [1 for v, p, _ in fx.calls if v == "POST" and "/type/" in p]
+    assert c.set_type("s1", "o1", "page", confirm=1) == {"hidden": ["Amount"]}
+    assert [1 for v, p, _ in fx.calls if v == "POST" and p.endswith("/o1/type/page")]
+
+
+def test_set_type_is_free_when_the_old_type_owns_no_filled_value():
+    rec = {"id": "o1", "any": {"type": "page", "name": "Note"}, "bafyINV": {"pAMT": None}}
+    fx = wire(replies={"/objects/o1": {"record": rec}, **_NEST})
+    assert client(fx).set_type("s1", "o1", "invoice") == {}
+    assert not [1 for _, p, _ in fx.calls if "/properties/" in p and "/type/" not in p]
+
+
+def test_delete_type_refuses_while_objects_hold_values_under_it():
+    rows = [{"id": "o1", "any": {"type": "bafyINV"}, "bafyINV": {"pAMT": 5}},
+            {"id": "o2", "any": {"type": "bafyINV"}, "bafyINV": {}},
+            {"id": "o3", "any": {"type": "bafyINV"}, "bafyINV": {"pDUE": "2026-01-01"}}]
+    fx = wire(replies={"/objects/query": {"records": rows}, **_INV_PROPS, **_NEST})
+    c = client(fx)
+    with pytest.raises(ValueError, match=r"2 of 3 object.*Amount, Due.*confirm=2"):
+        c.delete_type("s1", "invoice")
+    assert not [1 for v, _, _ in fx.calls if v == "DELETE"]
+    assert c.delete_type("s1", "invoice", confirm=2) == {"hiddenOn": 2}
+    assert [1 for v, p, _ in fx.calls if v == "DELETE" and p.endswith("/types/bafyINV")]
+    # no filled value: no refusal, one query
+    fx2 = wire(replies={"/objects/query": {"records": rows[1:2]}, **_NEST})
+    assert client(fx2).delete_type("s1", "invoice") == {}
+
+
+def test_delete_property_refuses_while_objects_hold_a_value_in_it():
+    rows = [{"id": "o1", "bafyINV": {"pAMT": 5}}, {"id": "o2", "bafyINV": {"pAMT": None}}]
+    fx = wire(replies={"/objects/query": {"records": rows}, **_INV_PROPS, **_NEST})
+    c = client(fx)
+    with pytest.raises(ValueError, match=r'1 object\(s\) hold a value in "amount".*confirm=1'):
+        c.delete_property("s1", "invoice", "amount")
+    assert not [1 for v, _, _ in fx.calls if v == "DELETE"]
+    assert c.delete_property("s1", "invoice", "amount", confirm=1) == {"orphanedValues": 1}
+    q = [b for v, p, b in fx.calls if p.endswith("/objects/query")][-1]
+    assert q["filter"] == {"bafyINV.pAMT": {"$exists": True}}
+    fx2 = wire(replies={**_INV_PROPS, **_NEST})
+    assert client(fx2).delete_property("s1", "invoice", "due") == {}
+
+
+def test_delete_property_of_a_kind_change_leftover_counts_only_unmoved_values():
+    props = {"/bafyINV/properties": {"properties": [
+        {"id": "pNEW", "name": "Author", "xKey": "author", "kind": "array"},
+        {"id": "pOLD", "name": "Author", "xKey": "author_old", "kind": "string"}]}}
+    moved = [{"id": "o1", "bafyINV": {"pOLD": "Herbert", "pNEW": ["a1"]}},
+             {"id": "o2", "bafyINV": {"pOLD": "Gibson", "pNEW": ["a2"]}}]
+    # every value has a counterpart under the new property: nothing is lost, no refusal
+    fx = wire(replies={"/objects/query": {"records": moved}, **props, **_NEST})
+    assert client(fx).delete_property("s1", "invoice", "author_old") == {}
+    assert [1 for v, p, _ in fx.calls if v == "DELETE" and p.endswith("/pOLD")]
+    # one object's value has not moved: refused with that count
+    rows = [*moved, {"id": "o3", "bafyINV": {"pOLD": "Tolkien", "pNEW": []}}]
+    fx = wire(replies={"/objects/query": {"records": rows}, **props, **_NEST})
+    with pytest.raises(ValueError, match=r"1 object\(s\) hold a value.*confirm=1"):
+        client(fx).delete_property("s1", "invoice", "author_old")
+    assert not [1 for v, _, _ in fx.calls if v == "DELETE"]
+
+
+def test_note_space_context_refuses_a_line_that_takes_the_page_over_400_words():
+    big = [_line(f"w{i}", f"a3{chr(65 + i)}", " ".join(["word"] * 49)) for i in range(8)]
+    c, fx = _page_fx(big)
+    with pytest.raises(ValueError, match="over 400.*The page is a map: drop a line"):
+        c.note_space_context("s1", "conventions", "one two three four five six seven")
+    assert not [1 for v, p, _ in fx.calls if v == "POST" and p.endswith("/blocks")]
+    # a line that makes the page shorter is always allowed
+    c1, _ = _page_fx([*big, _line("k1", "a5", "keep " * 12)])
+    assert c1.note_space_context("s1", "conventions", "short", replaces="keep")["changed"]
+    c2, fx2 = _page_fx(big[:1])
+    assert c2.note_space_context("s1", "conventions", "a short rule")["changed"] is True
+
+
+def test_search_marks_a_hit_that_sits_in_the_bin():
+    fx = wire(replies={
+        "/search": {"hits": [{"objectId": "o1", "score": 1}, {"objectId": "o2", "score": 1}]},
+        "/objects/query": {"records": [
+            {"id": "o1", "any": {"name": "Gone", "type": "page", "collections": ["bin"]}},
+            {"id": "o2", "any": {"name": "Here", "type": "page", "collections": []}}]},
+        **_NEST})
+    hits = client(fx).search("s1", "x")["hits"]
+    assert hits[0].get("inBin") is True and "inBin" not in hits[1]
+
+
+def test_confirm_binds_to_the_owners_it_was_announced_for():
+    # two owners hide values: the value to repeat names each owner with its count,
+    # so the same total over other owners (the state changed since) is refused
+    c = client(wire(replies=_NEST))
+    impact = {"left": {"a": 2, "b": 1}, "hidden": {"a": 2, "b": 1}, "capped": False, "n": 3}
+    for bad in (3, True, "a:1,b:2", "a:3"):
+        with pytest.raises(ValueError, match=r"confirm='a:2,b:1' \(exactly that text"):
+            c._nesting_guard("s1", "delete_collection", "x", impact, bad)
+    assert c._nesting_guard("s1", "delete_collection", "x", impact, "a:2,b:1")
+    # one owner: its name rides too, so the same count under another owner fails
+    one = {"left": {"a": 2}, "hidden": {"a": 2}, "capped": False, "n": 2}
+    for bad in (2, "b:2"):
+        with pytest.raises(ValueError, match=r"confirm='a:2' \(exactly that text"):
+            c._nesting_guard("s1", "delete_collection", "x", one, bad)
+    assert c._nesting_guard("s1", "delete_collection", "x", one, "a:2")

@@ -1765,6 +1765,19 @@ def main(args):
         stats["cells"] += len(results)
         _name_unresolved(reply, results)
         unresolved += reply.get("unresolvedRefs") or []
+        if not results:
+            # the provider said "tool" and sent no tool call (seen: a
+            # stream with stop_reason tool_use and no content block). An
+            # empty user message is a 400 on the next call and a dead
+            # run: count it as a malformed call and ask again
+            malformed += 1
+            if not reply["parts"]:
+                messages.pop()   # an empty assistant turn cannot be sent back either
+            else:
+                messages.append({"role": "user", "parts": [{"type": "text", "text": (
+                    "[runtime: your last turn ended as a tool call, but no tool call "
+                    "arrived. Send the run_cell call again, or reply.]")}]})
+            continue
         messages.append({"role": "user", "parts": results})
 
     out = {"stop": stop, "turns": turn, "tokens": tokens,

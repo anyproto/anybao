@@ -443,7 +443,7 @@ def _slice(text, frm, to):
 @span(kind="mutator")  # noqa: F821 - guest global
 def create(space, name, source, description, icon, title=None, state=None, readme="",
            layout=None, sidebar=True):
-    """Create a mini app, in the sidebar → {ok, id, name, shown, pos?, warnings?}.
+    """Create a mini app, in the sidebar → {ok, id, name, link, shown, pos?, warnings?}.
 
     {ok: False, error} if the name is taken (use `update`), or without
     a description or an icon.
@@ -453,8 +453,8 @@ def create(space, name, source, description, icon, title=None, state=None, readm
     for, its screens, main flows, and where its data lives.
     `readme` is the text for the user. `icon`: `{"glyph": "<Lucide icon
     name>"}`; `{"emoji": "🌱"}` or `{"picture": "<any://f/… link>"}`
-    only when the user asks. `sidebar=False` keeps it out of the
-    sidebar; only then `layout` matters: "document" (default: a
+    only when the user asks. `sidebar=False` keeps it out;
+    only then `layout` matters: "document" (default: a
     page with the readme) or "app" (fills the content pane and scrolls
     itself, as in the sidebar).
 
@@ -559,7 +559,8 @@ def create(space, name, source, description, icon, title=None, state=None, readm
         fields["state"] = st["text"]
     _set_fields(c, space, oid, fields)
     _slugs[oid] = name
-    out = {"ok": True, "id": oid, "name": name, "shown": False}
+    out = {"ok": True, "id": oid, "name": name, "shown": False,
+           "link": f"any://o/{c.get_space(space)['id']}/{oid}"}
     if sidebar:
         try:
             entry = c._show_in_sidebar(space, oid, True)
@@ -576,7 +577,7 @@ def create(space, name, source, description, icon, title=None, state=None, readm
 @span(kind="mutator")  # noqa: F821 - guest global
 def update(space, name, source=None, state=None, readme=None, title=None,
            description=None, icon=None, layout=None):
-    """Update any subset of the fields → {ok, id, name, warnings?}.
+    """Update any subset of the fields → {ok, id, name, link, warnings?}.
 
     None/omitted fields stay untouched (so update cannot CLEAR state —
     that's `set_state(space, name, None)`). `title`, `icon` and `layout`
@@ -627,7 +628,8 @@ def update(space, name, source=None, state=None, readme=None, title=None,
         _set_fields(c, space, oid, {"slug": name})
         _slugs[oid] = name
     warnings += _apply(c, space, app, fields, props, description)
-    out = {"ok": True, "id": oid, "name": name}
+    out = {"ok": True, "id": oid, "name": name,
+           "link": f"any://o/{c.get_space(space)['id']}/{oid}"}
     if warnings:
         out["warnings"] = warnings
     return out

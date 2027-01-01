@@ -1143,6 +1143,30 @@ def test_unknown_tool_name_gets_error_result_not_an_empty_cell():
     assert "no tool named 'llm'" in err["content"] and "`run_cell`" in err["content"]
 
 
+def test_a_tool_stop_without_a_tool_call_never_sends_an_empty_user_message():
+    # seen live: the provider streamed stop_reason tool_use and no content
+    # block; the loop sent back an empty assistant and an empty user
+    # message, the next call was a 400 and the run died without a reply
+    empty = {"parts": [], "stop": "tool", "usage": {"in": 1, "out": 1}}
+    w = World([dict(empty), done_reply("ok")])
+    run(w, uiContext={"spaceId": "sp9"})
+    assert w.chat_posts[-1]["text"] == "ok"
+    for call in w.llm_calls:
+        assert all(m["parts"] for m in call["messages"]), call["messages"]
+    assert w.llm_calls[1]["messages"] == w.llm_calls[0]["messages"]   # asked again, as it was
+    # text and no call: the text stays, a runtime line answers it
+    texty = {"parts": [{"type": "text", "text": "let me look"}], "stop": "tool",
+             "usage": {"in": 1, "out": 1}}
+    w = World([dict(texty), done_reply("ok")])
+    run(w)
+    last = w.llm_calls[1]["messages"][-1]
+    assert last["role"] == "user" and "no tool call arrived" in last["parts"][0]["text"]
+    # it counts toward the malformed budget: the run wraps up, it does not spin
+    w = World([dict(empty) for _ in range(3)] + [done_reply("wrapped")])
+    out = run(w)
+    assert out["stop"] == "wrapup" and w.chat_posts[-1]["text"] == "wrapped"
+
+
 def test_unknown_tool_names_count_toward_malformed_budget():
     bad = {"parts": [{"type": "tool_call", "id": "c", "name": "bash",
                       "args": {"command": "ls"}}],

@@ -1,0 +1,5 @@
+name = "OrganizingModel"
+defaultTargets = ["OrganizingModel"]
+
+[[lean_lib]]
+name = "OrganizingModel"

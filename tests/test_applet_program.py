@@ -564,7 +564,8 @@ def test_a_source_write_marks_the_description_stale_and_a_description_clears_it(
     assert ma.list(SID)[0]["descriptionStale"] is True
     # a description alone is written for the current source
     assert ma.update(SID, "timer", description=DESC2) == {
-        "ok": True, "id": ma.get(SID, "timer")["id"], "name": "timer"}
+        "ok": True, "id": ma.get(SID, "timer")["id"], "name": "timer",
+        "link": f"any://o/{SID}/{ma.get(SID, 'timer')['id']}"}
     got = ma.get(SID, "timer")
     assert got["description"] == DESC2 and got["descriptionStale"] is False
     # update(source) warns too, and says nothing of the scripts it adds
@@ -634,7 +635,8 @@ def test_create_puts_the_mini_app_in_the_sidebar(world):
     srv.objects[hidden]["miniapp"] = {"pos": "z", "hidden": True}
     out = ma.create(SID, "timer", CANONICAL + "<p/>", DESC, GLYPH, title="Timer")
     oid = out["id"]
-    assert out == {"ok": True, "id": oid, "name": "timer", "shown": True, "pos": "a5"}
+    assert out == {"ok": True, "id": oid, "name": "timer", "link": f"any://o/{SID}/{oid}",
+                   "shown": True, "pos": "a5"}
     assert srv.objects[oid]["any"]["collections"] == ["miniapp"]
     assert srv.objects[oid]["miniapp"] == {"pos": "a5", "hidden": False}
     assert [(r["name"], r["kind"], r["hidden"]) for r in any_.list_apps(SID)] == [
@@ -644,7 +646,8 @@ def test_create_puts_the_mini_app_in_the_sidebar(world):
 def test_create_with_sidebar_false_files_nothing(world):
     srv, ma, any_ = world
     out = ma.create(SID, "timer", CANONICAL + "<p/>", DESC, GLYPH, sidebar=False)
-    assert out == {"ok": True, "id": out["id"], "name": "timer", "shown": False}
+    assert out == {"ok": True, "id": out["id"], "name": "timer",
+                   "link": f"any://o/{SID}/{out['id']}", "shown": False}
     row = srv.objects[out["id"]]
     assert row["any"]["collections"] == [] and "miniapp" not in row
     assert any_.list_apps(SID) == []

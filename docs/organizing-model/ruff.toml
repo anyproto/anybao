@@ -1,0 +1,4 @@
+# The model runners are research scripts, kept as they were run; not held to the repo lint rules.
+line-length = 200
+[lint]
+select = ["E9"]

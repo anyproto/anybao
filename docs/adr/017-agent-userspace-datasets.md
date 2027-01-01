@@ -23,6 +23,8 @@ companion PR deletes the built-ins; fresh datasets, old data unread.
 
 ### 0. Home objects — the `bao/v1` bundle and its children
 
+**Amended 2026-12-31 (ADR-039 D4, the Main Context page).** `bao/v1` stays in the bao space only, and memory keeps its one home. A second bundle of bao's, `bao.context/v1`, is installed in ANY space where bao records structure: a derived bundle whose root is one ordinary `page` named "Main Context" (`ensure_space_context` / `get_space_context` of `any@v1`). It holds the map of that space (purpose, where things go, conventions, decisions, prohibitions), which is therefore not a memory item. It has no children and no stores.
+
 **Amended 2026-12-01 (derived store types).** A plain type has no merge rule: two devices that create one xKey while apart end with two types, and then the anchor and the store disagree on the collection (`400 dataset.not_declared`). So the three host store types are no longer plain types. Each is the root of a **derived type bundle** (`typeId` = `rootId`, the same id on every device, computed offline):
 
 | bundle id | xKey | name | datasets |
