@@ -509,7 +509,8 @@ handle, and a model that had to link the object made a handle up
 (staging rig, 2026-11-14). A model also passes a handle where a call
 takes an object id (`get_markdown(space, "ref:object/bcjq4")`); the
 handle reaches the cell as the link of the object, so every any@v1
-function reads an object link in `object_id` as that object. The
+function reads an object link in `object_id`, or in `chat_id` (a
+discussion's chat id is its object's id), as that object. The
 same holds for the `id` condition of a filter
 (`filter={"id": "ref:object/bcjq4"}`, `{"id": {"$in": [...]}}`): the
 server matches `id` on the id alone, so a link there matched nothing

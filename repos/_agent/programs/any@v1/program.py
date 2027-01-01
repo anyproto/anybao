@@ -276,7 +276,7 @@ _DATASET_TIME_KEYS = {d["key"]: _datetime_keys(d) for d in
 # other dataset argument is a store KEY resolved against the host
 # object's types to the collection the declaration reports.
 _CANONICAL_COLLECTIONS = ("chat_messages", "editor_blocks", "objects")
-# the catalog's general chat — the one chat a space has (ADR-027 §1)
+# the catalog's general chat of a space (ADR-027 §1)
 _BAO_BUNDLE = "bao/v1"          # the harness bundle: bao space only (ADR-017 §0)
 # The Main Context page (ADR-039): one ordinary page per space, the root
 # of a DERIVED bundle — the same object id for every device and member.
@@ -457,9 +457,12 @@ _ROW_ROOT_KEYS = {"id", "author", "createdAt", "modifiedAt", "modifiedBy",
 # Groups the server stamps at the record root that no definition owns:
 # `chat` holds a chat's unread counters (unreadCount, unreadMentions,
 # …). Read-only and catalog-less (`GET …/types/chat/properties` is
-# 404), so unlike `_RESERVED_GROUPS` they take no writes and no
-# filter resolution — a normalized read passes them through verbatim.
+# 404), so unlike `_RESERVED_GROUPS` they take no writes — a
+# normalized read passes them through verbatim, and a filter or sort
+# takes exactly the paths in `_CHAT_PATHS`.
 _SERVER_GROUPS = {"chat"}
+_CHAT_COUNTERS = ("unreadCount", "unreadMentions", "unreadReactionsCount")
+_CHAT_PATHS = {f"chat.{k}" for k in (*_CHAT_COUNTERS, "notifyMode")}
 
 # Synthetic catalog rows: the meta rows GET /types (and, for
 # `collection`, GET /collections) list in every space. No object has
@@ -1764,7 +1767,7 @@ class _Client:
         if path in ("any.type", "any.collections"):
             return path   # the membership slots; values resolve separately
         head, _, tail = path.partition(".")
-        if head == "_ver":
+        if head == "_ver" or path in _CHAT_PATHS:
             return path
         if head in _RESERVED_GROUPS:
             # Builtin groups carry real property catalogs too (A19): an
@@ -1804,7 +1807,8 @@ class _Client:
         if not isinstance(resolved_key, str) or "." not in resolved_key:
             return None
         tid, _, pid = resolved_key.partition(".")
-        if tid in _RESERVED_GROUPS or tid == "_ver":
+        if (tid in _RESERVED_GROUPS or tid == "_ver"
+                or resolved_key in _CHAT_PATHS):
             return None
         return next((p.get("kind") for p in self._type_props(space, tid)
                      if p.get("id") == pid), None)
@@ -1867,7 +1871,8 @@ class _Client:
         if not isinstance(resolved_key, str) or "." not in resolved_key:
             return cond
         tid, _, pid = resolved_key.partition(".")
-        if tid in _RESERVED_GROUPS or tid == "_ver":
+        if (tid in _RESERVED_GROUPS or tid == "_ver"
+                or resolved_key in _CHAT_PATHS):
             return cond
         pdef = self._prop_def(space, tid, pid)
         fmt = _slug(pdef)
@@ -3311,6 +3316,55 @@ class _Client:
         """
         return self._call("put", "/v1/local-discovery", {"enabled": bool(enabled)})
 
+    @_public('getter', scoped=False)
+    def unread_chats(self, space=None):
+        """Chats and discussions that hold something unread for the user → rows.
+
+        Answers "what did I miss?". No `space`: every active space.
+        Each row is one object: {uri, id, space, spaceName, name, type,
+        unread, mentions, reactions}, most unread first per space. `type`
+        tells what the messages belong to: `general_chat` is the space's
+        chat; a page, a task or any other type is the discussion on
+        that object. A direct chat's `spaceName` is None: the other
+        person in list_members(space) names it. Read the messages with
+        `query(row["space"], row["id"], "chat_messages",
+        filter={"unread": True}, sort=["_ver.id"])`.
+        The chat you are answering in and trashed objects are left out.
+        Nothing is marked read.
+        """
+        spaces = [self.get_space(_space(space))] if space else self.list_spaces()
+        out = []
+        for sp in spaces:
+            if not space and sp.get("status") != "active":
+                continue
+            try:
+                rows = self.query_objects(
+                    sp["id"],
+                    filter={"$and": [
+                        {"$or": [{f"chat.{k}": {"$gt": 0}} for k in _CHAT_COUNTERS]},
+                        {"any.collections": {"$nin": ["bin"]}}]},
+                    sort=["-chat.unreadCount", "-id"], limit=1000)
+            except AnyError as e:
+                if space:
+                    raise
+                # one space that does not answer must not hide the others
+                print(f"unread_chats: {sp.get('name') or sp['id']} not read: {e}")
+                continue
+            for o in rows:
+                if (sp["id"], o["id"]) == _ANSWERING:
+                    continue
+                chat, meta = o.get("chat") or {}, o.get("any") or {}
+                unread, mentions, reactions = (chat.get(k) or 0 for k in _CHAT_COUNTERS)
+                kind = meta.get("type")
+                if kind in _DEF_MARKERS:
+                    # the general chat's root declares its own type
+                    kind = (o.get("type") or {}).get("xkey") or kind
+                out.append({"uri": o.get("uri"), "id": o["id"], "space": sp["id"],
+                            "spaceName": sp.get("name"), "name": meta.get("name"),
+                            "type": kind, "unread": unread,
+                            "mentions": mentions, "reactions": reactions})
+        return out
+
     @_public('getter')
     def list_unread(self, space, cursor=None, limit=None):
         """What became unread in ONE space on this device → {"changes": [...], "cursor"}.
@@ -3322,8 +3376,8 @@ class _Client:
         reaction and `recordIds` are message ids. Without `cursor`
         the call returns no changes and a cursor at the present: keep
         it and pass it later to get what arrived since. Only what is
-        still unread is listed. For counts, read the `chat` group on
-        a chat's row. `limit` defaults to 100, capped at 1000.
+        still unread is listed. For what is unread now, with counts:
+        unread_chats(). `limit` defaults to 100, capped at 1000.
         """
         r = self._call("get", f"/v1/spaces/{space}/read-state/unread"
                        + self._qs(cursor=cursor, limit=limit))
@@ -3847,16 +3901,15 @@ class _Client:
 
     @_public('getter')
     def general_chat(self, space):
-        """The space's one chat → its id (a string) — the catalog's general chat.
+        """The space's general chat → its id (a string).
 
-        Every space has exactly ONE chat: the server's `general-chat`
-        usecase installs it on a root derived from the bundle id, the
-        same on every device and member, so this call adopts or
-        installs and always lands on the one chat (the chat module is
-        reserved to it — no client can make another). Post there via
-        `chat_send`; READ it via `query(space, chat_id,
-        "chat_messages", sort=["-createdAt"], limit=n)` — never create
-        a chat object or pick one from a query. Cached per run.
+        Every space has exactly one GENERAL chat, the same object on
+        every device and member; this call adopts or installs it, so
+        never create one or pick it from a query. Other chats are
+        discussions: every page, task and bookmark has its own, and its
+        chat id is the object's id. Post via `chat_send`; read either kind
+        via `query(space, chat_id, "chat_messages", sort=["-_ver.id"],
+        limit=n)`. Cached per run.
         """
         chat = self._chat_cache.get(space)
         if chat is None:
@@ -6556,22 +6609,28 @@ class _Client:
     # --- chat messages ---------------------------------------------------------
     @_public('mutator')
     def chat_send(self, space, chat_id, body):
-        """Post a message to a chat object.
+        """Post a message to a chat, or to the discussion on an object.
 
         `body`: `{"text": ...}` — accepted fields exactly `{text,
-        replyToMessageId?, agent?, attachments?}`; the body passes through
-        verbatim and the server rejects any other key (400 request.unknown_field
-        naming the set). `agent` is `{done, name?, react?}`: no `name` signs
-        with your own name; "from X" / "on my behalf" means `name` = "X", no
-        signature in `text`. `react: true` asks the agent serving that chat
-        to start a run on the message (a job's result it must report);
-        without it the agent skips the message. The chat id for a space's conversation is
-        `general_chat(space)` — never a queried or created chat. To READ
-        messages: `query(space, chat_id, "chat_messages", sort=["-createdAt"],
-        limit=n)` (agent_turns is the agentlog, not the conversation). A typed
-        `any://` link in `text` or in an attachment whose space segment is a
-        NAME or missing ships as written and is reported under `warnings` (and
-        printed) — the chip/download it renders is dead until the text is fixed.
+        replyToMessageId?, agent?, attachments?}`; the server rejects any
+        other key (400 request.unknown_field naming the set). The message is
+        signed with your own name: leave `agent` out. `agent` is `{done,
+        name?, react?}`; "from X" means `name` = "X", no signature in `text`.
+        `"agent": None` posts with no label, as if the user typed it: only
+        when the user asks for exactly that. `react: true` asks the agent
+        serving that chat to start a run on the message (a job's result it
+        must report); without it the agent skips the message. `chat_id` is
+        `general_chat(space)` for the space's conversation, or the id of a
+        page, task or bookmark for the discussion on it: the first message
+        starts it, nothing to create. `replyToMessageId` (a message's `id`)
+        answers in that thread; without it the message is a new comment.
+        400 dataset.not_declared: objects of that type have no discussion.
+        To READ messages: `query(space, chat_id, "chat_messages",
+        sort=["-_ver.id"], limit=n)` (agent_turns is the agentlog, not the
+        conversation). A typed `any://` link in `text` or in an attachment
+        whose space segment is a NAME or missing ships as written and is
+        reported under `warnings` (and printed) — the chip or
+        download it renders is dead until the text is fixed.
         The chat you are answering in takes progress bubbles only (`agent.done:
         false`): your reply is posted there for you.
         """
@@ -6581,6 +6640,12 @@ class _Client:
                 "that is the chat you are answering in: your reply lands there by "
                 "itself — just answer. chat_send is for other chats (only progress "
                 "bubbles, agent.done=false, go here)")
+        if isinstance(body, dict):
+            if "agent" not in body:
+                # every message of the agent is signed (ADR-006 §3)
+                body = {**body, "agent": {"done": True}}
+            elif body["agent"] is None:
+                body = {k: v for k, v in body.items() if k != "agent"}
         agent = body.get("agent") if isinstance(body, dict) else None
         if isinstance(agent, dict):
             if (space, chat_id) == _ANSWERING and agent.get("react"):
@@ -6653,8 +6718,8 @@ class _Client:
         every message before it; `reactions=True` clears the unread
         reactions on that one message instead. Forward only: nothing
         marks a message unread again. The user's unread badges drop
-        on every device, so do it when the user asks or when you have
-        told them what the messages say.
+        on every device, so do it only when the user asks for it:
+        never on your own after you read or summarized the messages.
         """
         if message_id is None:
             if reactions:
@@ -8269,14 +8334,18 @@ def _export(name, method):
         except TypeError as e:
             raise TypeError(f"{name}() {e}") from None
         named = _named(bound)
-        if isinstance(named.get("object_id"), str):
-            named["object_id"] = _object_id_of(named["object_id"])
+        # a discussion's chat id is the id of its object, so the model
+        # holds it as a handle too
+        for key in ("object_id", "chat_id"):
+            if not isinstance(named.get(key), str):
+                continue
+            named[key] = _object_id_of(named[key])
             # the span's input holds the full id (ADR-035 §5a): what the
             # run touched is read from it, and a short id there is a
             # second, dead link to the same object (BOB-242)
-            if scoped and _Client._is_short_object_id(named["object_id"]):
-                named["object_id"] = _c()._resolve_object(
-                    _space(named["spaceConfig"]), named["object_id"])
+            if scoped and _Client._is_short_object_id(named[key]):
+                named[key] = _c()._resolve_object(
+                    _space(named["spaceConfig"]), named[key])
         return facade(**named)
 
     fn.__name__ = fn.__qualname__ = name

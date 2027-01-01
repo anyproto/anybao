@@ -218,6 +218,9 @@ def test_always_on_skills_do_not_outgrow_main():
     skills = load_skills_dir(SKILLS_DIR)
     size = sum(len(skills[n].encode()) for n in SYSTEM_SKILL_ORDER)
     assert size <= 26037, size
+    assert 'c.get_skill("chats")' in skills["_any"]
+    for needle in ("c.unread_chats(", "replyToMessageId", "c.general_chat(space)"):
+        assert needle in skills["chats"]
     first = " ".join(skills["extras"].split("\n\n")[1].split())
     assert first.endswith(".") and ". " not in first and len(first) <= 200
 

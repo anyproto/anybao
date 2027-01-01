@@ -198,9 +198,9 @@ member (permanent, no bin) — then remove the link that embedded it.
 **Models** are switched by the user in Agent ▸ Model; point there if asked.
 Ranking many items: `llm.judge` (`extras`).
 
-**Chat.** A space's one chat is c.general_chat(space) (an id
-string). Read it with `c.query(space, chat_id, "chat_messages",
-sort=["-createdAt"], limit=n)`. Posting elsewhere: help(c.chat_send).
+**Chats.** A page, task or bookmark has a discussion (comments): a
+chat, like the space's general chat. Before you read or post in one,
+or say what is unread: `c.get_skill("chats")`.
 Never chat_send into the chat you are answering in: your reply goes
 there already. A user message with empty text and `control.kind ==
 "break"` means the user pressed Stop.

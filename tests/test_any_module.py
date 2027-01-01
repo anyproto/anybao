@@ -21,7 +21,7 @@ def wire(replies=None, status=200, config=None):
 
     def fx(name, payload):
         if name in ("config.get", "runtime.get"):
-            return {"value": (config or {})[payload["key"]]}
+            return {"value": {"agent.name": "bao", **(config or {})}[payload["key"]]}
         assert name.startswith("http."), name
         url = payload["url"].removeprefix("http://any")
         path, _, query = url.partition("?")
@@ -1131,6 +1131,48 @@ def test_the_chat_group_does_not_reload_the_catalog():
     gets = [p for v, p, _ in fx.calls if v == "GET"]
     assert gets.count("/v1/spaces/s1/types") == 1
     assert gets.count("/v1/spaces/s1/types/bafyTASK/properties") == 1
+
+
+def test_chat_counters_filter_and_sort_unresolved():
+    fx = wire(replies={**_CAT, "/objects/query": {"records": []}})
+    c = client(fx)
+    c.query_objects("s1", filter={"chat.unreadCount": {"$gt": 0}},
+                    sort=["-chat.unreadCount"])
+    body = next(b for v, p, b in fx.calls if p.endswith("/objects/query"))
+    assert body["filter"] == {"chat.unreadCount": {"$gt": 0}}
+    assert body["sort"] == ["-chat.unreadCount"]
+    with pytest.raises(ValueError, match="neither a type nor a collection"):
+        c.query_objects("s1", filter={"chat.unread": {"$gt": 0}})
+
+
+def test_unread_chats_says_what_each_unread_belongs_to():
+    fx = wire(replies={
+        **_CAT,
+        "/objects/query": {"records": [
+            {"id": "o1", "chat": {"unreadCount": 3, "unreadMentions": 1},
+             "any": {"name": "Ship it", "type": "bafyTASK"}},
+            {"id": "g1", "chat": {"unreadCount": 2}, "type": {"xkey": "general_chat"},
+             "any": {"name": "General", "type": "__type__"}},
+            {"id": "mine", "chat": {"unreadCount": 1}, "any": {"name": "General"}}]}})
+    c = client(fx)
+    c.list_spaces = lambda: [{"id": "s1", "name": "Dev", "status": "active"},
+                             {"id": "s2", "name": "Old", "status": "deleted"}]
+    g = type(c).unread_chats.__globals__
+    g["_ANSWERING"] = ("s1", "mine")
+    try:
+        rows = c.unread_chats()
+    finally:
+        g["_ANSWERING"] = None
+    assert [{k: v for k, v in r.items() if k != "uri"} for r in rows] == [
+        {"id": "o1", "space": "s1", "spaceName": "Dev", "name": "Ship it",
+         "type": "task", "unread": 3, "mentions": 1, "reactions": 0},
+        {"id": "g1", "space": "s1", "spaceName": "Dev", "name": "General",
+         "type": "general_chat", "unread": 2, "mentions": 0, "reactions": 0}]
+    queried = [p for v, p, _ in fx.calls if p.endswith("/objects/query")]
+    assert queried == ["/v1/spaces/s1/objects/query"]
+    # the exported function takes no argument too
+    inspect.signature(g["unread_chats"]).bind()
+    assert not [p for v, p, _ in fx.calls if "read" in p.rsplit("/", 1)[-1]]
 
 
 def test_catalog_refreshes_once_on_unknown_type_miss():
@@ -2409,6 +2451,15 @@ def test_a_short_object_id_reaches_the_span_as_the_full_id():
                      f"/v1/spaces/{SID}/objects/bafyreia4iso"]
 
 
+def test_an_object_link_as_chat_id_is_that_objects_discussion():
+    fx = wire(replies={}, config={"any.base_url": "http://any"})
+    g, spans = load_spans(fx)
+    g["chat_send"](SID, f"any://o/{SID}/{_FULL_OID}", {"text": "hi"})
+    assert spans[-1][1]["chat_id"] == _FULL_OID
+    assert [p for v, p, _ in fx.calls if v == "POST"] == [
+        f"/v1/spaces/{SID}/objects/{_FULL_OID}/chat/messages"]
+
+
 def test_a_full_object_id_and_other_ids_take_no_read():
     fx = wire(replies={}, config={"any.base_url": "http://any"})
     g, spans = load_spans(fx)
@@ -3124,9 +3175,12 @@ def test_chat_send_signs_an_agent_message_with_the_agents_name():
     c = load(fx)["_Client"]("http://any", None)
     c.chat_send("s1", "c1", {"text": "done", "agent": {"done": True, "react": True}})
     c.chat_send("s1", "c1", {"text": "hi", "agent": {"name": "Tolya", "done": True}})
-    c.chat_send("s1", "c1", {"text": "as the user"})
+    c.chat_send("s1", "c1", {"text": "no agent given"})
+    c.chat_send("s1", "c1", {"text": "as the user", "agent": None})
     assert [body.get("agent") for _, _, body in fx.calls] == [
-        {"done": True, "react": True, "name": "Nova"}, {"name": "Tolya", "done": True}, None]
+        {"done": True, "react": True, "name": "Nova"}, {"name": "Tolya", "done": True},
+        {"done": True, "name": "Nova"}, None]
+    assert "agent" not in fx.calls[-1][2]
 
 
 def test_list_datasets_is_the_model_facing_store_listing():
