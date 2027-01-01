@@ -41,16 +41,21 @@ QUINT_TLC := quint verify $(MODEL_SPEC) --backend tlc --invariant safety
 
 # The model on its own: types, the scripted tests (the 2026-12-09
 # incident among them), random simulation, then TLC over every state of
-# the two bounded models. The last line is the model's own regression
-# test: the whole-record design MUST violate the invariants.
+# the bounded models. The last lines are the model's own regression
+# test: the whole-record design and the self-claiming design MUST
+# violate the invariants.
 model-check:    ## the Quint model: typecheck, tests, simulation, exhaustive check
 	quint typecheck $(MODEL_SPEC)
 	quint test $(MODEL_SPEC)
 	quint run $(MODEL_SPEC) --invariant safety --max-samples $(MODEL_SAMPLES) --max-steps 30
 	$(QUINT_TLC) --init init --step stepFromStart
 	$(QUINT_TLC) --init initAdopted --step stepFromAdopted
+	$(QUINT_TLC) --init initNew --step stepElection
+	$(QUINT_TLC) --init initNoHolder --step stepElection
 	@echo "the whole-record design must violate the invariants:"
 	$(QUINT_TLC) --init initAdoptedWholeRecord --step stepFromAdopted 2>&1 | grep -F '[violation]'
+	@echo "the self-claiming design must violate the invariants:"
+	$(QUINT_TLC) --init initNoHolder --step stepElectionSelfClaim 2>&1 | grep -F '[violation]'
 
 # The model against the code: quint-connect replays random traces of
 # the spec through `anyrt_triggers::machine::Device`; the pinned seeds

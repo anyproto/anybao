@@ -12,13 +12,19 @@
  *   - the store: one version per field, last writer wins, and concurrent
  *     changes ordered by a rule that does not look at time;
  *   - delivery: a change reaches another device late, or never;
- *   - the election: the active device changes only by a manual switch;
+ *   - the election: the devices registry, where a user claims the role
+ *     for a device (the setup, a switch) or deletes a device's row, and
+ *     the server names the winner;
  *   - the user: a repin of a record to a device, by hand.
  *
  * `tests/replay.rs` replays the traces of this model against the Rust
  * machine, action for action (quint-connect).
  *
- * What is not modelled: the standing built-ins (code-owned, their records
+ * A device that cannot read the registry does not boot (ADR-015 §4): here
+ * it is a device for which `Boot` has not happened yet.
+ *
+ * What is not modelled: registry changes that reach the devices in
+ * different orders (two claims made apart), the standing built-ins (code-owned, their records
  * are display only), record deletion, definition edits, the circuit
  * breaker, cron timing.
  */
@@ -27,7 +33,7 @@ module triggers {
 
   /// the devices of the account
   pure val DEVICES = Set("A", "B")
-  /// the device that is active when the model starts
+  /// the device that is active when the model starts (`init`)
   pure val INITIAL = "A"
   /// the chat-responder record (ADR-018 §3): it follows the election
   pure val RESPONDER = "chat-watch"
@@ -37,7 +43,7 @@ module triggers {
   /// an empty `owner`: unassigned
   pure val NOBODY = ""
   /// how many times the user may choose a device (keeps the claim
-  /// number, and so the state space, finite): the first claim, a switch
+  /// numbers, and so the state space, finite): the first claim, a switch
   /// away, a switch back, and one more click
   pure val MAX_CLAIMS = 4
 
@@ -76,16 +82,37 @@ module triggers {
     whole: Fields,
   }
 
+  /// The claim on one device's registry row: the claimer may name
+  /// another device. `seq: 0` is no claim.
+  type Claim = { seq: int, target: str }
+
   type State = {
     // true: a write names only its fields (the shipped design).
     // false: a write carries the whole record (the design before
     // 2026-12-09), kept so the invariants can be shown to catch it.
     fieldScoped: bool,
-    // the election winner in the devices registry
+    // bao is set up: the space and its responder record exist. No
+    // device boots before that (ADR-006 §0)
+    ready: bool,
+    // the devices whose `anyrt` has read the registry and serves
+    booted: Set[str],
+    // the devices with a row in the registry
+    rows: Set[str],
+    // the claim on each device's row
+    claims: str -> Claim,
+    // how many claims the user made
+    clicks: int,
+    // every device the user ever chose
+    chosen: Set[str],
+    // the device the user chose last
+    lastChoice: str,
+    // the winner the server computes, `NOBODY` for none (derived)
     claim: str,
-    // the number of the claim behind the winner: every "use this
-    // device" takes the next one
+    // the highest claim number in the registry (derived)
     claimSeq: int,
+    // what a poll would make each device do now (derived): "takeover",
+    // "standdown" or "none"
+    due: str -> str,
     // the claim number each device last acted on (took over under)
     acted: str -> int,
     // each device's gate: the election as it last saw it
@@ -185,8 +212,34 @@ module triggers {
   pure def setEntry(st: State, d: str, rec: str, e: Entry): State =
     { ...st, reg: st.reg.setBy(d, m => m.set(rec, e)) }
 
-  pure def settle(st: State): State =
-    { ...st, views: DEVICES.mapBy(d => RECORDS.mapBy(r => view(st, d, r))) }
+  /// The server's rule (`space.ActiveDevice`): the highest claim whose
+  /// target still has a row. A claim is gone with the row it stands on,
+  /// so after a deletion an OLDER claim can win.
+  pure def winner(st: State): str =
+    st.rows.fold({ seq: 0, target: NOBODY }, (best, d) => {
+      val c = st.claims.get(d)
+      if (c.seq > best.seq and st.rows.contains(c.target)) c else best
+    }).target
+
+  pure def topSeq(st: State): int =
+    st.rows.fold(0, (m, d) => if (st.claims.get(d).seq > m) st.claims.get(d).seq else m)
+
+  /// The device's rule (`election::Verdict`, ADR-015 §2/§3): active when
+  /// the server names it, standby in every other case; never a claim.
+  pure def dueOf(st: State, d: str): str =
+    if (not(st.booted.contains(d))) "none"
+    else if (st.claim == d)
+      (if (not(st.active.get(d)) or st.claimSeq > st.acted.get(d)) "takeover" else "none")
+    else (if (st.active.get(d)) "standdown" else "none")
+
+  /// fill in the derived fields
+  pure def settle(st: State): State = {
+    val st1 = { ...st, claim: winner(st), claimSeq: topSeq(st) }
+    { ...st1,
+      due: DEVICES.mapBy(d => dueOf(st1, d)),
+      views: DEVICES.mapBy(d => RECORDS.mapBy(r => view(st, d, r))),
+    }
+  }
 
   // ---------------------------------------------------------------- machine
   // One pure function per event of `machine::Device`.
@@ -283,6 +336,16 @@ module triggers {
 
   // ------------------------------------------------------------ environment
 
+  /// A claim for `d`, made on device `at` by a user act: it stands on the
+  /// row of `at` and replaces the claim that was there.
+  pure def click(st: State, at: str, d: str): State =
+    { ...st,
+      claims: st.claims.set(at, { seq: topSeq(st) + 1, target: d }),
+      clicks: st.clicks + 1,
+      chosen: st.chosen.union(Set(d)),
+      lastChoice: d,
+    }
+
   /// The user repins `rec` to `target` (or clears it) from a client of
   /// device `at`: an `owner` write, always field-scoped.
   pure def repin(st: State, at: str, rec: str, target: str, slot: int): State = {
@@ -310,8 +373,17 @@ module triggers {
 
   pure def start(scoped: bool): State = settle({
     fieldScoped: scoped,
+    ready: true,
+    booted: DEVICES,
+    rows: DEVICES,
+    claims: DEVICES.mapBy(d =>
+      if (d == INITIAL) { seq: 1, target: INITIAL } else { seq: 0, target: NOBODY }),
+    clicks: 1,
+    chosen: Set(INITIAL),
+    lastChoice: INITIAL,
     claim: INITIAL,
     claimSeq: 1,
+    due: Map(),
     acted: DEVICES.mapBy(d => if (d == INITIAL) 1 else 0),
     active: DEVICES.mapBy(d => d == INITIAL),
     reg: DEVICES.mapBy(d => RECORDS.mapBy(r => EMPTY)),
@@ -329,29 +401,91 @@ module triggers {
   /// the design before 2026-12-09: whole-record writes
   action initWholeRecord = s' = start(false)
 
-  /// The user chooses device `d` ("use this device") — also when `d` is
-  /// the winner already: the registry takes the claim either way.
-  action switchTo(d: str): bool = all {
-    s.claimSeq < MAX_CLAIMS,
-    s' = settle({ ...s, claim: d, claimSeq: s.claimSeq + 1 }),
+  /// No device serves and nobody was ever chosen. `ready` says whether bao
+  /// is set up.
+  pure def unclaimed(ready: bool): State = settle({ ...start(true),
+    ready: ready,
+    booted: Set(),
+    claims: DEVICES.mapBy(d => { seq: 0, target: NOBODY }),
+    clicks: 0,
+    chosen: Set(),
+    lastChoice: NOBODY,
+    acted: DEVICES.mapBy(d => 0),
+    active: DEVICES.mapBy(d => false),
+  })
+
+  /// a new account, before "Set up Bao"
+  action initNew = s' = unclaimed(false)
+  /// an account with a Bao space and no claim in the registry
+  action initNoHolder = s' = unclaimed(true)
+
+  /// The user sets bao up on `d` (`serve::bootstrap`): the claim, then the
+  /// responder record that lets a device boot.
+  action setupOn(d: str): bool = all {
+    not(s.ready), s.rows.contains(d),
+    s' = settle({ ...click(s, d, d), ready: true }),
   }
+
+  /// `anyrt` starts on `d` and reads the registry. An active boot stamps
+  /// no responder: it cannot tell a stale stamp from a repin.
+  action bootOf(d: str): bool = all {
+    s.ready, not(s.booted.contains(d)), s.rows.contains(d),
+    s' = settle({ ...s,
+      booted: s.booted.union(Set(d)),
+      active: s.active.set(d, s.claim == d),
+      acted: s.acted.set(d, s.claimSeq),
+      tookAt: s.tookAt.set(d, Set()),
+      dirty: s.dirty.set(d, true),
+    }),
+  }
+
+  /// The design before 2026-12-23: a device that sees no holder claims
+  /// for itself. Nobody chose it, so `chosen` stays.
+  action selfClaimBy(d: str): bool = all {
+    s.booted.contains(d), s.rows.contains(d), s.claim == NOBODY,
+    s' = settle({ ...click(s, d, d), chosen: s.chosen, lastChoice: s.lastChoice }),
+  }
+
+  /// The user deletes the row of `d` from another device.
+  action deleteRow(d: str): bool = all {
+    s.rows.contains(d), s.rows.size() > 1,
+    s' = settle({ ...s, rows: s.rows.exclude(Set(d)) }),
+  }
+
+  /// A poll that changes nothing on an active device but the claim number
+  /// it knows: a deleted row can lower the highest one.
+  action pollBy(d: str): bool = all {
+    s.booted.contains(d), s.active.get(d), s.due.get(d) == "none",
+    s.acted.get(d) != s.claimSeq,
+    s' = settle({ ...s, acted: s.acted.set(d, s.claimSeq) }),
+  }
+
+  /// The user, at device `at`, chooses device `d` — also when `d` is the
+  /// winner already: the registry takes the claim either way.
+  action switchFrom(at: str, d: str): bool = all {
+    s.ready, s.clicks < MAX_CLAIMS,
+    s.rows.contains(at), s.rows.contains(d),
+    s' = settle(click(s, at, d)),
+  }
+
+  /// "Use this device"
+  action switchTo(d: str): bool = switchFrom(d, d)
 
   /// `d` learns that it is the winner: a flip from standby, or a newer
   /// claim than the one it acted on (the renewed claim, ADR-015 §3).
   action takeoverBy(d: str, slot: int): bool = all {
-    s.claim == d,
-    not(s.active.get(d)) or s.acted.get(d) < s.claimSeq,
+    s.due.get(d) == "takeover",
     slots(s, d).contains(slot),
     s' = settle(takeover(s, d, slot)),
   }
 
   action standDownBy(d: str, slot: int): bool = all {
-    s.claim != d, s.active.get(d), slots(s, d).contains(slot),
+    s.due.get(d) == "standdown", slots(s, d).contains(slot),
     s' = settle(standDown(s, d, slot)),
   }
 
   action reconcileBy(d: str, slot: int): bool = all {
-    s.dirty.get(d), slots(s, d).contains(slot),
+    s.booted.contains(d), s.dirty.get(d), slots(s, d).contains(slot),
     s' = settle(reconcile(s, d, slot)),
   }
 
@@ -383,9 +517,30 @@ module triggers {
 
   // The step actions: one name per event, so a trace says what happened.
 
-  action Switch = {
+  action Setup = {
     nondet d = DEVICES.oneOf()
-    switchTo(d)
+    setupOn(d)
+  }
+
+  action Boot = {
+    nondet d = DEVICES.oneOf()
+    bootOf(d)
+  }
+
+  action Switch = {
+    nondet at = DEVICES.oneOf()
+    nondet d = DEVICES.oneOf()
+    switchFrom(at, d)
+  }
+
+  action DeleteRow = {
+    nondet d = DEVICES.oneOf()
+    deleteRow(d)
+  }
+
+  action Poll = {
+    nondet d = DEVICES.oneOf()
+    pollBy(d)
   }
 
   action Takeover = {
@@ -441,27 +596,28 @@ module triggers {
   }
 
   action step = any {
-    Switch, Takeover, StandDown, Reconcile, ChatStart, RunFinished, SetEnabled, Repin, Deliver,
+    Setup, Boot, Switch, DeleteRow, Poll,
+    Takeover, StandDown, Reconcile, ChatStart, RunFinished, SetEnabled, Repin, Deliver,
   }
 
   // The exhaustive check (`make model-check`) needs a finite state space
   // of a size CI can walk, so it bounds two things. The writes: once the
   // store holds more than `limit` changes no device writes again, but
   // delivery and a reconcile that writes nothing go on — every trace
-  // still runs to its settled end. The clicks: the claim number stops at
-  // `clicks`.
+  // still runs to its settled end. The clicks: the user stops choosing
+  // at `clicks` claims.
 
   action ReconcileQuiet = {
     nondet d = DEVICES.oneOf()
     all {
-      s.dirty.get(d),
+      s.booted.contains(d), s.dirty.get(d),
       reconcile(s, d, 0).changes.keys().size() == s.changes.keys().size(),
       s' = settle(reconcile(s, d, 0)),
     }
   }
 
   action stepWithin(limit: int, clicks: int): bool = any {
-    all { s.claimSeq < clicks, Switch },
+    all { s.clicks < clicks, nondet d = DEVICES.oneOf() switchTo(d) },
     all {
       s.changes.keys().size() <= limit,
       any { Takeover, StandDown, Reconcile, ChatStart, RunFinished, SetEnabled, Repin, Deliver },
@@ -485,15 +641,32 @@ module triggers {
   /// and back needs two takeovers and two clicks.
   action stepFromAdopted = stepWithin(5, 3)
 
+  /// The election itself, from `initNew` and `initNoHolder`: 3 writes and
+  /// 3 clicks with every way to claim, a row deleted, and each device
+  /// booting at any moment. The trigger acts that do not touch `owner` are
+  /// left out.
+  action stepElection = any {
+    all { s.clicks < 3, any { Setup, Switch } },
+    Boot, DeleteRow, Poll,
+    all { s.changes.keys().size() <= 4, any { Takeover, StandDown, Reconcile, Deliver } },
+    all { s.changes.keys().size() > 4, any { Deliver, ReconcileQuiet } },
+  }
+
+  /// The same with the self-claiming design: it MUST violate `safety`.
+  action stepElectionSelfClaim = any {
+    stepElection,
+    all { s.clicks < 3, nondet d = DEVICES.oneOf() selfClaimBy(d) },
+  }
+
   // ------------------------------------------------------------- properties
 
   /// `d` is the winner, knows it, has acted on the newest claim, has
   /// received every change and has reconciled since: nothing is left for
   /// it to do on its own.
   def settled(d: str): bool = and {
-    s.claim == d,
+    s.booted.contains(d),
     s.active.get(d),
-    s.acted.get(d) == s.claimSeq,
+    s.due.get(d) == "none",
     not(s.dirty.get(d)),
     s.seen.get(d) == s.changes.keys(),
   }
@@ -513,7 +686,8 @@ module triggers {
     EXPLICIT.contains(ownerChange(s, d, r).kind)))
 
   /// SAFETY 2 — a settled winner answers chat, unless an explicit act that
-  /// it had not seen when it became active gave the responder to another
+  /// it had not acted on when it became active (an active boot acts on
+  /// none) gave the responder to another
   /// device. A write that is older than the takeover in every sense that
   /// matters to the user — the previous device's run bookkeeping — cannot
   /// take the responder back.
@@ -531,9 +705,8 @@ module triggers {
 
   /// every device knows the election result, has every change, and has
   /// reconciled
-  val quiet = DEVICES.forall(d => and {
-    s.active.get(d) == (s.claim == d),
-    s.claim == d implies s.acted.get(d) == s.claimSeq,
+  val quiet = s.booted.forall(d => and {
+    s.due.get(d) == "none",
     not(s.dirty.get(d)),
     s.seen.get(d) == s.changes.keys(),
   })
@@ -543,7 +716,24 @@ module triggers {
   val oneResponderWhenQuiet = quiet implies
     DEVICES.filter(d => holdsResponder(d)).size() <= 1
 
-  val safety = and { ownerByExplicitAct, settledWinnerAnswers, oneResponderWhenQuiet }
+  /// SAFETY 4 — a device is active only if a user once chose it (the
+  /// setup, a switch): no device takes the role on its own (ADR-015 §2).
+  val activeWasChosen = DEVICES.forall(d => s.active.get(d) implies s.chosen.contains(d))
+
+  /// SAFETY 5 — with no holder in the registry, a device that has polled
+  /// is in standby and does not hold the responder by the election.
+  val noHolderNoActive = s.claim == NOBODY implies
+    DEVICES.forall(d => s.due.get(d) == "none" implies not(s.active.get(d)))
+
+  val safety = and {
+    ownerByExplicitAct, settledWinnerAnswers, oneResponderWhenQuiet,
+    activeWasChosen, noHolderNoActive,
+  }
+
+  /// NOT an invariant — the stricter rule one may want: the role is with
+  /// the device the user chose last, or with nobody. A deleted row breaks
+  /// it: the server falls back to an older claim (`deletedHolderTest`).
+  val holderIsLastChoice = s.claim == NOBODY or s.claim == s.lastChoice
 
   /// NOT an invariant of the shipped design — the stricter rule one may
   /// want: only a REPIN can keep the responder away from a settled
@@ -665,4 +855,74 @@ module triggers {
       .then(takeoverBy("A", 4))
       .then(reconcileBy("A", 5))
       .expect(and { settled("A"), holdsResponder("A"), safety })
+
+  /// A new account: the setup claims for the device it runs on, and that
+  /// device boots active. A second device boots into standby.
+  run setupTest =
+    initNew
+      .then(setupOn("B"))
+      .then(bootOf("B"))
+      .then(reconcileBy("B", 2))
+      .then(bootOf("A"))
+      .then(deliverTo("A", 2))
+      .then(deliverTo("A", 3))
+      .then(reconcileBy("A", 4))
+      .expect(and { safety, quiet, holdsResponder("B"), not(holdsResponder("A")) })
+
+  /// Nobody holds the role: both devices serve, neither is active, and
+  /// nothing answers until the user chooses one.
+  run noHolderTest =
+    initNoHolder
+      .then(bootOf("A"))
+      .then(bootOf("B"))
+      .then(reconcileBy("A", 2))
+      .then(reconcileBy("B", 2))
+      .expect(and {
+        safety, quiet, s.claim == NOBODY,
+        not(holdsResponder("A")), not(holdsResponder("B")),
+      })
+      .then(switchFrom("B", "A"))  // "Use A", from B
+      .then(takeoverBy("A", 2))
+      .then(reconcileBy("A", 3))
+      .expect(and { settled("A"), holdsResponder("A"), safety })
+
+  /// The only claim is on the deleted row: the role goes to nobody.
+  run deletedOnlyClaimTest =
+    init
+      .then(deleteRow("A"))
+      .then(standDownBy("A", 2))
+      .expect(and { safety, s.claim == NOBODY, not(s.active.get("B")) })
+
+  /// KNOWN GAP (ADR-037 §5) — the user chose A, later B, and deletes the
+  /// row of B. The server falls back to the older claim: A takes over,
+  /// with no new choice.
+  run deletedHolderTest =
+    init
+      .then(switchTo("B"))
+      .then(standDownBy("A", 2))
+      .then(takeoverBy("B", 2))    // the store holds one more write now
+      .then(deleteRow("B"))
+      .expect(and { s.claim == "A", s.due.get("A") == "takeover", not(holderIsLastChoice) })
+      .then(takeoverBy("A", 3))
+      .then(standDownBy("B", 4))
+      .expect(safety)
+
+  /// KNOWN GAP (ADR-037 §5) — the user chooses B while its `anyrt` is
+  /// down. B boots active, and the responder still names A: B does not
+  /// answer. One more click on B repairs it.
+  run chosenWhileDownTest =
+    initNew
+      .then(setupOn("A"))
+      .then(bootOf("A"))
+      .then(reconcileBy("A", 2))
+      .then(switchFrom("A", "B"))
+      .then(deliverTo("B", 2))
+      .then(deliverTo("B", 3))
+      .then(bootOf("B"))           // A sleeps: it never stands down
+      .then(reconcileBy("B", 4))
+      .expect(and { settled("B"), not(holdsResponder("B")), safety })
+      .then(switchTo("B"))
+      .then(takeoverBy("B", 4))
+      .then(reconcileBy("B", 5))
+      .expect(and { settled("B"), holdsResponder("B"), safety })
 }
