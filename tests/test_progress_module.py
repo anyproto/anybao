@@ -208,7 +208,7 @@ def test_done_with_notify_posts_a_visible_trigger_message_with_counts():
     (aspace, chat, body) = fake.chats[-1]
     assert (aspace, chat) == ("agentsp", "chatX")
     # `react` is what makes the watcher treat it as input
-    assert body["agent"] == {"done": True, "react": True}
+    assert body["agent"] == {"name": "trigger:j1", "done": True, "react": True}
     assert "DONE" in body["text"]
     assert "10/10" in body["text"]             # captured before the finish
     assert body["text"].startswith("[trigger: progress]")
@@ -221,7 +221,7 @@ def test_fail_with_notify_posts_the_error_and_bare_space_form():
     (aspace, chat, body) = fake.chats[-1]
     assert (aspace, chat) == ("agentsp", "chat1")
     assert "FAILED: quota" in body["text"]
-    assert body["agent"] == {"done": True, "react": True}
+    assert body["agent"] == {"name": "trigger:j1", "done": True, "react": True}
 
 
 def test_notify_is_best_effort_and_omitted_by_default():

@@ -128,11 +128,19 @@ pub struct ChatInput {
 
 /// The one reaction rule (ADR-009 §8): a message a person sent (no
 /// `agent` group), or an agent message with `agent.react: true`. Who
-/// signed it does not matter: `agent.name` is a label.
+/// signed it does not matter: `agent.name` is a label. Bridge
+/// (2027-01-01): a `trigger:` name without the flag still counts, for
+/// the programs users already have.
 pub fn asks_reaction(record: &Value) -> bool {
     match record.get("agent").filter(|a| !a.is_null()) {
         None => true,
-        Some(agent) => agent.get("react").and_then(Value::as_bool) == Some(true),
+        Some(agent) => match agent.get("react").and_then(Value::as_bool) {
+            Some(react) => react,
+            None => agent
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| n.starts_with("trigger:")),
+        },
     }
 }
 
@@ -558,6 +566,10 @@ mod tests {
         // the name decides nothing: another agent, or an earlier name
         let other = json!({"id": "m2b", "text": "x", "agent": {"name": "Momo"}});
         assert!(matches!(w.on_message("c1", &other), WatchAction::Skip));
+        // a program written before the flag signs `trigger:<job>`
+        let old = json!({"id": "m2d", "text": "x", "agent": {"name": "trigger:zoom"}});
+        assert!(matches!(w.on_message("c1", &old), WatchAction::Start));
+        w.conversation_done("c1");
         // `react` makes an agent message input — the visible nudge
         let nudge = json!({"id": "m2c", "text": "job done",
                            "agent": {"name": "bao", "react": true}});

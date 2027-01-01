@@ -312,6 +312,10 @@ mechanics are:
   the agent answer itself. A detached job sets the flag to have its
   outcome reported with the chat's history in context. A credential
   the user entered needs no flag: it is the user's message (ADR-021 §5).
+  **Bridge (2027-01-01)**: any-ui finds job notices by a
+  `trigger:<job>` name, so jobs still sign with one beside the flag,
+  and a `trigger:` name without the flag counts as a request. Both end
+  when any-ui reads `agent.react`.
 - **Deferred messages (amended 2026-07-23)**: a message that would
   start a conversation while overlays are still pending is queued in
   memory and answered once ready (previously it was consumed and

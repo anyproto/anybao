@@ -13,7 +13,7 @@ pub const DEFAULT_ADDR: &str = "http://127.0.0.1:7001";
 pub const DEFAULT_CONFIG_FILE: &str = "anybao.toml";
 /// The `agent_config` key of the agent's name (ADR-006 §3).
 pub const AGENT_NAME_KEY: &str = "agent.display_name";
-pub const DEFAULT_AGENT_NAME: &str = "Ally";
+pub const DEFAULT_AGENT_NAME: &str = "bao";
 pub const MAX_AGENT_NAME_CHARS: usize = 256;
 
 /// The name as it is stored and signed: trimmed; None when it is blank,

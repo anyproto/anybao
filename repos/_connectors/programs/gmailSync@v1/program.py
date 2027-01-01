@@ -968,7 +968,8 @@ def _notify_agent(agent_space, text):
         chat = _any.general_chat(agent_space)
         sent = _any.chat_send(agent_space, chat, {
             "text": text,
-            "agent": {"done": True, "react": True}})
+            # the name: any-ui finds a job notice by it (ADR-009 §8 bridge)
+            "agent": {"name": "trigger:gmail-backfill", "done": True, "react": True}})
         return (sent or {}).get("id") or chat
     except Exception as e:  # visible in the trace, never fatal
         print(f"notify failed: {type(e).__name__}: {e}")

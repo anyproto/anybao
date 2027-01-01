@@ -303,7 +303,7 @@ constants in `toolcaller@v1.py`, not config.
 
 **The agent's name.** One name, chosen by the user: the
 `agent.display_name` row, else `[agent] name` / `--agent-name`, else
-"Ally". It is 1 to 256 characters on one line; `config.set` refuses
+"bao", the name clients know the agent by. It is 1 to 256 characters on one line; `config.set` refuses
 anything else, a reader treats an invalid row as no row, and null
 resets it. It is read at every use, so a rename is live at once. Every
 message of the agent is signed with it (`agent.name`): the host's own

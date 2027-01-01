@@ -59,7 +59,7 @@ appear only inside the prose.
      end).
    - report: one `c.chat_send(bao, c.general_chat(bao), {"text":
      "New meeting: <name> <any://o/… link>", "agent":
-     {"done": True, "react": True}})` per new meeting;
+     {"name": "trigger:zoom-meetings", "done": True, "react": True}})` per new meeting;
      silent when nothing is new.
 5. Test with a `"once"` trigger at now() + 30, then
    `effects.runs(filter={"triggerId": "zoom-meetings"}, limit=1)`

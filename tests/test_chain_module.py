@@ -155,7 +155,7 @@ def test_last_hop_finishes_the_bar_and_posts_the_summary():
     assert row["message"] == "3/3 done, 0 failed, 0 unfinished"
     (space, chat, body), = fake.chats
     assert (space, chat) == (BAO, "chat1")
-    assert body["agent"] == {"done": True, "react": True}
+    assert body["agent"] == {"name": "trigger:recipes", "done": True, "react": True}
     assert body["text"].startswith("[trigger: recipes] Chain 'recipes' FINISHED: "
                                    "3/3 done, 0 failed, 0 unfinished.")
     assert "do NOT chat_send" in body["text"]

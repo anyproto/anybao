@@ -113,7 +113,9 @@ def _arm_notify(notify, space, job, summary):
         if not chat:
             chat = _any.general_chat(agent_space)
         _any.chat_send(agent_space, chat, {
-            "text": summary, "agent": {"done": True, "react": True}})
+            "text": summary,
+            # the name: any-ui finds a job notice by it (ADR-009 §8 bridge)
+            "agent": {"name": f"trigger:{job}", "done": True, "react": True}})
         return chat
     except Exception as e:  # visible in the trace, never fatal
         print(f"notify failed: {type(e).__name__}: {e}")
