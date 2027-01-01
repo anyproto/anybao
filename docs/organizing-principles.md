@@ -23,7 +23,7 @@ on-demand skill [`organize.md`](../repos/_agent/skills/organize.md)
 | Atomic collection | A small collection that holds one or two properties several kinds share ("Dated" with Date). With no properties: a tag. | Any number |
 | Nested collection | A collection with a parent (experimental in the client). Bao reads the ones a user made and never creates one. See §2.3. | — |
 | Property | One field. It belongs to one owner: a type or a collection. | — |
-| Folders | The page tree: objects under the `wiki` collection with a parent and a position. | — |
+| Outline | An optional view of the page tree: objects under the `wiki` collection. Under a page it shows the pages that page links to, each link alone on its line. | — |
 | App (mini app) | A catalog bundle (tasks, contacts, CRM, journal, meetings, bookmarks) with its own types and collections, or a custom one bao writes. See §8. | — |
 | Record | A row in a dataset inside one object (a chat message, an email). Program plumbing: not an object, not drawn by clients for custom data, and never part of the user's structure. | — |
 
@@ -195,11 +195,12 @@ to the count: the `<xKey>_old` leftover of
 moved to the new property, so the documented last step of a kind
 change needs no second yes.
 
-### 2.4 Folders or collection
+### 2.4 Outline or collection
 
-- Folders place documents for reading; collections give them fields
+- The Outline places documents for reading; collections give them fields
   and lists. Documents read in order or browsed by topic (chapters,
-  an outline, a handbook) are pages placed in Folders, in that order:
+  an outline, a handbook) are pages in the Outline, in that order
+  (links on a parent page, each alone on its line):
   no collection and no "Number" property for them. A record that is
   filtered or sorted goes in a collection. An object can be in both.
 - A value that names pages the space already has (a chapter) is a

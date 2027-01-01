@@ -134,7 +134,7 @@ is the space's README. Bao builds the least structure that does the job.**
 | Nested collection | Exists in the server, experimental in the client. Bao reads a user's and never creates one on its own; when the user asks for a sub-collection by that word, bao says once what un-nesting later hides and then makes it. |
 | Property | One fact about a thing: a label, a date, a link to another object. |
 | Type | A format: what a thing IS when it needs a layout a page cannot give. Rare. |
-| Folders | The page tree: where documents sit for reading. |
+| Outline | An optional view of the page tree: where documents sit for reading. |
 | Catalog mini app | Ready-made structure with screens (tasks, contacts, CRM, journal, meetings, bookmarks). |
 | Custom mini app | A purpose-made surface over the space's data: a dashboard, a form, a board, a calculator. For advanced users, or written by bao on request. |
 | Main Context | One page per space: purpose, where things go, conventions, decisions, prohibitions. What the structure cannot say about itself. |

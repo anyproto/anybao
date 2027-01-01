@@ -2169,7 +2169,7 @@ class _Client:
         object's TYPE must declare a body (`page` does; every type
         `create_type` mints does; a type without one errors here with
         the fix, nothing is retyped). `parent=` puts the object in the
-        space's page tree (Folders in the UI; the `wiki` collection):
+        space's page tree (the Outline in the UI; the `wiki` collection):
         `""` for the top level or a parent object id — the object is
         filed under it with `parentId` and a position after the last
         sibling; `folder=True` marks it a folder. Without `parent` the
@@ -2405,12 +2405,12 @@ class _Client:
 
     @_public('mutator', label="Moving {object} in {space}")
     def move_object(self, space, object_id, parent, folder=None):
-        """Place an object in the page tree (Folders in the UI), or move it.
+        """Place an object in the page tree (the Outline in the UI), or move it.
 
         `parent` is `""` for the top level or a parent object id; the object is
         filed under the `wiki` collection if it is not yet, `parentId` is set and
         a position after the last sibling allocated; `folder=True/False` sets
-        the folder flag. Its type is untouched. "Take it out of Folders" is
+        the folder flag. Its type is untouched. "Take it out of the Outline" is
         `remove_from_collection(space, object_id, "wiki")`. Returns {"objectId",
         "parentId", "pos"}.
         """
@@ -2435,7 +2435,7 @@ class _Client:
         """The page tree under `parent` ("" = top) → rows in sidebar order.
 
         Rows are query_objects-shaped: each starts with `uri`, the link of
-        the page. A space whose tree (Folders in the UI)
+        the page. A space whose tree (the Outline in the UI)
         was never set up has none: returns [].
         """
         if not any(b.get("id") == _WIKI_BUNDLE for b in self.list_bundles(space)):

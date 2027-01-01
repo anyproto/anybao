@@ -214,7 +214,7 @@ Anna and Tom's home library and film log.
 ## Where things go
 - Books: every book we read or want to read; an audiobook is also in Audiobooks.
 - Authors: one page per author; a book links to its author.
-- Recipes: plain pages in the Recipes folder, no collection.
+- Recipes: pages linked from the Recipes page, no collection.
 - Reading board (mini app): Books by status.
 
 ## Conventions
@@ -237,7 +237,7 @@ process, a decision), not for in-progress notes or drafts.
 
 What goes in:
 - Purpose: one line, filled as soon as you know it.
-- Where things go: one line per collection, type, folder or mini app
+- Where things go: one line per collection, type, parent page or mini app
   that you or the user made, named as the user sees it. A rename or
   delete changes or removes that line in the same run.
 - Conventions: rules the structure cannot show (language, what an
