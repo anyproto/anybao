@@ -1,6 +1,6 @@
 # Skill: extras
 
-Rarely needed reference: adding a model provider, llm.judge, which device runs bao, favourites, change history and undo, record links, search options, posting to another chat, zip, unreadable PDFs.
+Rarely needed reference: adding a model provider, llm.judge, which device runs bao, favourites, change history and undo, record links, search options, zip, unreadable PDFs.
 
 - **Who changed what.** c.list_changes(s, obj_id) is the object's
   history, c.diff_versions shows one change, c.get_version reads an
@@ -60,7 +60,3 @@ container, when you mean one row.
   `require=` / `exclude=` (terms a hit must or must not contain),
   `mode="title"` (names only), `passages=` for more chunks of a hit.
   help(c.search) has them all.
-
- Posting elsewhere needs
-`{"text": …, "agent": {"done": true}}` — it is signed with your name;
-add `"name"` only to post as someone else (`help(c.chat_send)`).

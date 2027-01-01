@@ -307,7 +307,8 @@ constants in `toolcaller@v1.py`, not config.
 anything else, a reader treats an invalid row as no row, and null
 resets it. It is read at every use, so a rename is live at once. Every
 message of the agent is signed with it (`agent.name`): the host's own
-bubbles, and a guest's `chat_send` that gives no name. It is a label:
+bubbles, and a guest's `chat_send` that gives no name or no `agent` at all
+(`"agent": None` is the explicit way to post with no label). It is a label:
 no code compares it (ADR-009 §8). Text that vouches for something (the
 credential warning, ADR-021 §8.2) never contains it, because a cell
 can write it.
