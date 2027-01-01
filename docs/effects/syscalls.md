@@ -25,7 +25,8 @@ Route classification (`anybao.routes`, scoped to the any server's base
 URL): GET → read; any-API POST `/query`, `/objects/query`, `/search`,
 `/aggregate` → read `data.read`; other any-API writes → mutate
 `data.write`; LLM completion endpoints (`/v1/messages`,
-`/chat/completions`) → read `llm.chat`; everything else → `net.http`.
+`/chat/completions`, `/v1/responses`) → read `llm.chat`; everything
+else → `net.http`.
 
 Credential injection: `credential: {ref, header, prefix?}` — the host
 resolves `ref` and sets the header AFTER the payload is recorded;

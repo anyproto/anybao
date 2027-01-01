@@ -76,6 +76,14 @@ TARGETS = {
     "ollama-qwen3": {  # keyless local server
         "provider": "openai-compat", "model": "qwen3:8b",
         "base_url": "http://127.0.0.1:11434/v1", "api_key_ref": None, "backend": "ollama"},
+    # the Responses API with reasoning on (ADR-005 §1.9): one golden for
+    # each model before an app offers it
+    **{f"openai-responses-{model}": {
+        "provider": "openai-responses", "model": model,
+        "base_url": "https://api.openai.com/v1", "api_key_ref": "llm.key.openai",
+        "traits": {"thinking": "on"}}
+       for model in ("gpt-6-sol", "gpt-6-luna", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra",
+                     "gpt-6.2-sol", "gpt-6.2-astra")},
 }
 
 MODE = os.environ.get("ANYBAO_LLM_PARITY", "replay")
@@ -211,6 +219,66 @@ def drive(chat, traits, report):
     report["length_stop"] = reply["stop"]
 
 
+def drive_responses(chat, report):
+    """What ADR-005 §1.9 wants seen on the Responses wire: a call the
+    client built (no reasoning item before it), two tool rounds, a cache
+    read, and a wrap-up after a reply that the output cap cut.
+    """
+    msgs = [
+        {"role": "user", "parts": [{"type": "text", "text":
+            "Work in two separate steps, one run_cell call each, never both at once. "
+            "Step 1: compute 1234 * 5678. Step 2, after you saw step 1's result: "
+            "compute that result modulo 97. Then tell me the final number."}]},
+        {"role": "assistant", "parts": [
+            {"type": "tool_call", "id": "recall_1", "name": "run_cell",
+             "args": {"code": "recall('how to answer')"}}]},
+        {"role": "user", "parts": [
+            {"type": "tool_result", "call_id": "recall_1", "is_error": False,
+             "content": "Last value: 'The user wants the bare number.'"}]}]
+    results = iter(["Last value: 7006652", "Last value: 51"])
+    report["rounds"], report["cacheRead"] = 0, []
+    for _ in range(5):
+        reply = chat(msgs, system=SYSTEM, tools=[RUN_CELL])
+        report["cacheRead"].append(reply["usage"]["cacheRead"])
+        msgs.append({"role": "assistant", "parts": reply["parts"]})
+        if reply["stop"] != "tool":
+            break
+        report["rounds"] += 1
+        msgs.append({"role": "user", "parts": [
+            {"type": "tool_result", "call_id": p["id"], "is_error": False,
+             "content": next(results, "Last value: 51")}
+            for p in reply["parts"] if p["type"] == "tool_call"]})
+    report["two_step_text"] = _texts(reply)
+
+    msgs = [{"role": "user", "parts": [{"type": "text", "text":
+             "Prove that there are infinitely many primes of the form 4k + 3."}]}]
+    reply = chat(msgs, system=SYSTEM, tools=[RUN_CELL], max_tokens=64)
+    report["cut_stop"] = reply["stop"]
+    msgs += [{"role": "assistant", "parts": reply["parts"]},
+             {"role": "user", "parts": [
+                 *({"type": "tool_result", "call_id": p["id"], "is_error": True,
+                    "content": "not executed: the reply was cut"}
+                   for p in reply["parts"] if p["type"] == "tool_call"),
+                 {"type": "text", "text": "Stop here. Say in one sentence what is left."}]}]
+    reply = chat(msgs, system=SYSTEM, tools=[RUN_CELL], tool_choice="none")
+    report["wrapup_text"] = _texts(reply)
+
+
+def check_responses(steps, report):
+    assert report["rounds"] >= 2, report
+    assert "51" in report["two_step_text"], report
+    assert report["cacheRead"][1] > 0, "no cache read on the second call"
+    assert report["cut_stop"] == "length" and report["wrapup_text"].strip(), report
+    for n, step in enumerate(steps, 1):
+        events = [json.loads(line[5:]) for line in step["response"]["body"].split("\n")
+                  if line.startswith("data:") and line[5:].strip() != "[DONE]"]
+        final = events[-1]["response"]
+        # the API dropped nothing the adapter sent back
+        assert not final.get("input_transformations"), f"call #{n}"
+        done = [e["item"] for e in events if e["type"] == "response.output_item.done"]
+        assert done == final["output"], f"call #{n}: the terminal event holds other items"
+
+
 # --- hosts: live recorder / offline replayer ---------------------------------
 
 def _secret_env(ref):
@@ -292,11 +360,14 @@ def test_parity(target):
             pytest.skip(f"no golden trace for {target} — not a supported entry yet")
         host = Replayer(prov, json.loads(path.read_text())["steps"])
 
+    steps = [] if MODE == "record" else list(host.steps)
     g = _load(host)
     traits = g["profile"]("codegen")["traits"]
     report = {}
     try:
         drive(g["chat"], traits, report)
+        if prov["provider"] == "openai-responses":
+            drive_responses(g["chat"], report)
     finally:
         if MODE == "record" and host.steps:
             path.write_text(json.dumps({"target": target, "tier": prov, "steps": host.steps},
@@ -317,5 +388,7 @@ def test_parity(target):
     assert report["length_stop"] == "length"
     if traits["cache"] == "markers":
         assert report["cacheRead_second_call"] > 0, "no cache read on the second call"
+    if prov["provider"] == "openai-responses":
+        check_responses(host.steps if MODE == "record" else steps, report)
     if MODE == "replay":
         assert not host.steps, "the golden trace holds more requests than the conversation made"
