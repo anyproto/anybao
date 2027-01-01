@@ -194,7 +194,7 @@ def research(space, question, opts=None):
     """Research `question`; write the result pages into `space`.
 
     `opts`: `{"chatId": …}` posts progress bubbles to that chat while
-    running (with `"agentName"`, default "bao"); omit for a silent
+    running; omit for a silent
     run. Returns `{ok: True, overviewPageId, overviewPageName,
     subPages: [{id, name}], answer, sources: [{url, title, domain}],
     searchQueries, timing, usage}`; provider/config failures return
@@ -211,7 +211,7 @@ def research(space, question, opts=None):
         if chat_id:
             c.chat_send(space, chat_id, {
                 "text": text,
-                "agent": {"name": opts.get("agentName", "bao"), "done": False}})
+                "agent": {"done": False}})
 
     t0 = now()  # noqa: F821 - guest global
     prov = _provider()

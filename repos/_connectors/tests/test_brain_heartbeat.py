@@ -835,7 +835,7 @@ def test_one_notice_per_run_that_made_cards_linking_the_newest():
     mail(s, "m2", thread="t2", at=NOW - 3600, subject="Second")
     mod, out = run(s)
     (notice,) = s.chat
-    assert notice["agent"] == {"name": "bao", "done": True}
+    assert notice["agent"] == {"done": True}
     assert notice["text"] == "2 new cards: First; Second"
     newest = out["cards"][-1]
     assert notice["attachments"] == {"cards": {

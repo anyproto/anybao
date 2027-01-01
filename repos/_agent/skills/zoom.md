@@ -58,8 +58,8 @@ appear only inside the prose.
      record's `internalDate` (write after each object, not at the
      end).
    - report: one `c.chat_send(bao, c.general_chat(bao), {"text":
-     "New meeting: <name> <any://o/… link>", "agent": {"name":
-     "trigger:zoom-meetings", "done": True}})` per new meeting;
+     "New meeting: <name> <any://o/… link>", "agent":
+     {"name": "trigger:zoom-meetings", "done": True, "react": True}})` per new meeting;
      silent when nothing is new.
 5. Test with a `"once"` trigger at now() + 30, then
    `effects.runs(filter={"triggerId": "zoom-meetings"}, limit=1)`

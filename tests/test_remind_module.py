@@ -16,7 +16,7 @@ def run_main(args):
 
     def fx(name, payload):
         if name in ("config.get", "runtime.get"):
-            return {"value": "http://any"}
+            return {"value": {"agent.name": "Nova"}.get(payload["key"], "http://any")}
         calls.append((name, payload))
         return {"status": 201, "headers": {},
                 "body": json.dumps({"recordIds": ["m1"]})}
@@ -39,7 +39,7 @@ def test_remind_posts_agent_chat_message():
     assert payload["url"].endswith("/v1/spaces/s1/objects/chat1/chat/messages")
     body = payload["json"]
     assert body["text"] == "⏰ Reminder: check the oven"
-    assert body["agent"] == {"name": "bao", "done": True}
+    assert body["agent"] == {"name": "Nova", "done": True}
 
 
 def test_remind_survives_missing_text():

@@ -469,10 +469,7 @@ def mail_since(space, mailbox_id, cursor, limit, floor_ms=None, **filters):
 
 # --- one chat notice (ADR-033 §4.8) -------------------------------------------
 
-# brain notices post under the literal agent name, as remind@v1 does: the chat
-# watcher skips its own name, so a notice starts no chat turn and raises one
-# notification; the runtime exposes no configured name to guests (ADR-033 §1.6)
-AGENT_NAME = "bao"
+# no `agent.react`: a notice starts no chat turn and raises one notification
 
 
 def notice(space, text, attachments=None, counts=None):
@@ -481,7 +478,7 @@ def notice(space, text, attachments=None, counts=None):
     A failure is printed and counted in `counts["noticeFailed"]`, never
     raised: the records the notice announces are already written.
     """
-    body = {"text": text, "agent": {"name": AGENT_NAME, "done": True}}
+    body = {"text": text, "agent": {"done": True}}
     if attachments:
         body["attachments"] = attachments
     try:

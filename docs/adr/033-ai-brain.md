@@ -226,12 +226,10 @@ the heartbeat refuse every tick.
     hourly reconcile repairs deletions, an edit holds until fixed;
   - a request waits for the next ticker pass;
   - nothing starts the brain but a yes in chat: a user who never talks
-    to Bao about mail, people or promises never gets it, by design;
-  - brain notices post under the literal agent name `bao`, as
-    `remind@v1` does.
+    to Bao about mail, people or promises never gets it, by design.
 - What would need runtime code is kept in any-ui's
   `docs/plans/2026-10-25-ai-brain-later.md`: a send gate, built-in brain
-  jobs, run ids stamped on writes, the configured agent name for guests,
+  jobs, run ids stamped on writes,
   non-chat event triggers, enforced capabilities, a second Google
   account.
 - Calendar and meeting sync are not part of this ADR; the passes that
@@ -406,10 +404,9 @@ fail-closed. Three more rules live there once:
   of mail. Rows come in landing order; a pass that needs date order
   sorts them.
 - **One notice** (`notice(space, text, attachments)`): a chat message
-  under the literal agent name `bao` with `done: true`, which the chat
-  watcher skips as its own, so it starts no chat turn and raises one
-  notification (§4.8). The runtime exposes no configured agent name to
-  guests. A failure is printed and counted, never raised.
+  signed with the agent's name, `done: true` and no `react`, so it
+  starts no chat turn and raises one notification (§4.8). A failure is
+  printed and counted, never raised.
 - **One identity → person rule** (`IdentityResolver`, §7.5): a chat
   account identity is kept out when the exclusion list names it
   (`identities`) or when any person it may be is excluded. `exclusions()` resolves the persons excluded by id to the
@@ -849,12 +846,12 @@ sender "mbx1", recipients ["B@x.io", "a@x.io"], format "text/plain", cardId "car
 
 ### 4.8 Standups, not chat messages; one notice
 
-Any chat message whose `agent.name` is neither empty nor the serving
-agent's name starts a chat turn, and every `done: true` agent message
+An agent message with `agent.react: true` starts a chat turn, and every
+`done: true` agent message
 raises a notification. So each brain job writes one `standups` row per
 run that did something, and the Cards view shows them with repeats
 collapsed. The chat gets one notice per heartbeat run that created
-cards: `{text: "<n> new cards: <titles…>", agent: {name: "bao", done:
+cards: `{text: "<n> new cards: <titles…>", agent: {done:
 true}, attachments: {cards: {type: "brain_cards", link:
 "any://o/<space>/<hub>/cards/<newest card id>"}}}` — the record form of
 the link, through `brainKit.notice` (§2.6), under the literal name `bao`.

@@ -470,7 +470,7 @@ A `local.key.*` request posts the same `credential_request`
 attachment (§2) — one carrier, no new type — with text that carries
 the warning, because old clients render only the text:
 
-> ⚠ Code written by bao (reviewed by no one) asks for a credential:
+> ⚠ Code written by your agent (reviewed by no one) asks for a credential:
 > {label} (`local.key.{name}`). It will be sent only to {hosts}.
 
 any-ui renders it as the credential card with a warning strip, the

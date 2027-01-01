@@ -301,17 +301,24 @@ mechanics are:
   sees it. Timestamps play no part: `createdAt` is the author's
   clock and is never compared (ADR-019). An inject carries the
   record's `messageId` so the trace names what entered a run.
-  **Name-scoped self-skip (amended 2026-08-16)**: "agent-authored"
-  means THIS agent's own `agent.name` (or a nameless agent record —
-  the conservative read of legacy rows), for both the watcher skip and
-  the backlog cut. A chat message under a FOREIGN agent name
-  (`trigger:gmail-backfill`, a peer agent) is user-side input: it
-  starts/injects a conversation like a human message, and counts as
-  unanswered in the backlog. This is the visible-nudge mechanism —
-  detached jobs post their outcome into the chat under a `trigger:*`
-  identity and the loop answers it with history in context. A future
-  `source` field on chat messages can carry this distinction for UI
-  rendering.
+  **The reaction rule**: the agent reacts to a message a person sent
+  (no `agent` group) and to an agent message with `agent.react: true`.
+  It skips every other agent message. The watcher, the event sources
+  (ADR-018) and the backlog share the rule; the backlog ends at the
+  first finished agent message that asks for no reaction. `agent.name`
+  takes no part, so a rename changes nothing, and two agents in one
+  chat never answer each other unless one asks. The default is silence:
+  a forgotten flag loses one reaction, the opposite default would let
+  the agent answer itself. A detached job sets the flag to have its
+  outcome reported with the chat's history in context. A credential
+  the user entered needs no flag: it is the user's message (ADR-021 §5).
+  **Bridge (2027-01-01)**: any-ui finds job notices by a
+  `trigger:<job>` name, so jobs still sign with one beside the flag,
+  and a `trigger:` name without the flag counts as a request. Programs
+  reach devices that still run an older app: without `agent.name` in
+  the runtime they sign with the `agentName` argument, else "bao", and
+  a server that refuses `react` gets the message without it. All of it
+  ends before the release.
 - **Deferred messages (amended 2026-07-23)**: a message that would
   start a conversation while overlays are still pending is queued in
   memory and answered once ready (previously it was consumed and
@@ -333,7 +340,7 @@ watch is the dispatch path of the reserved `chat-watch` trigger record
 ("Chat responder"): it connects iff this device owns that enabled
 record, and every conversation start counts on the record's rollup.
 Everything above about the snapshot backlog, the deferred-boot bubble,
-dedup and the name-scoped self-skip is unchanged — it is the native
+dedup and the reaction rule is unchanged — it is the native
 handler behind `program: internal:chat-watch`, never a program run.
 
 **Amended 2026-09-16 (BOB-133) — readiness is "usable", never "up to
