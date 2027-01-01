@@ -317,7 +317,7 @@ user's language.
 | Section | Content | Written by |
 |---|---|---|
 | Purpose | One line: what the space is for, who uses it. Filled as soon as bao knows it. | Bao drafts, the user corrects |
-| Where things go | One line per collection, type, folder or custom mini app, named as the user sees it, when where a thing goes is not obvious from the name and description. | Bao |
+| Where things go | One line per collection, type, parent page or custom mini app, named as the user sees it, when where a thing goes is not obvious from the name and description. | Bao |
 | Conventions | Rules the structure cannot show: language, what an empty value means, who fills a field. | Bao and the user |
 | Decisions | A choice between two shapes, or a correction by the user: one line with its date and its why. "2026-12-31: genre is a property, not collections. Anna wants one list." | Bao |
 | Do not | Only what the user forbade, in their words: "Never create a collection without asking." Bao never invents one. | The user (bao records them) |

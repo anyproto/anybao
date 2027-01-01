@@ -75,7 +75,7 @@ user names an app's own kind by its word (tasks, contacts, a journal,
 meetings, bookmarks, deals); a list named by its role (clients,
 suppliers, students) is a collection in the space in view, even when
 its rows are people or companies. What the user asks for goes to the
-space in view. Documents read in order are pages placed in Folders,
+space in view. Documents read in order are pages in the Outline,
 not a collection with a number (`reports/persona-know.md`).
 
 **Amended 2026-12-31 (the exclusivity gate).** A type needs a reason
