@@ -1199,7 +1199,7 @@ def cmd_recheck(a):
 PRINCIPLES = {
     "P1": "s01 s12 s13 s16 s17", "P2": "s02 s03 s23", "P3": "s04 s05 s07 s21",
     "P4": "s06 s18 s24 s33 s34 s35 s36 s37", "P5": "s01 s08 s10",
-    "P6": "s09 s10 s11 s14 s15 s19 s20 s22 s30 s31 s32", "P7": "s25 s26 s27 s28 s29",
+    "P6": "s09 s10 s11 s14 s15 s19 s20 s22 s30 s31 s32", "P7": "s25 s26 s27 s28 s29 s38 s39",
 }
 
 

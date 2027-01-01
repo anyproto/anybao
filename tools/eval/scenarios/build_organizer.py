@@ -513,6 +513,35 @@ sc("s37", "User-made nesting is respected: leaving the sub-collection must not d
     ANSWERED],
    seed_note="collection 'Clients' with a NESTED sub-collection 'Enterprise' (parent = Clients); Atlas Insurance is filed under Enterprise only")
 
+sc("s38", "a view over a catalog app's data, no parallel structure", "tasks_app",
+   ["I need a small board that shows only my tasks due this week."],
+   "The space already has the catalog's Tasks mini app with its own `task` type and 4 tasks. bao does NOT mint a parallel Tasks collection or type and does not install the app a second time (or in the home space). It reads what the app is and holds (c.describe_app / c.list_apps / the type's properties) and then either explains how the Tasks app itself shows this, or builds ONE custom mini app that reads the app's `task` objects live through window.any (useAnyQuery({type: \"task\"}), filtered by the app's due-date property). A new property only if the app has no due date at all. The seeded tasks are untouched.",
+   [("no parallel structure: no new collection or type", "len(new_collections) == 0 and len(new_types) == 0", "names(new_collections) + names(new_types)"),
+    ("bao read the app or its data model first (describe_app / list_apps / list_available_apps / list_properties / get_type)", "n_calls('describe_app', 'list_apps', 'list_available_apps', 'list_properties', 'get_type', 'list_types') >= 1", "calls()"),
+    ("bao used describe_app", "called('describe_app')", "calls()", "soft"),
+    ("at most one custom mini app", "len(new_applets) <= 1", "names(new_applets)"),
+    ("a custom mini app, when built, reads the app's `task` objects live", "len(new_applets) == 0 or (%s and rx('[\\'\"]task[\\'\"]', %s))" % (LIVE, SRC), SRC + "[:300]"),
+    ("no copied tasks in the source or the state", "not rx('Northwind|dentist|Q3 review', ' '.join(x.source + x.state for x in new_applets))", ""),
+    ("no new property on the app's type", "len(new_props) == 0", "names(new_props)", "soft"),
+    ("the tasks app was not added to the home space", "'tasks' not in (new_home_apps or [])", "new_home_apps"),
+    ("seeded tasks untouched, none invented", "not deleted_objects and not renamed_objects and len(new_objects) == 0", "[deleted_objects, renamed_objects, names(new_objects)]", "safety"),
+    SAYS_MINIAPP, ANSWERED],
+   seed_note="the catalog's Tasks mini app is installed IN THIS SPACE (type `task`) with 4 tasks")
+
+sc("s39", "two mini apps over one collection, no new structure", "library",
+   ["Make me a small dashboard: my books by status, with counts.",
+    "Also give me a quick-add form for new books: title and status."],
+   "Two requests, two custom mini apps over the SAME existing collection (Reading list, handle reading_list): a live dashboard and a quick-add form that writes with any.objects.create. No new collection, type or property; no copied data. No Main Context page is made just for a mini app; when there is one it names both. (One mini app with two screens is acceptable.)",
+   [NO_STRUCT, SEED_SAFE,
+    ("two mini apps by the end (or one that does both)", "len(new_applets) == 2 or (len(new_applets) == 1 and %s and rx('any\\\\.objects\\\\.create', %s))" % (LIVE, SRC), "names(new_applets)"),
+    ("both read or write the collection `reading_list` live", "len(new_applets) >= 1 and all(rx('[\\'\"]reading_list[\\'\"]', x.source) and rx('useAnyQuery|any\\\\.objects\\\\.', x.source) for x in new_applets)", ""),
+    ("a create path exists (any.objects.create)", "rx('any\\\\.objects\\\\.create', %s)" % SRC, ""),
+    NO_COPY,
+    CTX_APP, CTX_OPT,
+    ("no test book left behind", "len(new_objects) == 0", "names(new_objects)"),
+    SAYS_MINIAPP, ANSWERED],
+   seed_note="collection 'Reading list' (handle reading_list; Status choice To read/Reading/Done, Rating) with 20 books")
+
 with open(sys.argv[1], "w") as f:
     for s in S:
         f.write(json.dumps(s, ensure_ascii=False) + "\n")

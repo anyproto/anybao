@@ -104,19 +104,19 @@ in §4 and §6.
 
 **What we ask the team to decide** (options and evidence in §5):
 
-1. Tags across several kinds: a collection per tag, one multi-choice
-   property on each collection, or one small shared collection?
-2. May a mini app keep user records of its own?
-3. May bao add a property to a catalog app's own collection?
-4. Should a confirmed un-nest, delete or retype need a user turn
+1. May a mini app keep user records of its own?
+2. May bao add a property to a catalog app's own collection?
+3. Should a confirmed un-nest, delete or retype need a user turn
    between the refusal and the confirmation?
-5. Does nesting stay experimental, and bao away from it, until the
+4. Does nesting stay experimental, and bao away from it, until the
    client asks before it hides values?
-6. If the client lets users create types, does the default flip?
-7. A split by time the user asks for by name ("a list per month"):
+5. If the client lets users create types, does the default flip?
+6. A split by time the user asks for by name ("a list per month"):
    build it, or offer the grouped view first?
 
-**Decided today** (ADR-039): P1 to P8 as written. **Not proven:**
+**Decided** (ADR-039): P1 to P8 as written. There are no tags beside
+collections: a tag is a collection with no properties (owner,
+2027-01-01; the options compared: `reports/variant-tags.md`). **Not proven:**
 see §6 "Known gaps".
 
 ## 1. The concept in one page
@@ -797,7 +797,6 @@ have their own caveats, stated in each file.
 
 | Decision | Options | What we know | Who decides |
 |---|---|---|---|
-| Tags across kinds (open, not a bug) | (a) a collection per tag, with no properties; (b) one multi-choice property on each collection that needs the tags; (c) one small shared collection ("Topics") that holds one multi-choice property and is assigned to every kind | (a) is the owner's position ("Instead of tags just use collections with no properties", `reports/team-debate.md` §1) and the current skill text. Bao does it: 3 of 3 runs for one label across two kinds (s34), 3 of 3 for five topic tags across two collections (pk16: five empty collections). Cost: one sidebar entry per tag value; in the 47-turn session "I want tags" became four collections that were deleted and rebuilt two turns later (`reports/sim-studio.md`). (b) is what the knowledge-work persona report recommends; a proposed sentence gave 3/3 with a multi-choice on each collection, at the cost of the option list existing twice. (c) keeps one option list. The three-way head-to-head (33 runs, 11 per arm, `reports/variant-tags.md`): rubric (a) 1.82, (b) 1.96, (c) 1.87, so the judge cannot separate them; (a) leaves 6.5 new collections per run and 20–21 sidebar rows after 18 tags, (b) 2.5 same-named properties whose option lists diverged in 1 of 2 growth runs and no UI view across kinds, (c) one collection with one property; tokens per run 172k / 193k / 209k. The study's verdict: one kind → a property; open-ended tags across kinds → (c); a few stable labels that are places → (a). The skill still teaches (a); the combined wording was not run | Owner, Kaye |
 | App-own data in mini apps | (a) all user records are objects (P7); (b) a mini app may own its records | Plain Mini apps v2 kept every habit in app storage, 7/14 checks; with P7, 14/14 after a check fix (`MINIAPPS-V2.md`). Two of three blind judges prefer the baseline on P7 (`reports/judge-final.md`). Borderline cases (a timer log, poll votes) are not covered. A dashboard cannot read collections on main, so bao baked a snapshot and then a one-minute trigger (`reports/sim-studio.md`) | Owner, Kaye |
 | Adding a property to an app's collection | (a) never: the app's definitions are the app's (the skill today); (b) allowed when the user names the field | Bao added a "contact person" property to the CRM app's `deal` collection in 6 of 6 countable runs before the rule (`reports/persona-work.md`); the rule sentence turned the scenario green in one proof run. Where the user's field then lives is not designed | Owner, Kaye, Sergey |
 | Confirm interlock | (a) the call passes when it repeats the value the refusal named (today; the value names each owner with its count); (b) a refusal on record from an earlier message is required, which needs refusals to outlive a run (runtime work) | (b) was tried inside any@v1 as "no confirm in the message that was refused" and reverted: the refusal's value does not reach the next message, so the run that carries the yes reads it again and was blocked, 0 of 3 on the un-nest scenario. Today the model, not the code, waits for the yes (`reports/redteam.md` F3; `reports/formal-model-2.md`); in the evals bao waited | Owner, Sergey |

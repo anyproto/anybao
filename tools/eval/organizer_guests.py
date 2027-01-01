@@ -476,6 +476,18 @@ def main(args):
             except Exception as e:  # noqa: BLE001
                 out["applet_error"] = str(e)[:200]
         return out
+    if fx == "tasks_app":
+        # the catalog's tasks app installed in THIS space
+        try:
+            out["setup"] = [{k: r.get(k) for k in ("usecase", "xKey", "installed")}
+                            for r in a.setup_app("tasks", space=space)]
+            for name in ("Send the invoice to Northwind", "Book the dentist",
+                         "Prepare the Q3 review", "Renew the domain"):
+                a.create_object(space, {"type": "task", "name": name})
+            out["tasks"] = 4
+        except Exception as e:  # noqa: BLE001
+            out["tasks_error"] = str(e)[:300]
+        return out
     if fx == "messy":
         a.create_collection(space, {
             "name": "Books", "xKey": "books",
