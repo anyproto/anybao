@@ -61,7 +61,7 @@ Write the body in Any's markdown, with the toggle and callout markers exactly as
 
 The sections:
 
-1. **Header:** "Notes drafted by Bao — not written by <the user's name>."
+1. **Header:** "Notes drafted by <your name> — not written by <the user's name>."
 2. **Sources**, one line:
    - N threads where they actually wrote (not just cc'd), N transcripts, and the other sources;
    - "last updated <date>".
@@ -108,7 +108,7 @@ The sections:
   - A transcript quote links to its exact line: `any://o/<space>/<meeting id>/transcript/<segment id>`.
 - **One claim, one quote.** A claim with no quote gets cut.
 - **The user's own words:** don't quote the user back to themselves. Use a one-line summary and a [source], unless their wording is the fact (a promise, a number, a deadline).
-- **Bao's advice:** it carries no quote and is labelled "Bao's suggestion".
+- **Your advice:** it carries no quote and is labelled "<your name>'s suggestion".
 - **Personal details and tastes:**
   - Only what the person said, with the date they said it; never inferred. A wrong detail costs more trust than a missing one.
   - An empty section reads "nothing in the record".

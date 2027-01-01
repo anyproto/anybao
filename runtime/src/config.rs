@@ -11,6 +11,20 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_ADDR: &str = "http://127.0.0.1:7001";
 pub const DEFAULT_CONFIG_FILE: &str = "anybao.toml";
+/// The `agent_config` key of the agent's name (ADR-006 §3).
+pub const AGENT_NAME_KEY: &str = "agent.display_name";
+pub const DEFAULT_AGENT_NAME: &str = "Ally";
+pub const MAX_AGENT_NAME_CHARS: usize = 256;
+
+/// The name as it is stored and signed: trimmed; None when it is blank,
+/// too long, or carries a control character (it lands in the prompt).
+pub fn valid_agent_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    let ok = !name.is_empty()
+        && name.chars().count() <= MAX_AGENT_NAME_CHARS
+        && !name.chars().any(char::is_control);
+    ok.then(|| name.to_string())
+}
 
 /// Serde mirror of `anybao.toml`. Unknown keys are a parse error —
 /// typos fail loudly (ADR-009 §1, no forward-compat lenience).
@@ -159,6 +173,7 @@ pub struct Config {
     /// a strict lookup that never creates, for tests and rigs. None
     /// (the default) = the space the account marks `anySpaceType: bao`.
     pub agent_space: Option<String>,
+    /// the agent's name while `agent_config` has no `agent.display_name`
     pub agent_name: String,
     pub control_port: u16,
     pub overlays: BTreeMap<String, Overlay>,
@@ -215,7 +230,7 @@ impl Default for Config {
         Config {
             addr: DEFAULT_ADDR.into(),
             agent_space: None,
-            agent_name: "bao".into(),
+            agent_name: DEFAULT_AGENT_NAME.into(),
             control_port: 7010,
             overlays: BTreeMap::new(),
             traces_dir: "traces".into(),
@@ -640,7 +655,7 @@ traces = "t"
         let c = Config::from_toml("").unwrap();
         assert_eq!(c.addr, DEFAULT_ADDR);
         assert_eq!(c.agent_space, None);
-        assert_eq!(c.agent_name, "bao");
+        assert_eq!(c.agent_name, DEFAULT_AGENT_NAME);
         assert_eq!(c.control_port, 7010);
         assert!(c.overlays.is_empty());
         assert_eq!(c.traces_dir, PathBuf::from("traces"));

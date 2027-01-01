@@ -5476,10 +5476,11 @@ class _Client:
         `body`: `{"text": ...}` — accepted fields exactly `{text,
         replyToMessageId?, agent?, attachments?}`; the body passes through
         verbatim and the server rejects any other key (400 request.unknown_field
-        naming the set). `agent.name` is the rendered author line, free text:
-        "from X" / "on my behalf" means `name` = "X", no signature in `text`;
-        in the chat you are answering in it must be your own agent name
-        (`trigger:` is reserved). The chat id for a space's conversation is
+        naming the set). `agent` is `{done, name?, react?}`: no `name` signs
+        with your own name; "from X" / "on my behalf" means `name` = "X", no
+        signature in `text`. `react: true` asks the agent serving that chat
+        to start a run on the message (a job's result it must report);
+        without it the agent skips the message. The chat id for a space's conversation is
         `general_chat(space)` — never a queried or created chat. To READ
         messages: `query(space, chat_id, "chat_messages", sort=["-createdAt"],
         limit=n)` (agent_turns is the agentlog, not the conversation). A typed
@@ -5495,6 +5496,14 @@ class _Client:
                 "that is the chat you are answering in: your reply lands there by "
                 "itself — just answer. chat_send is for other chats (only progress "
                 "bubbles, agent.done=false, go here)")
+        agent = body.get("agent") if isinstance(body, dict) else None
+        if isinstance(agent, dict):
+            if (space, chat_id) == _ANSWERING and agent.get("react"):
+                raise ValueError("agent.react in the chat you are answering in "
+                                 "would start a run on your own message")
+            if not agent.get("name"):
+                name = effect("runtime.get", {"key": "agent.name"})["value"]  # noqa: F821
+                body = {**body, "agent": {**agent, "name": name}}
         return self._post_message(space, chat_id, body)
 
     # The agent runs as the user's account: "own" below is every message

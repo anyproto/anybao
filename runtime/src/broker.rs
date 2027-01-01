@@ -218,6 +218,20 @@ pub trait ConfigStore: Send + Sync {
     fn set(&self, key: &str, value: &Value) -> Result<(), String>;
 }
 
+/// The agent's name (ADR-006 §3): the stored row, else `fallback` (the
+/// runtime config's name). Err = the store could not be read.
+pub fn agent_name(store: Option<&dyn ConfigStore>, fallback: &str) -> Result<String, String> {
+    let stored = match store {
+        Some(s) => s.read(crate::config::AGENT_NAME_KEY)?,
+        None => None,
+    };
+    Ok(stored
+        .as_ref()
+        .and_then(Value::as_str)
+        .and_then(crate::config::valid_agent_name)
+        .unwrap_or_else(|| fallback.to_string()))
+}
+
 pub trait SecretSource: Send + Sync {
     /// Err = the store could not be reached (a typed failure, not a
     /// miss); Ok(None) = no row / empty value.
@@ -2335,10 +2349,19 @@ impl Broker {
 
     /// `runtime.get {key}` → `{value}`: runtime wiring (`any.base_url`,
     /// `overlays.aliases`) — a different namespace from agent config,
-    /// served from the runtime config, never the space.
+    /// served from the runtime config, never the space. `agent.name` is
+    /// the one value the space can override: `agent_name` above.
     fn sys_runtime_get(&self, payload: &Value) -> Result<Value, EffectFailure> {
         let key = payload.get("key").and_then(|k| k.as_str()).unwrap_or("");
         match self.runtime.get(key) {
+            Some(Value::String(fallback)) if key == "agent.name" => {
+                agent_name(self.config_store.as_deref(), fallback)
+                    .map(|name| json!({"value": name}))
+                    .map_err(|e| EffectFailure {
+                        type_: "ConfigError".into(),
+                        message: format!("could not read the agent name: {e}"),
+                    })
+            }
             Some(v) => Ok(json!({"value": v})),
             None => Err(EffectFailure {
                 type_: "KeyError".into(),
@@ -2358,10 +2381,23 @@ impl Broker {
                 type_: "TypeError".into(),
                 message: "config.set without key".into(),
             })?;
-        let value = payload.get("value").cloned().ok_or(EffectFailure {
+        let mut value = payload.get("value").cloned().ok_or(EffectFailure {
             type_: "TypeError".into(),
             message: "config.set without value".into(),
         })?;
+        if key == crate::config::AGENT_NAME_KEY && !value.is_null() {
+            value = value
+                .as_str()
+                .and_then(crate::config::valid_agent_name)
+                .map(Value::String)
+                .ok_or(EffectFailure {
+                    type_: "ValueError".into(),
+                    message: format!(
+                        "{key:?} is a name of 1 to {} characters on one line, or null",
+                        crate::config::MAX_AGENT_NAME_CHARS
+                    ),
+                })?;
+        }
         if self.is_secret_key(key) {
             return Err(EffectFailure {
                 type_: "ConfigError".into(),
@@ -5530,6 +5566,34 @@ mod tests {
         );
         // never reachable through config.get
         assert!(b.sys_config_get(&json!({"key": "any.base_url"})).is_err());
+    }
+
+    #[test]
+    fn agent_name_is_the_stored_row_else_the_runtime_config() {
+        let mut b = make_broker("run_agent_name");
+        b.config_store = Some(Arc::new(MemConfigStore(Mutex::new(BTreeMap::new()))));
+        b.runtime.insert("agent.name".into(), json!("mybot"));
+        let name =
+            |b: &Broker| b.sys_runtime_get(&json!({"key": "agent.name"})).unwrap()["value"].clone();
+        let set = |b: &mut Broker, v: Value| {
+            b.sys_config_set(&json!({"key": "agent.display_name", "value": v}))
+        };
+        assert_eq!(name(&b), "mybot");
+        // a rename is live in the same run; no script is special
+        for (raw, stored) in [
+            ("  Nova ", "Nova".to_string()),
+            ("日本語", "日本語".into()),
+            ("trigger:x", "trigger:x".into()),
+            (&"🦊".repeat(256), "🦊".repeat(256)),
+        ] {
+            set(&mut b, json!(raw)).unwrap();
+            assert_eq!(name(&b), stored);
+        }
+        for bad in [json!(" "), json!("a\nb"), json!("a".repeat(257)), json!(1)] {
+            assert_eq!(set(&mut b, bad).unwrap_err().type_, "ValueError");
+        }
+        set(&mut b, Value::Null).unwrap();
+        assert_eq!(name(&b), "mybot");
     }
 
     #[test]

@@ -91,13 +91,13 @@ def _push_error(tally, err):
 
 
 def _notify(agent_space, job, text):
-    # a VISIBLE `trigger:<job>` chat message (ADR-014 §6): the watcher
-    # treats a foreign agent name as input, so the loop reports it with
-    # the chat's history in context. Best-effort: never fails the hop.
+    # a VISIBLE chat message with `agent.react` (ADR-014 §6): the
+    # watcher takes it as input, so the loop reports it with the
+    # chat's history in context. Best-effort: never fails the hop.
     try:
         chat = _any.general_chat(agent_space)
         sent = _any.chat_send(agent_space, chat, {
-            "text": text, "agent": {"name": f"trigger:{job}", "done": True}})
+            "text": text, "agent": {"done": True, "react": True}})
         return (sent or {}).get("id") or chat
     except Exception as e:  # visible in the trace, never fatal
         print(f"notify failed: {type(e).__name__}: {e}")
@@ -147,7 +147,7 @@ def start(agent_space, job, program, items, method="step", args=None,
     FIRST: the chain only records a failure. A failed item is counted
     and the hop goes on; a hop that dies before reporting leaves its
     items unfinished, three in a row stop the chain. One bar `job`
-    spans the hops; the last hop posts a `trigger:<job>` summary into
+    spans the hops; the last hop posts a summary into
     your chat, which you then report. stop() disarms pending hops.
     """
     agent_space = _space_id(agent_space)

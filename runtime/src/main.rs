@@ -373,6 +373,7 @@ fn run_cmd(spec: String, args: Value, opts: RunOpts, how: RunHow) -> Result<()> 
         .unwrap_or_else(|| addr.clone());
     let mut runtime: BTreeMap<String, Value> = BTreeMap::new();
     runtime.insert("any.base_url".into(), Value::String(any_base.clone()));
+    runtime.insert("agent.name".into(), json!(host.agent_name));
     // `bao.space` (ADR-017 §0): the memory home. A --config key
     // wins; --from-space is that space by definition (below)
     if let Some(v) = config.remove("bao.space") {

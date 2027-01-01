@@ -1164,11 +1164,11 @@ def test_chain_ends_in_steady_state_arming_agent_nudge_only():
     prog = fake.processes["gmail-backfill.sp"]
     assert prog["state"] == "done" and prog["done"] == 0
     assert fake.state()["chain_processed"] == 0
-    # the finished chain posts a VISIBLE trigger:* message the watcher
-    # answers (name-scoped skip, ADR-009 §8) — no trigger record
+    # the finished chain posts a VISIBLE message with agent.react the watcher
+    # answers (the reaction rule, ADR-009 §8) — no trigger record
     (space, chat, body) = fake.chats[-1]
     assert (space, chat) == ("agentsp", "chat1")
-    assert body["agent"]["name"] == "trigger:gmail-backfill"
+    assert body["agent"] == {"done": True, "react": True}
     assert "FINISHED" in body["text"] and out["notified"] == "msg1"
     assert not any(r[3].startswith("gmailSyncNotify") for r in fake.records)
 
@@ -1185,7 +1185,7 @@ def test_chain_circuit_breaker_stops_after_failed_hops_and_notifies():
     assert fake.state()["chain_hop"] == 9      # bookkeeping stays truthful
     (space, chat, body) = fake.chats[-1]
     assert (space, chat) == ("agentsp", "chat1")
-    assert body["agent"]["name"] == "trigger:gmail-backfill"
+    assert body["agent"] == {"done": True, "react": True}
     assert "STOPPED" in body["text"] and out["notified"] == "msg1"
 
 

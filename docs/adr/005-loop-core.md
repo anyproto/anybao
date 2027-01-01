@@ -1036,7 +1036,9 @@ emptied soul falls back to the shipped one instead of composing none.
 soul is FREE TEXT: the harness reads no structure out of it — no tag
 line, no named sections, no description property — so the user's
 editing contract is "write who Bao is, in any shape". Capped at 2000
-tokens, head kept, a marker names the cut.
+tokens, head kept, a marker names the cut. The shipped `_soul` and
+`welcome` carry `{agent_name}`, which the loop fills (ADR-006 §3); the
+runtime context states the name and wins over an edited soul.
 
 Content rule: the soul is the only "You are" in the prompt. Every other
 skill states METHOD (`_core`: "you act through one tool, `run_cell`";

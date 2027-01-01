@@ -4,7 +4,7 @@ arms hop 1 after the bar exists; a hop arms its successor BEFORE the
 work and stamps it with the tally AFTER; a failed item is counted and
 the hop goes on; a dead predecessor (no stamp) counts as unfinished
 and three in a row stop the chain; the last hop finishes the bar and
-posts the trigger:<job> summary; stop() disarms pending hops and a
+posts the summary to react to; stop() disarms pending hops and a
 disarmed successor is never rewritten.
 """
 
@@ -155,7 +155,7 @@ def test_last_hop_finishes_the_bar_and_posts_the_summary():
     assert row["message"] == "3/3 done, 0 failed, 0 unfinished"
     (space, chat, body), = fake.chats
     assert (space, chat) == (BAO, "chat1")
-    assert body["agent"] == {"name": "trigger:recipes", "done": True}
+    assert body["agent"] == {"done": True, "react": True}
     assert body["text"].startswith("[trigger: recipes] Chain 'recipes' FINISHED: "
                                    "3/3 done, 0 failed, 0 unfinished.")
     assert "do NOT chat_send" in body["text"]

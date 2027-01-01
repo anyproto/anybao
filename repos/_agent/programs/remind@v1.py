@@ -17,4 +17,4 @@ def main(args):
     text = (args or {}).get("text") or "(reminder with no text)"
     return c.chat_send(args["space"], args["chatId"],
                        {"text": f"⏰ Reminder: {text}",
-                        "agent": {"name": "bao", "done": True}})
+                        "agent": {"done": True}})

@@ -97,10 +97,9 @@ def tick(space, job, current, total=None, detail=None, label=None):
 
 def _arm_notify(notify, space, job, summary):
     """Best-effort visible nudge (ADR-014 §6): post the outcome into
-    the agent chat as a `trigger:<job>` agent message. The watcher's
-    name-scoped self-skip (ADR-009 §8 amendment) treats a foreign
-    agent name as user-side input, so the message triggers the loop
-    naturally — visible in chat, not from the user, answered with the
+    the agent chat as an agent message with `react: true` (ADR-009
+    §8), so the message triggers the loop — visible in
+    chat, not from the user, answered with the
     chat's history in context. Never raises.
     """
     try:
@@ -114,7 +113,7 @@ def _arm_notify(notify, space, job, summary):
         if not chat:
             chat = _any.general_chat(agent_space)
         _any.chat_send(agent_space, chat, {
-            "text": summary, "agent": {"name": f"trigger:{job}", "done": True}})
+            "text": summary, "agent": {"done": True, "react": True}})
         return chat
     except Exception as e:  # visible in the trace, never fatal
         print(f"notify failed: {type(e).__name__}: {e}")
@@ -144,7 +143,7 @@ def done(space, job, notify=None):
     behind. Want final counts in that linger? tick() them
     just before done(). Idempotent when nothing is live. `notify`:
     pass `baoSpaceConfig` (or a `{spaceId, chatId}` dict / agent
-    space) to post a visible `trigger:<job>` chat message that
+    space) to post a visible chat message that
     triggers the loop — the agent reports completion in that chat with
     history in context. For detached (trigger-driven) jobs; pointless
     for work you run inline in your own turn.
@@ -207,7 +206,7 @@ def fail(space, job, error, detail=None, notify=None):
     record of a failure is the notify chat message and the job's own
     state, not the bar. A start()/tick() of
     the same job reopens it (the retry path). `notify`: same as
-    done() — a visible `trigger:<job>` chat message triggers the loop
+    done() — a visible chat message triggers the loop
     so the agent tells the user what broke.
     """
     pid = _pid(space, job)

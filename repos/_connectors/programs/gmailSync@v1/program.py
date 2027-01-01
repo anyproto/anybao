@@ -957,10 +957,10 @@ def _arm_hop(agent_space, space, address, q, gen, hop):
 
 
 def _notify_agent(agent_space, text):
-    # Chain end (drained or breaker) posts a VISIBLE `trigger:*` chat
-    # message (the progress@v1 §6 mechanism): the name-scoped watcher
-    # treats a foreign agent name as user-side input, so the loop
-    # answers it with the chat's history in context — attributed in
+    # Chain end (drained or breaker) posts a VISIBLE chat message with
+    # `agent.react` (the progress@v1 §6 mechanism): the watcher takes
+    # it as input, so the loop answers it with the chat's
+    # history in context — attributed in
     # chat, not impersonating the user, no trigger plumbing. (Was an
     # invisible toolcaller once-trigger before 2026-08-16.)
     # Best-effort: the sync result must not fail on a notify hiccup.
@@ -968,7 +968,7 @@ def _notify_agent(agent_space, text):
         chat = _any.general_chat(agent_space)
         sent = _any.chat_send(agent_space, chat, {
             "text": text,
-            "agent": {"name": "trigger:gmail-backfill", "done": True}})
+            "agent": {"done": True, "react": True}})
         return (sent or {}).get("id") or chat
     except Exception as e:  # visible in the trace, never fatal
         print(f"notify failed: {type(e).__name__}: {e}")

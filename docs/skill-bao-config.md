@@ -207,7 +207,7 @@ SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 curl -s -X POST "$A/v1/spaces/$SP/objects/$CHAT/chat/messages" \
   -H 'Content-Type: application/json' \
   -d "{\"text\": \"which model are you running on right now? one line.\",
-       \"agent\": {\"name\": \"$ME\"}}" | jq -c '{recordIds, rejections}'
+       \"agent\": {\"name\": \"$ME\", \"done\": true, \"react\": true}}" | jq -c '{recordIds, rejections}'
 
 # poll until a finished bao bubble arrives (a run can take a minute)
 for i in $(seq 1 60); do

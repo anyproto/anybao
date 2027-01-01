@@ -293,12 +293,24 @@ scope and one bootstrap shape.
 
 **What is config, what is not.** Agent config is what programs read
 through `config.get`: `llm.tier.*` (ADR-006 §0 tiers), `search.provider.
-websearch`, `search.provider.deepresearch`. Runtime wiring is a
+websearch`, `search.provider.deepresearch`, `agent.display_name`. Runtime wiring is a
 different namespace with a different effect: `runtime.get` serves
 `any.base_url` (from `addr`) and `overlays.aliases` (from the toml
 `[overlays]` table) — per device, from the runtime config, never the
-space. The behavioral knobs (`loop.max_turns` etc.) are module
+space. One value joins the two: `runtime.get("agent.name")` is the
+agent's name (below). The behavioral knobs (`loop.max_turns` etc.) are module
 constants in `toolcaller@v1.py`, not config.
+
+**The agent's name.** One name, chosen by the user: the
+`agent.display_name` row, else `[agent] name` / `--agent-name`, else
+"Ally". It is 1 to 256 characters on one line; `config.set` refuses
+anything else, a reader treats an invalid row as no row, and null
+resets it. It is read at every use, so a rename is live at once. Every
+message of the agent is signed with it (`agent.name`): the host's own
+bubbles, and a guest's `chat_send` that gives no name. It is a label:
+no code compares it (ADR-009 §8). Text that vouches for something (the
+credential warning, ADR-021 §8.2) never contains it, because a cell
+can write it.
 
 **Store.** `agent_config` on the host-written config child of the
 bao/v1 bundle (ADR-017 §0): one record per dotted key, `{key, value}`;

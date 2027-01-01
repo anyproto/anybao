@@ -121,17 +121,11 @@ dormant — no `api.UICommand` extension upstream.
 `done(...)`/`fail(...)` accept `notify` — `baoSpaceConfig`, a
 `{spaceId, chatId}` dict, or an agent-space config (chat defaults to
 its general chat). When set, the terminal call posts a VISIBLE chat
-message under the agent identity `trigger:<job>` ("[trigger: progress]
-Job X … is DONE — 10/10 / FAILED: …"). The watcher's name-scoped
-self-skip (ADR-009 §8 amendment: only the serving agent's own
-`agent.name` never self-triggers) makes that message trigger the loop
-like a user message — so the agent answers it in the chat with the
-conversation's history in context, and the nudge itself is visible,
-attributed, and not impersonating the user. (First cut armed an
-invisible toolcaller once-trigger instead; replaced because the
-visible message keeps chat history coherent and needs no trigger
-plumbing. A future `source` field on chat messages can carry the
-trigger identity for distinct UI rendering.) Best-effort: a
+message with `agent.react: true` ("[trigger: progress] Job X … is
+DONE — 10/10 / FAILED: …"). The reaction rule (ADR-009 §8) makes it
+start the loop like a user message, so the agent answers it in the chat
+with the conversation's history in context, and the nudge itself is
+visible and does not impersonate the user. Best-effort: a
 notification hiccup never fails the job. For detached trigger-driven
 jobs only — inline work reports in its own turn. Provisional; revisit
 alongside the any-native facility's terminal events.
@@ -175,7 +169,7 @@ to be cut into runs.
 - **One bar** (`job`, started by `start()` before hop 1 exists, §1),
   ticked per item at most every 30 s (the 45 s heartbeat, §4
   amendment) and finished by the last hop; a stopped chain fails the
-  bar. **The end is a `trigger:<job>` chat message** (§6) with the
+  bar. **The end is a chat message with `agent.react`** (§6) with the
   counts and the first errors, which the loop reports to the user.
 - **The skill side** (`_core`): a many-item job is a helper first,
   tested on one item, then batches per cell that write as they go;

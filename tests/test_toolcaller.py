@@ -55,6 +55,8 @@ class World:
 
     # --- guest globals -----------------------------------------------------
     def effect(self, name, payload=None):
+        if name == "runtime.get":
+            return {"value": {"agent.name": "Nova"}[payload["key"]]}
         if name == "mailbox.drain":
             items, self.mail = self.mail, []
             return {"items": items}
@@ -230,7 +232,7 @@ def test_done_turn_posts_reply_and_persists_turn():
     assert out["stop"] == "done" and out["replies"] == ["hello"]
     # the bubble names its run (ADR-005 §3)
     assert w.chat_posts[-1] == {"text": "hello",
-                                "agent": {"name": "bao", "done": True,
+                                "agent": {"name": "Nova", "done": True,
                                           "debugLink": "run_x"}}
     turn = w.turns[0]
     assert turn["userText"] == "go" and turn["traceRef"] == "run_x"
@@ -532,13 +534,14 @@ def test_first_conversation_rides_the_message_with_the_welcome_reference():
     # one situation line on the user message, then the shipped `welcome`
     # body (read on demand, never the stable prefix); llm-only
     w = World([done_reply("hi")])
-    w.skills = {"welcome": "# Skill: welcome\n\nI'm Bao, {name}.\n"}
+    w.skills = {"welcome": "# Skill: welcome\n\nI'm {agent_name}, {name}.\n"}
     run(w)
     call = w.llm_calls[0]
     user = call["messages"][-1]["parts"][0]["text"]
     assert user.startswith("go\n\n[runtime: first conversation in this chat")
-    assert "Greet the user by name" in user
-    assert "I'm Bao, {name}." in user
+    assert "greet the user by name" in user
+    assert "I'm Nova, {name}." in user
+    assert "- your name: Nova (" in call["system"]
     # after the text, before the timestamp stamp
     assert user.index("[runtime: first conversation") < user.index("[now: ")
     assert "welcome" not in call["system"]      # the body never rides the prefix
@@ -553,7 +556,7 @@ def test_first_conversation_rides_the_message_with_the_welcome_reference():
 
     # a chat with history is not a first conversation
     w = World([done_reply("ok")])
-    w.skills = {"welcome": "I'm Bao, {name}."}
+    w.skills = {"welcome": "I'm {agent_name}, {name}."}
     w.__class__ = type("W3", (WithHistory,), {})
     run(w)
     user = w.llm_calls[0]["messages"][-1]["parts"][0]["text"]
@@ -561,7 +564,7 @@ def test_first_conversation_rides_the_message_with_the_welcome_reference():
 
     # a quiet run carries no situation (ADR-008 §5)
     w = World([done_reply("ok")])
-    w.skills = {"welcome": "I'm Bao, {name}."}
+    w.skills = {"welcome": "I'm {agent_name}, {name}."}
     run(w, quiet=True)
     assert "first conversation" not in w.llm_calls[0]["messages"][-1]["parts"][0]["text"]
 
@@ -573,7 +576,7 @@ def test_progress_bubbles_for_interim_text():
               cells=[{"ok": True, "prints": [], "last": None, "error": None}])
     run(w)
     assert {"text": "working on it",
-            "agent": {"name": "bao", "done": False,
+            "agent": {"name": "Nova", "done": False,
                       "debugLink": "run_x"}} in w.chat_posts
 
 
@@ -582,7 +585,7 @@ def test_a_run_without_a_trace_ref_posts_no_debug_link():
     w = World([done_reply("hello")])
     run(w, traceRef="")
     assert w.chat_posts[-1] == {"text": "hello",
-                                "agent": {"name": "bao", "done": True}}
+                                "agent": {"name": "Nova", "done": True}}
 
 
 def test_unknown_stop_reason_raises():

@@ -89,8 +89,8 @@ Consequences that follow, and are intended:
   `args ∪ {"event": {"space", "objectId", "messageId", "text",
   "agent"?}}`. An `updated` record (a reaction toggle, a text edit)
   is never input: not for event triggers, not for the chat
-  responder. Self-authored messages (the agent's own name — the
-  ADR-009 §8 name-scoped rule) never fire.
+  responder. An agent message fires only with
+  `agent.react: true` (the ADR-009 §8 reaction rule).
   **Promoted rows (amended 2026-10-20, BOB-204)**: `added` means the
   record ENTERED the watch's visible window (`limit: 64`), not that
   it was written. The server keeps one row past the limit and, when

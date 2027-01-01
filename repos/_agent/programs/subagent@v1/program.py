@@ -30,7 +30,7 @@ def delegate(space, task, opts=None):
     starts with fresh context — no chat history,
     no auto-recall, and it cannot post to chat; ceilings bound the
     run (default maxTurns 30). `opts`: {"maxTurns"?, "maxTokensTotal"?,
-    "tier"?, "agentName"? (default "bao-sub"), "chatId"?}. `report`
+    "tier"?, "chatId"?}. `report`
     is the child's final reply text; `stop` is "done" or "wrapup" (a
     ceiling hit — the report is then a progress summary, not a
     completion).
@@ -42,7 +42,6 @@ def delegate(space, task, opts=None):
                 "stop": "error", "turns": 0, "tokens": 0}
     args = {"space": space, "chatId": opts.get("chatId", ""),
             "userText": task, "quiet": True,
-            "agentName": opts.get("agentName", "bao-sub"),
             "maxTurns": opts.get("maxTurns", _MAX_TURNS)}
     for k in ("maxTokensTotal", "tier", "bootTokens", "traceRef"):
         if k in opts:

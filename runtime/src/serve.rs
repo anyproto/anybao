@@ -2895,6 +2895,7 @@ fn boot_on_space(
     // and nowhere else (ADR-017 §0); the guest memory verbs take no space
     runtime.insert("bao.space".into(), Value::String(space.clone()));
     runtime.insert("overlays.aliases".into(), serde_json::to_value(&aliases)?);
+    runtime.insert("agent.name".into(), json!(cfg.agent_name));
 
     // kernel is embedded (ADR-009 §4) — the cage always boots eagerly;
     // the wait set (§8) only gates program runs
@@ -2946,10 +2947,11 @@ fn boot_on_space(
         &chat_watch_id,
     );
     write_triggers(&client, &space, &anchor, &stores.triggers_ds, &boot_writes)?;
+    let boot_agent_name = cfg.agent_name.clone();
     let shared = Arc::new(Shared {
         device: Mutex::new(device),
         scheduler: Mutex::new(sched),
-        watcher: Mutex::new(Watcher::new(&cfg.agent_name)),
+        watcher: Mutex::new(Watcher::default()),
         backlog: Mutex::new(Vec::new()),
         event_sources: Mutex::new(BTreeMap::new()),
         chat_watch_id,
@@ -2982,6 +2984,7 @@ fn boot_on_space(
         status: Default::default(),
         activity: Default::default(),
         roster: Mutex::new(None),
+        last_agent_name: Mutex::new(boot_agent_name),
     });
 
     let mut threads = vec![
@@ -3149,6 +3152,8 @@ pub struct RunCtx {
     /// `resolve_sender` on age or on an unknown creator; None until
     /// the first successful read
     pub roster: Mutex<Option<(Instant, crate::triggers::Roster)>>,
+    /// the agent's name at the last successful read (`agent_name`)
+    pub last_agent_name: Mutex<String>,
 }
 
 impl RunCtx {
@@ -3305,6 +3310,21 @@ impl RunCtx {
                 Err(e)
             }
         }
+    }
+
+    /// The agent's name, for the messages the host posts. A failed read
+    /// keeps the last name: a bubble must go out.
+    pub fn agent_name(&self) -> String {
+        let store = self
+            .config_store
+            .as_deref()
+            .map(|s| s as &dyn crate::broker::ConfigStore);
+        let mut last = self.last_agent_name.lock().unwrap();
+        match crate::broker::agent_name(store, &self.cfg.agent_name) {
+            Ok(name) => *last = name,
+            Err(e) => warn!("agent name unreadable, keeping {:?}: {e}", *last),
+        }
+        last.clone()
     }
 
     fn broker(&self, spec: &str, run_id: String) -> Broker {
@@ -3617,9 +3637,8 @@ fn post_credential_requests(ctx: &RunCtx, refs: &[String]) -> usize {
             // only that); no program is named — a name would be the
             // requester's claim; the run is the provenance the host vouches for
             format!(
-                "⚠ Code written by {} (reviewed by no one) asks for a credential: {label} \
+                "⚠ Code written by your agent (reviewed by no one) asks for a credential: {label} \
                  (`{r}`). It will be sent only to {}.",
-                ctx.cfg.agent_name,
                 if hosts.is_empty() {
                     "nowhere".to_string()
                 } else {
@@ -3645,7 +3664,7 @@ fn post_credential_requests(ctx: &RunCtx, refs: &[String]) -> usize {
             format!("I need a credential to continue: {label} (`{r}`{used_for}).")
         };
         let marker = if setup_model { "&setup=model" } else { "" };
-        let mut agent = json!({"name": ctx.cfg.agent_name, "done": true});
+        let mut agent = json!({"name": ctx.agent_name(), "done": true});
         if let Some(run) = row
             .and_then(|row| row.get("requestedBy"))
             .and_then(Value::as_str)
@@ -3756,7 +3775,7 @@ fn append_host_turn(ctx: &RunCtx, user_text: &str, trace_ref: &str, end: HostTur
         &ctx.client,
         &ctx.space,
         &ctx.chat,
-        &ctx.cfg.agent_name,
+        &ctx.agent_name(),
         user_text,
         trace_ref,
         end,
@@ -3877,7 +3896,7 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
             .collect();
         let args = json!({
             "space": ctx.space, "chatId": ctx.chat, "userText": input.text,
-            "uiContext": input.context, "agentName": ctx.cfg.agent_name, "traceRef": run_id,
+            "uiContext": input.context, "traceRef": run_id,
             "codeSpace": ctx.code_space, "overlays": overlays});
         let result = ctx.run(
             "agent:toolcaller@v1",
@@ -3924,7 +3943,7 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
                     &ctx.chat,
                     &json!({
                     "text": format!("Still waiting for `{refs}` — see the credential prompt above.{why}"),
-                    "agent": {"name": ctx.cfg.agent_name, "done": true}}),
+                    "agent": {"name": ctx.agent_name(), "done": true}}),
                 );
             }
             if died_on_miss {
@@ -3975,7 +3994,7 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
                         "Still fetching my agent code: {specs} hasn't synced to this device yet. \
                          I'll answer as soon as it arrives."
                     ),
-                    "agent": {"name": ctx.cfg.agent_name, "done": true}}),
+                    "agent": {"name": ctx.agent_name(), "done": true}}),
                 );
                 shared.backlog.lock().unwrap().push(ChatInput {
                     deferrals: input.deferrals + 1,
@@ -3989,7 +4008,7 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
                     &ctx.chat,
                     &json!({
                     "text": "Stopped.",
-                    "agent": {"name": ctx.cfg.agent_name, "done": true,
+                    "agent": {"name": ctx.agent_name(), "done": true,
                               "outcome": "interrupted", "debugLink": trace_ref}}),
                 );
                 // …and writes the turn the guest could not (ADR-005 §3):
@@ -4032,7 +4051,7 @@ fn start_or_inject(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, input: ChatInput) {
                     &ctx.chat,
                     &json!({
                     "text": text,
-                    "agent": {"name": ctx.cfg.agent_name, "done": true,
+                    "agent": {"name": ctx.agent_name(), "done": true,
                               "outcome": "error", "debugLink": trace_ref}}),
                 );
                 // …and writes the turn the guest could not (ADR-005
@@ -4085,7 +4104,7 @@ fn watch_chat(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, stop: &AtomicBool) -> Res
             // down or booting — are answered instead of dropped. The
             // watcher's seen-set dedups across reconnect snapshots.
             "snapshot" => {
-                let backlog = snapshot_backlog(&frame.data, &ctx.cfg.agent_name);
+                let backlog = snapshot_backlog(&frame.data);
                 if backlog.is_empty() {
                     continue;
                 }
@@ -4169,7 +4188,7 @@ fn watch_chat(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, stop: &AtomicBool) -> Res
                                     &ctx.chat,
                                     &json!({
                                     "text": format!("Not ready yet: {status}."),
-                                    "agent": {"name": ctx.cfg.agent_name, "done": true}}),
+                                    "agent": {"name": ctx.agent_name(), "done": true}}),
                                 );
                                 shared.backlog.lock().unwrap().push(input);
                             }
@@ -4183,18 +4202,17 @@ fn watch_chat(shared: &Arc<Shared>, ctx: &Arc<RunCtx>, stop: &AtomicBool) -> Res
     Ok(())
 }
 
-/// Messages newer than this agent's last own reply, oldest first. The
+/// Messages newer than the last agent reply, oldest first. The
 /// snapshot window is sorted `-createdAt`: walk from the newest record
-/// and stop at the first SELF-authored one (own `agent.name`, or a
-/// nameless agent record — same rule as the watcher, ADR-009 §8
-/// amendment) — everything before it is unanswered. Foreign
-/// agent-named messages (`trigger:*` nudges, peers) count as
+/// and stop at the first finished agent message that asks for no
+/// reaction (the watcher's rule, ADR-009 §8) — everything before it is
+/// answered. Agent messages with `agent.react: true` count as
 /// unanswered input. Snapshot records are bare docs (each carries its
 /// own `id`), unlike the `{id, doc}` entries of `changes` frames.
-fn snapshot_backlog(data: &Value, self_name: &str) -> Vec<Value> {
+fn snapshot_backlog(data: &Value) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for rec in data["records"].as_array().unwrap_or(&Vec::new()) {
-        if Watcher::is_self_message(rec, self_name) {
+        if !crate::triggers::asks_reaction(rec) {
             // a done:false progress bubble is not an answer — keep
             // scanning; the cut is the last TERMINAL self reply
             if rec["agent"]["done"].as_bool().unwrap_or(true) {
@@ -4639,8 +4657,7 @@ fn event_source_thread(
                             state.seed(&records);
                         }
                         "changes" => {
-                            for record in state.fresh(records_in(&frame.data), &ctx.cfg.agent_name)
-                            {
+                            for record in state.fresh(records_in(&frame.data)) {
                                 fire_event(&shared, &ctx, &space, &object_id, &record);
                             }
                         }
@@ -6728,9 +6745,23 @@ mod tests {
             msg("a1", "reply", true),
             msg("u1", "answered", false),
         ]});
-        let backlog = snapshot_backlog(&data, "bao");
+        let backlog = snapshot_backlog(&data);
         let ids: Vec<&str> = backlog.iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["u2", "u3"]);
+    }
+
+    #[test]
+    fn snapshot_backlog_ignores_names() {
+        // ADR-009 §8: a reminder signed with an earlier name still ends
+        // the backlog; a job's result waits for its answer
+        let data = json!({"records": [
+            {"id": "n1", "text": "job done", "agent": {"name": "Nova", "done": true, "react": true}},
+            {"id": "r1", "text": "⏰", "agent": {"name": "Momo", "done": true}},
+            {"id": "u1", "text": "old"},
+        ]});
+        let backlog = snapshot_backlog(&data);
+        let ids: Vec<&str> = backlog.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["n1"]);
     }
 
     #[test]
@@ -6739,7 +6770,7 @@ mod tests {
             msg("a1", "reply", true),
             msg("u1", "answered", false),
         ]});
-        assert!(snapshot_backlog(&data, "bao").is_empty());
+        assert!(snapshot_backlog(&data).is_empty());
     }
 
     #[test]
@@ -6758,7 +6789,7 @@ mod tests {
             msg("u2", "do the thing", false),
             msg("a1", "reply", true),
         ]});
-        let out = snapshot_backlog(&data, "bao");
+        let out = snapshot_backlog(&data);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0]["id"], "u2"); // oldest first
         assert_eq!(out[1]["id"], "b1");
@@ -6770,7 +6801,7 @@ mod tests {
         // fresh chat / reply scrolled out of the window: everything
         // visible is unanswered
         let data = json!({"records": [msg("u2", "b", false), msg("u1", "a", false)]});
-        let backlog = snapshot_backlog(&data, "bao");
+        let backlog = snapshot_backlog(&data);
         let ids: Vec<&str> = backlog.iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["u1", "u2"]);
     }
@@ -6787,7 +6818,7 @@ mod tests {
             null,
             msg("u1", "", false),
         ]});
-        let backlog = snapshot_backlog(&data, "bao");
+        let backlog = snapshot_backlog(&data);
         let ids: Vec<&str> = backlog.iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["u3", "u2"]);
     }
