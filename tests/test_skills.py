@@ -104,3 +104,61 @@ def test_welcome_is_the_reference_first_message_not_a_system_skill():
     assert body.lstrip().startswith("# Skill: welcome")
     first = next(ln for ln in body.splitlines() if ln.strip() and not ln.startswith("#"))
     assert first.startswith("The reference first message")
+
+
+def test_miniapp_styles_teaches_the_client_sheet():
+    """The on-demand `miniappStyles` skill (ADR-008 §6): the default
+    look, the theme variables, the layout classes. `help(create)` of
+    applet@v1 names it, and its first sentence is the index line.
+    """
+    body = load_skills_dir(SKILLS_DIR)["miniappStyles"]
+    assert body.startswith("# Skill: miniappStyles\n")
+    for needle in ("any-app", "any-sidebar", "any-sidebar-item", "any-content", "any-header",
+                   'layout="app"', "aria-current", "--color-bg-default", "--color-fg-primary",
+                   "--color-fg-secondary", "--color-bg-border", "--color-accent-default",
+                   "--color-danger-default", "@media (max-width"):
+        assert needle in body, f"miniappStyles.md lost {needle!r}"
+    assert "applet" not in body      # the user's word is "mini app"
+    first = " ".join(body.split("\n\n")[1].split())
+    assert first.startswith("The look of a custom mini app") and len(first) <= 200, len(first)
+    assert len(body) <= 3500         # one get_skill() shows it whole
+    program = SKILLS_DIR.parent / "programs" / "applet@v1" / "program.py"
+    assert 'get_skill("miniappStyles")' in program.read_text()
+
+
+def test_miniapp_data_teaches_values_live_views_and_limits():
+    """The on-demand `miniappData` skill (ADR-008 §6): what an author
+    needs beyond the method list that `help(create)` of applet@v1 holds.
+    """
+    body = load_skills_dir(SKILLS_DIR)["miniappData"]
+    assert body.startswith("# Skill: miniappData\n")
+    for needle in ("any.me.get()", "any.members.list()", "any.properties.list(", "canEdit",
+                   "useAnytypeState", "React.useState", "any.data", "any://u/<person id>",
+                   '"any://<object id>"', "option key", "useAnyRecords(",
+                   "any.records.subscribe(", "general_chat",
+                   "loading", "rate_limited", "too_many", "invalid_params", "not_found",
+                   "$gt", "any.open(id)", "useMySettings", "any.openLink(url)", "`cancelled`",
+                   "any.objects.restore(id)", "{file: [", "unfile", "`A-Za-z0-9._:-`",
+                   '"me-" + m.id', "forbidden",
+                   "Every member can read it", "Read once, at open", "never from a copy",
+                   '{"$not": {"$regex": "^me-"}}'):
+        assert needle in body, f"miniappData.md lost {needle!r}"
+    assert "applet" not in body      # the user's word is "mini app"
+    first = " ".join(body.split("\n\n")[1].split())
+    assert first.startswith("Data in a custom mini app") and len(first) <= 200, len(first)
+    # over the inline cap of a cell: its index line says how to print it whole
+    assert "`full_output: true`" in first
+    assert (len(repr(body)) + 3) // 4 <= 1400
+    assert "read again" not in body      # records have a live read
+    program = SKILLS_DIR.parent / "programs" / "applet@v1" / "program.py"
+    assert 'get_skill("miniappData")' in program.read_text()
+
+
+def test_applet_is_never_a_word_for_the_user():
+    """ADR-008 §6: the prompt text and the program's own docs both say
+    so, and name the progress lines.
+    """
+    text = load_skills_dir(SKILLS_DIR)["_any"]
+    assert 'Say "mini app" in\nevery message, progress lines too' in text
+    program = SKILLS_DIR.parent / "programs" / "applet@v1" / "program.py"
+    assert "In every message to the user, progress lines too" in program.read_text()

@@ -148,6 +148,7 @@ class World:
                 # agent space, a hidden one filtered out
                 return [{"name": "Wiki", "usecase": "wiki", "bundleId": "system:wiki/v1",
                          "description": "A tree of pages", "hidden": False},
+                        *getattr(w, "applets", []),
                         {"name": "General", "usecase": "general-chat", "hidden": True}]
 
         class Llm:
@@ -666,6 +667,18 @@ def test_user_message_carries_timestamp_and_view_context():
     # and the prompt names both
     assert "currentUserSpace" in call["system"]
     assert "baoSpaceConfig" in call["system"]
+
+
+def test_an_applet_in_the_sidebar_gets_a_line_with_its_kind_and_a_short_description():
+    w = World([done_reply()])
+    w.applets = [{"name": "Timer", "kind": "applet", "description": "Counts\ndown.",
+                  "hidden": False},
+                 {"name": "Big", "kind": "applet", "description": "x" * 900, "hidden": False}]
+    run(w)
+    line = next(x for x in w.llm_calls[0]["system"].splitlines()
+                if x.startswith("- apps in the agent space"))
+    assert "; Timer (applet): Counts down.; Big (applet): xxx" in line
+    assert line.endswith("x… (`describe_app`)") and len(line) < 400
 
 
 def test_context_suffix_degrades_to_timestamp_without_view():

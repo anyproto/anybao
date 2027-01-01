@@ -404,6 +404,8 @@ _PAGE_TYPE = "page"
 # object the user pinned) and the bin (trash / restore).
 _MINIAPP = "miniapp"
 _BIN = "bin"
+# the type of a custom mini app — `applet@v1` declares and writes it
+_APPLET_TYPE = "applet"
 # the hidden built-in types every space has: their id is their handle
 _BUILTIN_TYPE_IDS = frozenset({_PAGE_TYPE, "dataview"})
 _BUILTIN_COLLECTION_IDS = frozenset({_MINIAPP, _BIN})
@@ -1562,7 +1564,7 @@ class _Client:
                 for leaf in ("name", "color", "pos"):
                     sets[f"xFormat.options.{key}.{leaf}"] = o[leaf]
             self._call("patch",
-                       f"/v1/spaces/{space}/types/{tid}/properties/{pid}",
+                       f"{self._props_path(space, tid)}/{pid}",
                        {"set": sets})
             self._props_cache.pop((space, tid), None)
         ctx["option_patches"] = {}
@@ -5915,22 +5917,11 @@ class _Client:
         st["on"] = installed and not st["hidden"]
         return st
 
-    def _apps_space(self, space, write=False):
-        """Where the apps live: the home space when `space` is None. For
-        now the UI manages Mini apps in the home space only — the one
-        the user sees at the root of the sidebar, never as "a space" —
-        so a write to any other space is refused, not silently done
-        where the user could not undo it.
+    def _apps_space(self, space):
+        """The space of an app verb: the home space when `space` is None
+        (what the user means by "my tasks"), else the one it names.
         """
-        home = self.bao_space()
-        if space is None:
-            return home
-        sid = self._resolve_space(_sid(space))
-        if write and sid != home:
-            raise ValueError(
-                "apps are added and hidden in your home space only for now (the UI's "
-                "Mini apps live there, at the root of the sidebar): call without `space`")
-        return sid
+        return self.bao_space() if space is None else self._resolve_space(_sid(space))
 
     def _set_miniapp(self, space, root_id, patch):
         """A `miniapp` value on a sidebar root — the collection's own
@@ -5938,6 +5929,30 @@ class _Client:
         """
         self._call("post", f"/v1/spaces/{space}/properties/{root_id}/set/{_MINIAPP}",
                    {"patch": patch})
+
+    @staticmethod
+    def _last_pos(sidebar):
+        """The `miniapp.pos` of the last VISIBLE entry ("" = none): a new
+        entry goes after it, as the UI places it.
+        """
+        return max(((r.get(_MINIAPP) or {}).get("pos") or "" for r in sidebar
+                    if not (r.get(_MINIAPP) or {}).get("hidden")), default="")
+
+    def _show_in_sidebar(self, space, object_id, show):
+        """An object with no bundle in the sidebar (ADR-008 §6): file it
+        under `miniapp`, position it when it has no position, and set
+        `hidden`. Never unfiles. → {pos, hidden}.
+        """
+        sidebar = self._sidebar_rows(space)
+        row = next((r for r in sidebar if r.get("id") == object_id), None)
+        if row is None:
+            self.add_to_collection(space, object_id, _MINIAPP)
+        pos = ((row or {}).get(_MINIAPP) or {}).get("pos")
+        patch = {"hidden": not show}
+        if not (isinstance(pos, str) and pos):
+            pos = patch["pos"] = _lexid_after(self._last_pos(sidebar))
+        self._set_miniapp(space, object_id, patch)
+        return {"pos": pos, "hidden": patch["hidden"]}
 
     def _place_apps(self, space, usecase_row, rows, show):
         """After a setup, what any-ui's `turnSpaceAppOn` does next: every
@@ -5954,9 +5969,7 @@ class _Client:
         except AnyError:
             return
         by_root = {r.get("id"): r for r in sidebar if r.get("id")}
-        # after the last VISIBLE entry, as the UI places it
-        last = max(((r.get(_MINIAPP) or {}).get("pos") or "" for r in sidebar
-                    if not (r.get(_MINIAPP) or {}).get("hidden")), default="")
+        last = self._last_pos(sidebar)
         wanted = {usecase_row.get("id"), *(usecase_row.get("requires") or [])}
         for row in rows:
             root = by_root.get(row.get("rootId"))
@@ -6006,64 +6019,179 @@ class _Client:
                     return u, b
         return None, None
 
+    def _app_row(self, space, r):
+        """One `list_apps` row from a raw sidebar row."""
+        anyg = r.get("any") or {}
+        mini = r.get(_MINIAPP) or {}
+        bundle = mini.get("bundle")
+        kind = "builtin" if bundle else "pinned"
+        if not bundle and self._dexify(space, anyg.get("type")) == _APPLET_TYPE:
+            kind = "applet"
+        row = {"name": anyg.get("name"), "kind": kind, "rootId": r.get("id"),
+               "description": anyg.get("description") or "",
+               "hidden": bool(mini.get("hidden")), "pinned": not bundle}
+        if bundle:
+            row["bundleId"] = bundle
+            u, b = self._usecase_of_bundle(bundle)
+            if u:
+                row["usecase"] = u.get("id")
+                row["description"] = (row["description"] or b.get("description")
+                                      or u.get("description") or "")
+        return row
+
     @_public('getter')
     def list_apps(self, space):
-        """The apps a space has — what shows in its sidebar.
+        """The mini apps a space has — what shows in its sidebar.
 
-        Returns [{name, bundleId?, rootId, usecase?, description, hidden,
-        pinned}].
+        Returns [{name, kind, bundleId?, rootId, usecase?, description,
+        hidden, pinned}], in sidebar order.
 
-        Apps are DATA: every installed app is an object filed under the
-        built-in `miniapp` collection with `bundle` = the install's id
-        (the wiki is `system:wiki/v1`, the chat `system:general-chat/v1`,
-        contacts, CRM, …); a row without a bundle is an object the user
-        pinned. These are the server's apps — each space installs its
-        own set from the catalog, and the user names them (wiki,
-        collections, tasks, …); bao's agent-authored applets are a
-        different thing (`applet@v1`).
-        `usecase` and `description` come from the server's catalog for
-        its own apps (the root's own `any.description` wins when set).
-        Never assume a wiki or contacts exists — read this. To offer
-        more, `list_available_apps`; to install, `setup_app`.
+        `kind`: "builtin" = an app of the server's catalog (wiki, tasks,
+        contacts, …; `bundleId` is its install), "applet" = a custom
+        mini app you wrote (`applet@v1` reads and changes it), "pinned"
+        = any other object the user put in the sidebar. `pinned` is True
+        for every row without a bundle. The user calls the first two
+        "mini apps". `name` is the title the user sees; `description` is
+        the object's own, else the catalog's.
+        Never assume a wiki or contacts exists — read this. What one of
+        them is and how it is used: `describe_app`. To offer more,
+        `list_available_apps`; to install, `setup_app`.
         """
-        rows = self.query_objects(
-            space, normalize=False,
-            filter={"$and": [{"any.collections": _MINIAPP},
-                             {"any.collections": {"$nin": [_BIN]}}]},
-            sort=[f"{_MINIAPP}.pos"])
-        out = []
-        for r in rows:
-            anyg = r.get("any") or {}
-            mini = r.get(_MINIAPP) or {}
-            bundle = mini.get("bundle")
-            row = {"name": anyg.get("name"), "rootId": r.get("id"),
-                   "description": anyg.get("description") or "",
-                   "hidden": bool(mini.get("hidden")), "pinned": not bundle}
-            if bundle:
-                row["bundleId"] = bundle
-                u, b = self._usecase_of_bundle(bundle)
-                if u:
-                    row["usecase"] = u.get("id")
-                    row["description"] = (row["description"] or b.get("description")
-                                          or u.get("description") or "")
-            out.append(row)
+        return [self._app_row(space, r) for r in self._sidebar_rows(space)]
+
+    def _data_model(self, usecase_row, registry):
+        """What a usecase's bundles declare: {"types"?: {xKey: [property
+        xKey]}, "collections"?: {…}}. Of a bundle and the one it
+        supersedes only one can be in a space: the installed one, else
+        the newer.
+        """
+        bundles = [b for b in usecase_row.get("bundles") or [] if isinstance(b, dict)]
+        superseded = {i for b in bundles for i in self._bundle_ids(b)[1:]}
+        out = {}
+        for b in bundles:
+            older = self._bundle_ids(b)[1:]
+            if b.get("id") not in registry and (
+                    b.get("id") in superseded or any(i in registry for i in older)):
+                continue
+            for slot in ("type", "collection"):
+                d = b.get(slot) or {}
+                if d.get("xKey"):
+                    out.setdefault(slot + "s", {})[d["xKey"]] = [
+                        p.get("xKey") or _slugify_xkey(p.get("name") or "")
+                        for p in d.get("properties") or []]
+        return out
+
+    def _find_app(self, space, app, sidebar):
+        """(sidebar row | None, usecase row | None) that `app` names: a
+        root id, then a usecase id, then a name, then a short root id.
+        """
+        row = next((r for r in sidebar if r.get("id") == app), None)
+        if row is not None:
+            return row, None
+        usecases = self._catalog_usecases()
+        u = next((u for u in usecases if u.get("id") == app), None)
+        if u is not None:
+            return None, u
+
+        def named(rows, name_of):
+            hits = [r for r in rows if name_of(r) == app]
+            return hits or [r for r in rows
+                            if (name_of(r) or "").casefold() == app.casefold()]
+        hits = named(sidebar, lambda r: (r.get("any") or {}).get("name"))
+        if len(hits) > 1:
+            raise ValueError(
+                f'{len(hits)} entries of the sidebar are named "{app}": '
+                + ", ".join(str(r.get("id")) for r in hits) + " — pass the root id")
+        if hits:
+            return hits[0], None
+        hits = named(usecases, lambda u: u.get("name"))
+        if hits:
+            return None, hits[0]
+        if self._is_short_object_id(app):   # ADR-035 §5
+            head = "bafyrei" + app.removeprefix("bafyrei")
+            hits = [r for r in sidebar if (r.get("id") or "").startswith(head)]
+            if len(hits) == 1:
+                return hits[0], None
+        return None, None
+
+    @_public('getter')
+    def describe_app(self, space, app):
+        """What one mini app is and how the user uses it — read it before you explain or fill one.
+
+        `app` is a root id (`list_apps`), a usecase id
+        (`list_available_apps`; it need not be installed) or a name; a
+        custom mini app that is not in the sidebar is found too. Returns
+        {name, kind, rootId?, usecase?, description, guide, dataModel?,
+        descriptionStale?}. `kind` is as in `list_apps`. `guide` is the
+        catalog's markdown about the app, its screens and main flows
+        ("" = none). `dataModel` is what the app declares: {"types"?:
+        {xKey: [property xKey]}, "collections"?: {…}}. For an "applet"
+        `description` holds all of that, and `descriptionStale` True =
+        its source changed since the description was written: read the
+        source before you rely on it.
+        """
+        if not isinstance(app, str) or not app.strip():
+            raise ValueError("describe_app: `app` is a root id, a usecase id or a name")
+        app = _object_id_of(app.strip())
+        sidebar = self._sidebar_rows(space)
+        row, u = self._find_app(space, app, sidebar)
+        if row is None and u is None:
+            info = None
+            if any(t.get("xKey") == _APPLET_TYPE for t in self._catalog(space)["rows"]):
+                info = use("applet@v1")._describe(space, app)  # noqa: F821 - guest global
+            if info is None:
+                known = [(r.get("any") or {}).get("name") for r in sidebar] + [
+                    x.get("id") for x in self._catalog_usecases()]
+                raise AnyError(404, "app.not_found",
+                               f'no mini app "{app}" in this space or the catalog; known: '
+                               + ", ".join(sorted({n for n in known if n})))
+            return {"name": info["title"], "kind": "applet", "rootId": info["id"],
+                    "description": info["description"], "guide": "",
+                    "descriptionStale": info["descriptionStale"]}
+        registry = None
+        if row is None:
+            registry = self._registry(space)
+            root = self._app_state(u, registry, sidebar)["rootId"]
+            row = next((r for r in sidebar if root and r.get("id") == root), None)
+        if row is None:
+            out = {"name": u.get("name"), "kind": "builtin", "usecase": u.get("id"),
+                   "description": u.get("description") or "", "guide": u.get("guide") or ""}
+        else:
+            entry = self._app_row(space, row)
+            out = {k: entry[k] for k in ("name", "kind", "rootId", "usecase", "description")
+                   if k in entry}
+            out["guide"] = ""
+            if entry["kind"] == "applet":
+                info = use("applet@v1")._describe(space, row["id"])  # noqa: F821
+                if info:
+                    out["descriptionStale"] = info["descriptionStale"]
+                return out
+            if "usecase" in entry:
+                u = self._usecase_row(entry["usecase"])
+                out["guide"] = u.get("guide") or ""
+        if u is not None:
+            model = self._data_model(u, self._registry(space) if registry is None else registry)
+            if model:
+                out["dataModel"] = model
         return out
 
     @_public('getter', scoped=False)
     def list_available_apps(self, space=None):
-        """The app catalog (the UI's Mini apps), with what the home space has and shows.
+        """The mini app catalog, with what a space has and shows (default: the home space).
 
-        Apps live in your home space — what the user sees at the root of
-        the sidebar and calls "my tasks" or just "tasks", never a space:
-        leave `space` out. Returns [{usecase, name, description, requires,
-        kind, installed, on, rootId?, hidden?}]. `kind` is "app" (it has a
+        Leave `space` out for the home space — what the user sees at the
+        root of the sidebar and calls "my tasks" or just "tasks", never
+        a space; name another space when the user means that one.
+        Returns [{usecase, name, description, requires, kind, installed,
+        on, rootId?, hidden?}]. `kind` is "app" (it has a
         sidebar entry, a Mini apps tile) or "building-block" (people,
         contact, …: definitions an app pulls in, never a tile).
         `installed` = the registry has it (an older generation counts);
         `on` = it is showing — installed and its sidebar root not hidden;
         `hidden` True = the user hid it in the UI (the install stays;
         `setup_app` brings it back). `setup_app(usecase)` adds one,
-        dependencies too; the user removes one (`remove_app` says how).
+        dependencies too; the user removes one (`remove_app` says how);
+        `describe_app(space, usecase)` is the guide to one.
         """
         space = self._apps_space(space)
         registry = self._registry(space)
@@ -6085,14 +6213,15 @@ class _Client:
 
     @_public('mutator', scoped=False)
     def setup_app(self, usecase, space=None, show=True):
-        """Add one of the catalog's apps to the home space (install or adopt), dependencies first.
+        """Add a catalog mini app to a space (default: the home space), dependencies first.
 
         The user asking for the app ("add tasks", "I want contacts") is
-        the yes; when it is your own idea, offer first. Apps live in the
-        home space only for now — the root of the user's sidebar, which
-        they never call a space — so leave `space` out (another space is
-        refused). Returns [{usecase, bundleId, rootId, installed, typeId?,
-        collectionId?, xKey?, properties?, pos?, shown?}] — a bundle declares
+        the yes; when it is your own idea, offer first. Leave `space` out
+        for the home space — the root of the user's sidebar, which they
+        never call a space; pass the space the user names, or the one
+        they are in when they ask for the app there. Returns [{usecase,
+        bundleId, rootId, installed, typeId?, collectionId?, xKey?,
+        properties?, pos?, shown?}] — a bundle declares
         a TYPE (what its objects are: profile, deal, journal) or a COLLECTION
         (what objects are filed under: wiki, person, contact, organization,
         investor). A contact is a `profile` filed under `contact`; write with
@@ -6103,7 +6232,7 @@ class _Client:
         direct requirements) is un-hidden when the user had hidden it
         (`shown`) — `show=False` only installs the definitions.
         """
-        space = self._apps_space(space, write=True)
+        space = self._apps_space(space)
         u = self._usecase_row(usecase)
         r = self._call("post", f"/v1/catalog/{usecase}/setup", {"spaceId": space})
         self._cat_invalidate(space)
@@ -6131,25 +6260,30 @@ class _Client:
     def remove_app(self, usecase, space=None):
         """Removing an app is the user's, in the UI — this writes nothing: it tells you what to say.
 
-        Returns {usecase, name, on, how}: `how` is the steps for the user,
-        in the home space (the root of their sidebar — leave `space`
-        out). The UI hides the app; the install, its types and its
-        objects stay, and Add brings it back whole. There is no
+        Returns {usecase, name, on, how}: `how` is the steps for the user
+        in that space (leave `space` out for the home space). The UI hides the
+        app; the install, its types and its objects stay, and Add brings it back whole. There is no
         uninstall. Never hide, unfile or delete an app's root yourself:
         "remove / hide / turn off <app>" means telling the user `how`.
         `on` False = it is not showing already.
         """
-        space = self._apps_space(space, write=True)
+        space = self._apps_space(space)
         u = self._usecase_row(usecase)
         st = self._app_state(u, self._registry(space), self._sidebar_rows(space))
         name = u.get("name") or usecase
+        if space == self._bao_space:
+            where, path = "Agent space settings", "Agent ▸ Space settings"
+        else:
+            label = next((r.get("name") for r in self._spaces() if r.get("id") == space),
+                         None) or "that"
+            where, path = f"the settings of the {label} space", f"{label} ▸ Space settings"
         how = (f"In the sidebar, right-click on {name} mini app and press Hide. Or you "
-               "can also do it in Agent space settings. The app's content stays, and "
-               "you can add it back in Agent space settings.")
+               f"can also do it in {where}. The app's content stays, and "
+               f"you can add it back in {where}.")
         if self._sidebar_bundle(u) is None:
             how = (f"{name} is a building block other apps use, not a tile in the UI: "
                    "it has no remove. Hide the app that uses it instead "
-                   "(Agent ▸ Space settings ▸ Mini apps ▸ Hide).")
+                   f"({path} ▸ Mini apps ▸ Hide).")
         return {"usecase": usecase, "name": name, "on": st["on"], "how": how}
 
     # --- agent memory (write path; reads go through /query on the brain) --------
@@ -6889,6 +7023,11 @@ def _remove_dataset_index(spaceConfig, type_key, dataset_def_id, index_def_id):
     """
     return _c().remove_dataset_index(_space(spaceConfig), type_key, dataset_def_id,
                                      index_def_id)
+
+
+# `_`-private (hidden from the tool inventory): applet@v1's sidebar entry
+def _show_in_sidebar(spaceConfig, object_id, show):
+    return _c()._show_in_sidebar(_space(spaceConfig), object_id, show)
 
 
 # `_`-private (hidden from the tool inventory): progress@v1's transport
