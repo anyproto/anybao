@@ -7858,11 +7858,13 @@ class _Client:
 
     @_public('getter')
     def file_stats(self, space):
-        """How many files of the space are backed up → {total, durable, inflight, limited}.
+        """Backup counts of the space's files → {total, durable, inflight, limited, planRequired}.
 
         `durable` = safe on the network; `inflight` = the upload
         still runs; `limited` = the upload waits because the
-        account's storage is full (see account_limits).
+        account's storage is full (see account_limits);
+        `planRequired` = the upload waits because the account has no
+        sync plan, and resumes when it gets one.
         """
         return self._call("get", f"/v1/spaces/{space}/files/stats")
 
@@ -7872,7 +7874,7 @@ class _Client:
 
         {fileId, objectId, name?, mime?, size, durable, cached,
         state, attempts?, lastErr?}. `state`: durable / inflight /
-        limited (see file_stats); `cached` = the bytes are on this
+        limited / plan_required (see file_stats); `cached` = the bytes are on this
         device. Forms as file_content: `file_info(link)` or
         `file_info(spaceConfig, fileId)`. Check it before you tell
         the user that an upload is safe, or when a download answers

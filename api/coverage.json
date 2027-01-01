@@ -20,9 +20,19 @@
       "fingerprint": "sha256:948d8ca8c9b7a3bf",
       "helper": null
     },
+    "DELETE /children/{childId}": {
+      "excluded": "child spaces (any #356): no agent use case yet; a helper follows when Bao gets the feature",
+      "fingerprint": "sha256:f335deb780ff4e1e",
+      "helper": null
+    },
     "DELETE /devices/{peerId}": {
       "excluded": "client device management (UI); no agent use case so far",
       "fingerprint": "sha256:3b03ba1530371b3b",
+      "helper": null
+    },
+    "DELETE /keys/{id}": {
+      "excluded": "local API access control (keys and app tokens, any #395): the user approves these in a client; the agent never creates or approves a key",
+      "fingerprint": "sha256:ad0380e8f48b2a3f",
       "helper": null
     },
     "DELETE /local/collections": {
@@ -37,7 +47,7 @@
     },
     "DELETE /spaces/{spaceId}": {
       "excluded": null,
-      "fingerprint": "sha256:b6bcc7230b3e36e3",
+      "fingerprint": "sha256:169f174ab72b6689",
       "helper": "anyclient.delete_space (host only; no guest helper)"
     },
     "DELETE /spaces/{spaceId}/bundles/{bundleId}": {
@@ -62,17 +72,17 @@
     },
     "DELETE /spaces/{spaceId}/guest-key": {
       "excluded": null,
-      "fingerprint": "sha256:5d20d71907481263",
+      "fingerprint": "sha256:63af249185ac2ba3",
       "helper": "helper.revoke_guest_key"
     },
     "DELETE /spaces/{spaceId}/invites": {
       "excluded": null,
-      "fingerprint": "sha256:47b0fbe3c53f768a",
+      "fingerprint": "sha256:169f174ab72b6689",
       "helper": "helper.revoke_invite (no record_id)"
     },
     "DELETE /spaces/{spaceId}/invites/{recordId}": {
       "excluded": null,
-      "fingerprint": "sha256:c97d57adeba5fde9",
+      "fingerprint": "sha256:33a21428e4d8f7b3",
       "helper": "helper.revoke_invite"
     },
     "DELETE /spaces/{spaceId}/objects/{objectId}": {
@@ -132,17 +142,17 @@
     },
     "GET /account/icon": {
       "excluded": null,
-      "fingerprint": "sha256:921207f0e0f7c4ed",
+      "fingerprint": "sha256:e5c7c459f41ca92d",
       "helper": "helper.account_icon"
     },
     "GET /account/limits": {
       "excluded": null,
-      "fingerprint": "sha256:77cb3ee4a091d793",
+      "fingerprint": "sha256:ed5314789f74d287",
       "helper": "helper.account_limits"
     },
     "GET /auth": {
       "excluded": "harness auth/boot",
-      "fingerprint": "sha256:a350ab0268b16adc",
+      "fingerprint": "sha256:8625e5979d98b1ae",
       "helper": null
     },
     "GET /backlinks": {
@@ -158,6 +168,11 @@
     "GET /catalog/{usecaseId}": {
       "excluded": "the list carries every usecase whole; no single-usecase consumer",
       "fingerprint": "sha256:2054ccd0bd7f6b04",
+      "helper": null
+    },
+    "GET /children/{childId}/members": {
+      "excluded": "child spaces (any #356): no agent use case yet; a helper follows when Bao gets the feature",
+      "fingerprint": "sha256:e6a40d1ee7c6bee7",
       "helper": null
     },
     "GET /datasets": {
@@ -187,7 +202,7 @@
     },
     "GET /health": {
       "excluded": "harness lifecycle",
-      "fingerprint": "sha256:89aad672abfc2491",
+      "fingerprint": "sha256:35d1393b67283098",
       "helper": null
     },
     "GET /identities": {
@@ -207,8 +222,23 @@
     },
     "GET /identities/{identity}/icon": {
       "excluded": null,
-      "fingerprint": "sha256:ca60fc93a03a39f9",
+      "fingerprint": "sha256:f4a83ffeeed3c4cb",
       "helper": "helper.identity_icon"
+    },
+    "GET /key-requests": {
+      "excluded": "local API access control (keys and app tokens, any #395): the user approves these in a client; the agent never creates or approves a key",
+      "fingerprint": "sha256:fed0bda0782b1731",
+      "helper": null
+    },
+    "GET /keys": {
+      "excluded": "local API access control (keys and app tokens, any #395): the user approves these in a client; the agent never creates or approves a key",
+      "fingerprint": "sha256:885321f478336cd6",
+      "helper": null
+    },
+    "GET /keys/me": {
+      "excluded": "local API access control (keys and app tokens, any #395): the user approves these in a client; the agent never creates or approves a key",
+      "fingerprint": "sha256:40d0b2c417d22544",
+      "helper": null
     },
     "GET /local-discovery": {
       "excluded": null,
@@ -247,12 +277,12 @@
     },
     "GET /spaces": {
       "excluded": null,
-      "fingerprint": "sha256:3429c2582b9ec6a2",
+      "fingerprint": "sha256:4445d744c90a0e23",
       "helper": "helper.list_spaces"
     },
     "GET /spaces/{spaceId}": {
       "excluded": null,
-      "fingerprint": "sha256:e7614391d0f9231a",
+      "fingerprint": "sha256:7ec8f8d0226d97eb",
       "helper": "anyclient.get_space"
     },
     "GET /spaces/{spaceId}/bundles": {
@@ -264,6 +294,11 @@
       "excluded": null,
       "fingerprint": "sha256:66ee97ed65d60804",
       "helper": "helper.get_bundle"
+    },
+    "GET /spaces/{spaceId}/children": {
+      "excluded": "child spaces (any #356): no agent use case yet; a helper follows when Bao gets the feature",
+      "fingerprint": "sha256:11a0e61d5c6d8ebc",
+      "helper": null
     },
     "GET /spaces/{spaceId}/collections": {
       "excluded": null,
@@ -302,7 +337,7 @@
     },
     "GET /spaces/{spaceId}/files/stats": {
       "excluded": null,
-      "fingerprint": "sha256:d2cc98058ea337f7",
+      "fingerprint": "sha256:e8320436de2f0d07",
       "helper": "helper.file_stats"
     },
     "GET /spaces/{spaceId}/files/subscribe": {
@@ -317,12 +352,12 @@
     },
     "GET /spaces/{spaceId}/files/{fileId}/content": {
       "excluded": null,
-      "fingerprint": "sha256:6e215e32208fc6d3",
+      "fingerprint": "sha256:73dc5168ed7fc56e",
       "helper": "download_file"
     },
     "GET /spaces/{spaceId}/files/{fileId}/status": {
       "excluded": null,
-      "fingerprint": "sha256:049d6fa65dd2368c",
+      "fingerprint": "sha256:72030c3cb3db549b",
       "helper": "helper.file_info"
     },
     "GET /spaces/{spaceId}/invites": {
@@ -337,7 +372,7 @@
     },
     "GET /spaces/{spaceId}/members": {
       "excluded": null,
-      "fingerprint": "sha256:685f74aa2a552aa7",
+      "fingerprint": "sha256:f642153fc6f8ebc9",
       "helper": "members"
     },
     "GET /spaces/{spaceId}/members/me": {
@@ -412,7 +447,7 @@
     },
     "GET /spaces/{spaceId}/sync-status": {
       "excluded": "diagnostic/sync (harness)",
-      "fingerprint": "sha256:25f40f81b60bad48",
+      "fingerprint": "sha256:b19e590226536365",
       "helper": null
     },
     "GET /spaces/{spaceId}/sync-status/objects/{objectId}": {
@@ -457,7 +492,7 @@
     },
     "PATCH /spaces/{spaceId}": {
       "excluded": null,
-      "fingerprint": "sha256:21555df709fe01fb",
+      "fingerprint": "sha256:6cbdcc0df587d96d",
       "helper": "helper.patch_space"
     },
     "PATCH /spaces/{spaceId}/collections/{collectionId}": {
@@ -517,7 +552,7 @@
     },
     "POST /account/access-code": {
       "excluded": "client onboarding (alpha invite code redemption, any 6f14041); no agent use case",
-      "fingerprint": "sha256:df25cac084e14c54",
+      "fingerprint": "sha256:e36c8e45f26f8708",
       "helper": null
     },
     "POST /account/deletion": {
@@ -527,13 +562,23 @@
     },
     "POST /auth": {
       "excluded": "harness auth/boot",
-      "fingerprint": "sha256:7f5fc8ddadd03da9",
+      "fingerprint": "sha256:ffbaca436d4735cb",
       "helper": null
     },
     "POST /catalog/{usecaseId}/setup": {
       "excluded": null,
       "fingerprint": "sha256:c065f5aa5124c5b3",
       "helper": "anyclient.catalog_setup / helper.setup_app (ADR-027 §1/§5)"
+    },
+    "POST /children/{childId}/acl/ownership": {
+      "excluded": "child spaces (any #356): no agent use case yet; a helper follows when Bao gets the feature",
+      "fingerprint": "sha256:a3890f9ec8204649",
+      "helper": null
+    },
+    "POST /children/{childId}/acl/remove": {
+      "excluded": "child spaces (any #356): no agent use case yet; a helper follows when Bao gets the feature",
+      "fingerprint": "sha256:cdcc4e153a1d4834",
+      "helper": null
     },
     "POST /devices/activate": {
       "excluded": null,
@@ -563,6 +608,21 @@
     "POST /files/cache/sweep": {
       "excluded": "file cache ops (harness/ops)",
       "fingerprint": "sha256:610b869e0d43824f",
+      "helper": null
+    },
+    "POST /key-requests": {
+      "excluded": "local API access control (keys and app tokens, any #395): the user approves these in a client; the agent never creates or approves a key",
+      "fingerprint": "sha256:56afe41dd17429e5",
+      "helper": null
+    },
+    "POST /key-requests/{id}/collect": {
+      "excluded": "local API access control (keys and app tokens, any #395): the user approves these in a client; the agent never creates or approves a key",
+      "fingerprint": "sha256:71904052771f8659",
+      "helper": null
+    },
+    "POST /keys": {
+      "excluded": "local API access control (keys and app tokens, any #395): the user approves these in a client; the agent never creates or approves a key",
+      "fingerprint": "sha256:65856b45642ef6cb",
       "helper": null
     },
     "POST /local/aggregate": {
@@ -642,17 +702,17 @@
     },
     "POST /spaces": {
       "excluded": null,
-      "fingerprint": "sha256:982bd1620ea6ccf1",
+      "fingerprint": "sha256:4136cae20f6f7deb",
       "helper": "anyclient.create_space / helper.create_space"
     },
     "POST /spaces/join": {
       "excluded": null,
-      "fingerprint": "sha256:f391605bd735dc81",
+      "fingerprint": "sha256:9e1f7f0f4b8ce69e",
       "helper": "anyclient.join_space / helper.join_space"
     },
     "POST /spaces/one-to-one": {
       "excluded": null,
-      "fingerprint": "sha256:57b075e13f33490a",
+      "fingerprint": "sha256:99f668343c4f3746",
       "helper": "helper.open_direct_space"
     },
     "POST /spaces/one-to-one/register-incoming": {
@@ -672,47 +732,47 @@
     },
     "POST /spaces/{spaceId}/acl/accept": {
       "excluded": null,
-      "fingerprint": "sha256:cf39cb896ffc14cb",
+      "fingerprint": "sha256:273a2c4265f50ed6",
       "helper": "anyclient.acl_accept / helper.answer_join_request"
     },
     "POST /spaces/{spaceId}/acl/add": {
       "excluded": null,
-      "fingerprint": "sha256:16beafccae6e7156",
+      "fingerprint": "sha256:ee5c11383257ba40",
       "helper": "helper.add_members"
     },
     "POST /spaces/{spaceId}/acl/cancel-join": {
       "excluded": null,
-      "fingerprint": "sha256:80a7b6ab7f42beac",
+      "fingerprint": "sha256:47558d301c2eb293",
       "helper": "helper.cancel_join"
     },
     "POST /spaces/{spaceId}/acl/decline": {
       "excluded": null,
-      "fingerprint": "sha256:be16816f0eade4c0",
+      "fingerprint": "sha256:3dee8eb81a3b5f2b",
       "helper": "helper.answer_join_request (permission=None)"
     },
     "POST /spaces/{spaceId}/acl/ownership": {
       "excluded": null,
-      "fingerprint": "sha256:7b1b16c510eb8396",
+      "fingerprint": "sha256:4b23d90a1bf7581b",
       "helper": "helper.transfer_ownership"
     },
     "POST /spaces/{spaceId}/acl/permissions": {
       "excluded": null,
-      "fingerprint": "sha256:c13cdc7ae4e2fe90",
+      "fingerprint": "sha256:01db82d8fbc02c6c",
       "helper": "helper.set_member_permissions"
     },
     "POST /spaces/{spaceId}/acl/remove": {
       "excluded": null,
-      "fingerprint": "sha256:c8aa48322f7fc97f",
+      "fingerprint": "sha256:a02fcb7a1b9944ff",
       "helper": "helper.remove_members"
     },
     "POST /spaces/{spaceId}/acl/self-remove": {
       "excluded": null,
-      "fingerprint": "sha256:47b0fbe3c53f768a",
+      "fingerprint": "sha256:169f174ab72b6689",
       "helper": "helper.leave_space"
     },
     "POST /spaces/{spaceId}/acl/stop-sharing": {
       "excluded": null,
-      "fingerprint": "sha256:47b0fbe3c53f768a",
+      "fingerprint": "sha256:169f174ab72b6689",
       "helper": "helper.stop_sharing"
     },
     "POST /spaces/{spaceId}/aggregate": {
@@ -782,12 +842,12 @@
     },
     "POST /spaces/{spaceId}/guest-key": {
       "excluded": null,
-      "fingerprint": "sha256:27579ff5701fa1d8",
+      "fingerprint": "sha256:b0b78b4e38f8d8d0",
       "helper": "helper.create_guest_key"
     },
     "POST /spaces/{spaceId}/invite/accept": {
       "excluded": null,
-      "fingerprint": "sha256:11708983f03bbac8",
+      "fingerprint": "sha256:a2921839f0f44316",
       "helper": "helper.answer_space_invite (accept=True)"
     },
     "POST /spaces/{spaceId}/invite/decline": {
@@ -797,7 +857,7 @@
     },
     "POST /spaces/{spaceId}/invites": {
       "excluded": null,
-      "fingerprint": "sha256:27579ff5701fa1d8",
+      "fingerprint": "sha256:b0b78b4e38f8d8d0",
       "helper": "anyclient.create_invite / helper.create_invite"
     },
     "POST /spaces/{spaceId}/modify": {
@@ -877,7 +937,7 @@
     },
     "POST /spaces/{spaceId}/one-to-one/accept": {
       "excluded": null,
-      "fingerprint": "sha256:e7614391d0f9231a",
+      "fingerprint": "sha256:7ec8f8d0226d97eb",
       "helper": "helper.answer_direct_space (accept=True)"
     },
     "POST /spaces/{spaceId}/one-to-one/decline": {
@@ -909,6 +969,11 @@
       "excluded": null,
       "fingerprint": "sha256:11b7aeca0bc47785",
       "helper": "anyclient.subscribe_dataset (the host's triggers; no guest helper)"
+    },
+    "POST /spaces/{spaceId}/retry-push": {
+      "excluded": "child spaces (any #356): no agent use case yet; a helper follows when Bao gets the feature",
+      "fingerprint": "sha256:51393b7c37b27198",
+      "helper": null
     },
     "POST /spaces/{spaceId}/search": {
       "excluded": null,
@@ -955,6 +1020,11 @@
       "fingerprint": "sha256:75cb95ce90de8ebe",
       "helper": "helper.upsert_records"
     },
+    "POST /tokens": {
+      "excluded": "local API access control (keys and app tokens, any #395): the user approves these in a client; the agent never creates or approves a key",
+      "fingerprint": "sha256:bfe52cc0f195fc4a",
+      "helper": null
+    },
     "PUT /account/icon": {
       "excluded": null,
       "fingerprint": "sha256:3be6f1c8306388b3",
@@ -969,6 +1039,16 @@
       "excluded": null,
       "fingerprint": "sha256:e65b1ffdb5157637",
       "helper": "anyclient.upsert_self_device (ADR-015 election, harness lifecycle)"
+    },
+    "PUT /key-requests/{id}": {
+      "excluded": "local API access control (keys and app tokens, any #395): the user approves these in a client; the agent never creates or approves a key",
+      "fingerprint": "sha256:4814396950667dfe",
+      "helper": null
+    },
+    "PUT /keys/{id}": {
+      "excluded": "local API access control (keys and app tokens, any #395): the user approves these in a client; the agent never creates or approves a key",
+      "fingerprint": "sha256:188577550556a645",
+      "helper": null
     },
     "PUT /local-discovery": {
       "excluded": null,

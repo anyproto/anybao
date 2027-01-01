@@ -54,6 +54,53 @@ raw spaces/modify (helper wraps it internally).
   invite accept/decline, guest-key mint/revoke (owner-side overlay op —
   today done via the `any` CLI, `docs/repo-overlay-e2e.md`).
 
+## C13. Drift refresh 2027-01-01 (pin → any main `f1ee006f`, 8 commits after v0.9.0, a running server on that build, `/v1/openapi.json`)
+
+169 paths, 213 endpoint keys: 16 added, 0 removed, 35 re-fingerprinted.
+`anyrt drift` is clean. The pin covers any v0.7.3 to v0.9.0 and #403.
+No route, response field or parameter is gone. The comparison covers
+the specs, the server docs and the anybao code; the `any@v1` helpers
+were not run against the new server.
+
+**Added (16), all excluded**
+
+- **Keys and app tokens (any #395), 10** — `GET` / `POST /keys`,
+  `GET /keys/me`, `PUT` / `DELETE /keys/:id`, `GET` / `POST
+  /key-requests`, `PUT /key-requests/:id`, `POST
+  /key-requests/:id/collect`, `POST /tokens`. Access control of the
+  local API: the user approves a key in a client, never the agent.
+- **Child spaces (any #356), 6** — `GET /spaces/:id/children`, `POST
+  /spaces/:id/retry-push`, `DELETE /children/:childId`, `GET
+  …/members`, `POST …/acl/ownership`, `POST …/acl/remove`. No agent
+  use case yet.
+
+**Re-fingerprinted (35)**
+
+- **Space rows** — `parentSpaceId` and `refusal` on list, get, create,
+  join, invite accept and one-to-one; `parentSpaceId` on the create
+  body.
+- **Sync plan** — `plan_required` in the login state (`/health`,
+  `/auth`), the space sync state and the file state; `planRequired` in
+  the file stats. The `file_info` and `file_stats` docstrings name them.
+- **Local API auth** — `tokensRequired` on `GET /health`; `sig` and
+  `401` on the file content and icon reads.
+- **ACL bodies** — `oldOwnerPerm` and `newOwner` are required on
+  ownership, `identities` on remove. The helpers send them already.
+- **Small additions** — `childSpaces` on the account limits,
+  `rotationPending` on the members reply, `Retry-After` on the `409` of
+  invite create, guest key and direct add.
+- **New documented statuses** — `403`, `404`, `409`, `500` or `503` on
+  the space, ACL, invite, guest-key and access-code routes.
+
+**Open** — each is its own change, none is done here:
+
+1. `no_space_state` (`serve.rs`) maps only `synced` and `offline`. An
+   account with no agent space and no sync plan stays in `checking`.
+2. `anyrt` sends no token. A server with `auth.requireTokens` on (off
+   by default) refuses its calls with `401 token.invalid`.
+3. `_trim_space_row` (`any@v1`) drops `refusal` and `parentSpaceId`: bao
+   cannot see why the network refused a space.
+
 ## C12. Drift refresh 2026-12-11 (pin → any v0.7.2 `8c16517f`, scratch server on that build, `/v1/openapi.json`)
 
 156 paths: 2 added, 2 removed. 197 endpoint keys: 3 added, 2 removed,
