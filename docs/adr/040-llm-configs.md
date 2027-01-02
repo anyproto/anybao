@@ -91,22 +91,23 @@ is offered nowhere on its own is `<main id>.classify` or
 `<main id>.vision`.
 
 The runtime writes each catalog entry whose stored record is missing or
-carries a lower `catalogVersion`: all its fields, and an unset of each
-field the entry no longer has. Equal or higher is left alone, so an older
-runtime does not take the catalog back. The write carries no time, so
+carries a lower `catalogVersion`. One write names every field of §1: the
+value where the entry has one, an unset for each other field. The store
+merges per field, so when two devices write two catalog versions apart,
+one version wins whole, and the newer runtime rewrites an older winner at
+its next try. Equal or higher is left alone, so an older runtime does not
+take the catalog back. The write carries no time, so
 every device writes the same record. A user record that holds the id of a
 catalog entry is never touched.
 
-A device that has not received the newer records would take them back, so
-a serve writes the catalog only behind the **write gate**: it is the
-active device (ADR-015), and the space reports `synced`, or
-`plan_required` on an account with one device. It tries at boot and every
-10 seconds until the gate opens, then hourly. The bootstrap of a new agent
-space (ADR-006 §0) writes the catalog beside the soft seeds, without the
-gate.
+A serve writes the catalog when it is the active device (ADR-015) and the
+space reports `synced` or `plan_required` (an account without a sync
+plan). It tries at boot and every 10 seconds until that holds, then
+hourly. The bootstrap of a new agent space (ADR-006 §0) writes the catalog
+beside the soft seeds in any state.
 
-- An account with several devices and no sync plan never passes the gate.
-  Its dataset can stay without system records.
+- Accepted risk: a device that has not received a user record can write a
+  system record over it when the id of that record joins the catalog.
 - A catalog entry with no record reads from the embedded catalog, as a
   config key with no row reads its default (ADR-006 §3).
 - An entry that leaves the catalog keeps its record. The runtime archives
@@ -165,8 +166,10 @@ fields, all of them: a row with its own `options`, `traits` or `backend`
 stays as it is. `classify` and `vision` prefer the `pairs` of the config
 that `codegen` names. It skips a key that the config file hard-seeds. The
 value of a row is one field, so a stale device could undo a newer choice;
-therefore linking is behind the write gate of §3. It starts a minute after
-boot and then runs hourly.
+therefore only the active device links, and only while the space reports
+`synced`, or `plan_required` on an account with one device. It starts a
+minute after boot and then runs hourly. A row that is not linked works as
+it is.
 
 ### 5. Effects
 

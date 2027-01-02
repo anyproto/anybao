@@ -185,7 +185,10 @@ pub fn roles_of(rows: &BTreeMap<String, Value>, id: &str) -> Vec<String> {
 /// The record changes that bring the stored system records to this
 /// runtime's catalog (ADR-040 §3); empty = nothing to write.
 pub fn catalog_changes(stored: &[Value], rows: &BTreeMap<String, Value>) -> Vec<Value> {
-    let catalog = llm_catalog();
+    changes_to(&llm_catalog(), stored, rows)
+}
+
+fn changes_to(catalog: &[Value], stored: &[Value], rows: &BTreeMap<String, Value>) -> Vec<Value> {
     let version = catalog
         .first()
         .and_then(|c| c["catalogVersion"].as_f64())
@@ -197,25 +200,23 @@ pub fn catalog_changes(stored: &[Value], rows: &BTreeMap<String, Value>) -> Vec<
     let older =
         |r: &Value| r["kind"] == SYSTEM && r["catalogVersion"].as_f64().unwrap_or(0.0) < version;
     let mut out = Vec::new();
-    for entry in &catalog {
+    for entry in catalog {
         let id = entry["id"].as_str().unwrap_or_default();
         let have = by_id.get(id);
         if have.is_some_and(|r| !older(r)) {
             continue;
         }
-        let entry = entry.as_object().expect("a catalog entry is an object");
-        let mut ops: Vec<Value> = entry
+        // every field, also the ones the entry does not have: the store
+        // merges per field, so of two catalog versions written apart one
+        // wins whole
+        let ops: Vec<Value> = LLM_ENDPOINT_FIELDS
             .iter()
-            .filter(|(k, _)| *k != "id")
-            .map(|(k, v)| json!({"type": "$set", "path": k, "value": v}))
+            .chain(&LLM_META_FIELDS)
+            .map(|k| match &entry[*k] {
+                Value::Null => json!({"type": "$unset", "path": k}),
+                v => json!({"type": "$set", "path": k, "value": v}),
+            })
             .collect();
-        ops.extend(
-            have.and_then(|r| r.as_object())
-                .into_iter()
-                .flatten()
-                .filter(|(k, _)| known(k) && !entry.contains_key(*k))
-                .map(|(k, _)| json!({"type": "$unset", "path": k})),
-        );
         out.push(json!({"id": id, "upsert": true, "ops": ops}));
     }
     for (id, rec) in by_id {
@@ -435,7 +436,10 @@ mod tests {
         let fresh = catalog_changes(&[], &none);
         assert_eq!(fresh.len(), llm_catalog().len());
         // no time in the write: two devices write the same records
-        assert!(!json!(fresh).to_string().contains("updatedAt"));
+        let unset_time = json!({"type": "$unset", "path": "updatedAt"});
+        assert!(fresh
+            .iter()
+            .all(|c| c["ops"].as_array().unwrap().contains(&unset_time)));
         assert!(catalog_changes(&llm_catalog(), &none).is_empty());
         // the store returns the version as a float
         let mut stored = llm_catalog();
@@ -459,6 +463,49 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&json!({"type": "$unset", "path": "archived"})));
+    }
+
+    #[test]
+    fn two_catalog_versions_written_apart_end_as_the_newer_entry() {
+        let none = BTreeMap::new();
+        let v1 = [
+            json!({"id": "a", "kind": "system", "catalogVersion": 1, "model": "m1",
+                            "note": "old", "timeout": 90, "pairs": {"vision": "b"}}),
+        ];
+        let v2 = [
+            json!({"id": "a", "kind": "system", "catalogVersion": 2, "model": "m2",
+                            "options": {"top_p": 1}}),
+        ];
+        // each device wrote before it saw the other's record
+        let (w1, w2) = (changes_to(&v1, &[], &none), changes_to(&v2, &[], &none));
+        let paths = |w: &[Value]| -> Vec<Value> {
+            let ops = w[0]["ops"].as_array().unwrap();
+            ops.iter().map(|op| op["path"].clone()).collect()
+        };
+        assert_eq!(paths(&w1), paths(&w2));
+        // the store: per field, the write that the order puts last wins
+        let apply = |rec: &mut Value, w: &[Value]| {
+            for op in w[0]["ops"].as_array().unwrap() {
+                let path = op["path"].as_str().unwrap();
+                match op["type"].as_str().unwrap() {
+                    "$set" => rec[path] = op["value"].clone(),
+                    _ => drop(rec.as_object_mut().unwrap().remove(path)),
+                }
+            }
+        };
+        for (first, last, kept) in [(&w1, &w2, &v2[0]), (&w2, &w1, &v1[0])] {
+            let mut rec = json!({"id": "a"});
+            apply(&mut rec, first);
+            apply(&mut rec, last);
+            assert_eq!(&rec, kept, "one version whole");
+            // an older runtime leaves the newer record, a newer one repairs
+            let next = changes_to(&v2, std::slice::from_ref(&rec), &none);
+            if !next.is_empty() {
+                apply(&mut rec, &next);
+            }
+            assert_eq!(rec, v2[0]);
+            assert!(changes_to(&v1, std::slice::from_ref(&rec), &none).is_empty());
+        }
     }
 
     #[test]

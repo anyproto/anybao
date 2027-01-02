@@ -31,7 +31,7 @@ The contract is ADR-040.
 
 - **Shipped configs** (`kind: system`) come from
   `runtime/src/llm_catalog.json`. The active device writes them once
-  the space is in sync. **User configs** (`kind: user`) come from
+  the space is in sync, or at once on an account without a sync plan. **User configs** (`kind: user`) come from
   Settings or from `llm.save_config`.
 - A **role** is a job that needs a model: `codegen` (chat, alias
   `default`), `classify`, `vision`, or any name a program defines. Its

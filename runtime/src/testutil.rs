@@ -173,6 +173,8 @@ struct State {
     fail_claim: bool,
     /// the `state` of every `GET …/sync-status`, "" = `synced`
     sync_state: String,
+    /// devices of the account beside this one
+    other_devices: usize,
     /// a server before v0.8.0: an adopt adds no part
     adopts_as_is: bool,
     /// (space, local collection name) → id → document
@@ -205,6 +207,10 @@ impl FakeSpace {
 
     pub fn set_sync_state(&self, state: &str) {
         self.state.lock().expect("fake lock").sync_state = state.to_string();
+    }
+
+    pub fn add_other_device(&self) {
+        self.state.lock().expect("fake lock").other_devices += 1;
     }
 
     /// Answer an adopt like a server before v0.8.0: no part is added.
@@ -1189,8 +1195,9 @@ impl Transport for FakeSpace {
                     0 => (json!({}), json!({})),
                     n => (json!({"bao": {"seq": n, "at": 1}}), json!({"bao": "me"})),
                 };
-                json!({"self": "me", "active": active,
-                       "devices": [{"peerId": "me", "activeClaims": claims}]})
+                let mut devices = vec![json!({"peerId": "me", "activeClaims": claims})];
+                devices.extend((0..s.other_devices).map(|i| json!({"peerId": format!("d{i}")})));
+                json!({"self": "me", "active": active, "devices": devices})
             }
             ("PUT", ["v1", "local", "collections"]) => {
                 let key = (

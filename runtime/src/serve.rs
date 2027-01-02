@@ -3309,21 +3309,27 @@ fn llm_configs_thread(
     })
 }
 
-/// One round of [`llm_configs_thread`]; false = this device may not
-/// write now. A stale device would undo a newer choice or a newer
-/// catalog, so only the active one writes, and only when it holds every
-/// other device's writes ([`holds_every_write`]).
+/// One round of [`llm_configs_thread`]; false = the catalog waits. The
+/// catalog write is safe beside an unseen one (`llmconfig::catalog_changes`
+/// writes every field), so an account without a sync plan may make it. A
+/// role row is one field and a stale device would undo a newer choice:
+/// the links need [`holds_every_write`] too.
 fn tend_llm_configs(
     store: &ServeConfigStore,
     hard: &BTreeSet<String>,
     active: bool,
     link: bool,
 ) -> Result<bool> {
-    if !active || !holds_every_write(&store.client, &store.space)? {
+    if !active {
+        return Ok(false);
+    }
+    let status = store.client.sync_status(&store.space)?;
+    let state = status["state"].as_str().unwrap_or_default();
+    if !matches!(state, "synced" | "plan_required") {
         return Ok(false);
     }
     store.write_catalog()?;
-    if link {
+    if link && holds_every_write(&store.client, state)? {
         store.link_roles(hard)?;
     }
     Ok(true)
@@ -3331,10 +3337,10 @@ fn tend_llm_configs(
 
 /// The space is in sync, or the account has no sync plan and this is
 /// its one device.
-fn holds_every_write(c: &Client, space: &str) -> Result<bool> {
-    Ok(match c.sync_status(space)?["state"].as_str() {
-        Some("synced") => true,
-        Some("plan_required") => c.list_devices()?["devices"]
+fn holds_every_write(c: &Client, state: &str) -> Result<bool> {
+    Ok(match state {
+        "synced" => true,
+        "plan_required" => c.list_devices()?["devices"]
             .as_array()
             .is_some_and(|d| d.len() == 1),
         _ => false,
@@ -6560,9 +6566,10 @@ mod tests {
         let row = json!({"provider": "anthropic", "model": "claude-sonnet-5",
                          "base_url": "https://api.anthropic.com",
                          "api_key_ref": "llm.key.anthropic"});
-        let set_up = |state: &str| {
+        let set_up = |state: &str, devices: usize| {
             let fake = crate::testutil::FakeSpace::new();
             fake.set_sync_state(state);
+            (1..devices).for_each(|_| fake.add_other_device());
             let c = Arc::new(Client::with_transport(Box::new(fake)));
             let stores = provision_agent_stores(&c, "sp").unwrap();
             let store = llm_store(&c, &stores);
@@ -6574,11 +6581,20 @@ mod tests {
         let config =
             |s: &ServeConfigStore| s.read("llm.tier.codegen").unwrap().unwrap()["config"].clone();
 
-        let behind = set_up("syncing");
-        assert!(!tend_llm_configs(&behind, &none, true, true).unwrap());
-        assert_eq!((count(&behind), config(&behind)), (0, Value::Null));
+        for state in ["syncing", "offline", "no_such_state"] {
+            let behind = set_up(state, 1);
+            assert!(!tend_llm_configs(&behind, &none, true, true).unwrap());
+            assert_eq!((count(&behind), config(&behind)), (0, Value::Null));
+        }
+        // no sync plan: the catalog on any account, the links with one device
+        for (devices, linked) in [(1, json!("claude.sonnet-5")), (2, Value::Null)] {
+            let store = set_up("plan_required", devices);
+            assert!(tend_llm_configs(&store, &none, true, true).unwrap());
+            assert_eq!(count(&store), crate::config::llm_catalog().len());
+            assert_eq!(config(&store), linked, "{devices} devices");
+        }
 
-        let store = set_up("synced");
+        let store = set_up("synced", 2);
         assert!(!tend_llm_configs(&store, &none, false, true).unwrap());
         assert_eq!((count(&store), config(&store)), (0, Value::Null));
         // the catalog first, the links once their time has come
@@ -6636,8 +6652,8 @@ mod tests {
             ("syncing", 1, false),
             ("offline", 1, false),
         ] {
-            let (c, _) = scripted(&[(200, json!({"state": state})), (200, devices(n))]);
-            assert_eq!(holds_every_write(&c, "sp").unwrap(), want, "{state} {n}");
+            let (c, _) = scripted(&[(200, devices(n))]);
+            assert_eq!(holds_every_write(&c, state).unwrap(), want, "{state} {n}");
         }
     }
 
