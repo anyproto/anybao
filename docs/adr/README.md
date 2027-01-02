@@ -53,6 +53,7 @@ line a future reader would "fix" (e.g. the NUL separator note).
 | 037 | The trigger state machine — a pure crate (`anyrt-triggers`), a Quint model, and a replay that binds them | Proposed |
 | 038 | Pure machines — where the order of steps is decided, and how it is tested | Accepted |
 | 039 | Organizing principles and the Main Context page — collection by default, the ladder, what needs a yes, a context page for each space | Accepted |
+| 040 | LLM configs — named model endpoints as records, the shipped catalog, and the roles that point at them | Proposed |
 
 Accepted 2026-12-31: ADR-039 (organizing principles; the Main Context
 page, a derived `bao.context/v1` bundle root; flat

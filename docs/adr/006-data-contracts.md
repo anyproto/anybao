@@ -349,7 +349,8 @@ another device is live for the next cell. A store hiccup fails that
   namespaces by name (`llm.key.*`, `connector.key.*`, `mcp.key.*`
   (ADR-032), oauth refs).
 - `config.set {key, value}` — mutate, traced (ADR-002): upserts the
-  row. Refuses the secret namespaces with `ConfigError`.
+  row. Refuses the secret namespaces with `ConfigError`. `{values:
+  {key: value, …}}` upserts several rows in one `modify` (ADR-040 §5).
 - `runtime.get {key}` → `{value}` — runtime wiring (`any.base_url`,
   `overlays.aliases`); `KeyError` for an unknown key. (The `shell` key
   of ADR-024 §4 was withdrawn 2026-12-09.)
