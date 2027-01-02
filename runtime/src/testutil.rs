@@ -171,6 +171,10 @@ struct State {
     bao_claims: i64,
     /// the next claim answers 500
     fail_claim: bool,
+    /// the `state` of every `GET …/sync-status`, "" = `synced`
+    sync_state: String,
+    /// a server before v0.8.0: an adopt adds no part
+    adopts_as_is: bool,
     /// (space, local collection name) → id → document
     local: BTreeMap<(String, String), BTreeMap<String, Value>>,
     next_space: u64,
@@ -197,6 +201,15 @@ impl FakeSpace {
     /// marked create is refused and names this id.
     pub fn hold_derived_bao(&self, space_id: &str) {
         self.state.lock().expect("fake lock").derived_bao = Some(space_id.to_string());
+    }
+
+    pub fn set_sync_state(&self, state: &str) {
+        self.state.lock().expect("fake lock").sync_state = state.to_string();
+    }
+
+    /// Answer an adopt like a server before v0.8.0: no part is added.
+    pub fn adopt_as_is(&self) {
+        self.state.lock().expect("fake lock").adopts_as_is = true;
     }
 
     /// Make the next `POST /v1/devices/activate` fail once.
@@ -954,10 +967,11 @@ impl State {
             let root = row["rootId"].as_str().unwrap_or("").to_string();
             let defs = (space.to_string(), root.clone());
             for part in body["parts"].as_array().cloned().unwrap_or_default() {
-                let held = self
-                    .dataset_defs
-                    .get(&defs)
-                    .is_some_and(|d| d.iter().any(|d| d["partKey"] == part["key"]));
+                let held = self.adopts_as_is
+                    || self
+                        .dataset_defs
+                        .get(&defs)
+                        .is_some_and(|d| d.iter().any(|d| d["partKey"] == part["key"]));
                 if !held {
                     let (status, reply) = self.add_part(space, &root, &part);
                     if status >= 400 {
@@ -1165,6 +1179,9 @@ impl Transport for FakeSpace {
                 }
                 s.bao_claims += 1;
                 json!({})
+            }
+            ("GET", ["v1", "spaces", _, "sync-status"]) => {
+                json!({"state": match s.sync_state.as_str() { "" => "synced", other => other }})
             }
             ("PUT", ["v1", "devices", "me"]) => json!({}),
             ("GET", ["v1", "devices"]) => {

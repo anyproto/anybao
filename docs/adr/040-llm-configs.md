@@ -69,8 +69,12 @@ The draft is part of the constant install request of the type (ADR-017
 §0). The server declares a part that the root lacks when it adopts the
 bundle, under ids derived from the root and the part key, so devices
 that do this while apart write the same records. That needs an `any`
-server of v0.8.0 or later; on an older one the dataset is not listed
-after the install and the start fails with that message.
+server of v0.8.0 or later.
+
+The dataset is optional at boot. When the server does not list it after
+the install, the runtime logs one warning and starts: reads answer from
+the embedded catalog (§3), a role row answers with its copy (§4), and
+`llmconfig.set` is refused.
 
 ### 3. The catalog
 
@@ -80,13 +84,23 @@ of `kind: system`. Its ids are `<provider id>.<model>`; a companion that
 is offered nowhere on its own is `<main id>.classify` or
 `<main id>.vision`.
 
-On every serve start the runtime writes each catalog entry whose stored
-record is missing or carries a lower `catalogVersion`: all its fields, and
-an unset of each field the entry no longer has. Equal or higher is left
-alone, so an older runtime does not take the catalog back. The write
-carries no time, so every device writes the same record. A user record
-that holds the id of a catalog entry is never touched.
+The runtime writes each catalog entry whose stored record is missing or
+carries a lower `catalogVersion`: all its fields, and an unset of each
+field the entry no longer has. Equal or higher is left alone, so an older
+runtime does not take the catalog back. The write carries no time, so
+every device writes the same record. A user record that holds the id of a
+catalog entry is never touched.
 
+A device that has not received the newer records would take them back, so
+a serve writes the catalog only behind the **write gate**: it is the
+active device (ADR-015), and the space reports `synced`, or
+`plan_required` on an account with one device. It tries at boot and every
+10 seconds until the gate opens, then hourly. The bootstrap of a new agent
+space (ADR-006 §0) writes the catalog beside the soft seeds, without the
+gate.
+
+- An account with several devices and no sync plan never passes the gate.
+  Its dataset can stay without system records.
 - A catalog entry with no record reads from the embedded catalog, as a
   config key with no row reads its default (ADR-006 §3).
 - An entry that leaves the catalog keeps its record. The runtime archives
@@ -133,9 +147,8 @@ fields, all of them: a row with its own `options`, `traits` or `backend`
 stays as it is. `classify` and `vision` prefer the `pairs` of the config
 that `codegen` names. It skips a key that the config file hard-seeds. The
 value of a row is one field, so a stale device could undo a newer choice;
-therefore only the active device links (ADR-015), and only while the
-space reports `synced`, or `plan_required` on an account with one device.
-It tries a minute after boot and then hourly.
+therefore linking is behind the write gate of §3. It starts a minute after
+boot and then runs hourly.
 
 ### 5. Effects
 
