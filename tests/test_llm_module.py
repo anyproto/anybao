@@ -970,7 +970,7 @@ def test_a_bad_config_fails_before_any_call_and_quotes_no_key(bad, match):
 
 
 def test_an_unknown_ref_says_so_and_a_broken_store_is_not_an_unknown_ref():
-    mod = load(Rows())
+    mod = load(Store())
     with pytest.raises(mod["ConfigError"], match="no LLM config 'nope'"):
         mod["chat"](MSGS, config="nope")
 
@@ -2022,3 +2022,147 @@ def test_judge_available_with_a_tier():
     host = JudgeHost([], {"llm.tier.judge": TYPESAFE_ROW})
     assert load(host)["judge_available"]() is True
     assert host.posts == []
+
+
+# --- saved configs (ADR-040 §4, §6) -------------------------------------------
+
+class Store(Rows):
+    """`Rows` plus the config records, with the host's merge rules."""
+
+    def __init__(self, records=(), **roles):
+        super().__init__(**roles)
+        self.records = {r["id"]: dict(r) for r in records}
+        self.writes = []
+
+    def __call__(self, name, payload):
+        if name == "llmconfig.get":
+            self.names.append(name)
+            return {"value": self.records.get(payload["id"])}
+        if name == "llmconfig.list":
+            kind = payload.get("kind")
+            return {"records": [r for r in self.records.values() if kind in (None, r["kind"])]}
+        if name == "llmconfig.set":
+            self.writes.append(name)
+            rec = self.records.setdefault(payload["id"], {"id": payload["id"], "kind": "user"})
+            rec.update(payload["fields"])
+            for k in [k for k, v in rec.items() if v is None]:
+                del rec[k]
+            return {"ok": True}
+        if name == "config.set":
+            self.writes.append(name)
+            self.rows.update(payload["values"])
+            return {"ok": True}
+        return super().__call__(name, payload)
+
+
+def rec(id, model, **more):
+    return {"id": id, "name": id.title(), "kind": "system", "provider": "openai-compat",
+            "model": model, "base_url": "https://llm.example/v1", **more}
+
+
+def models(host):
+    return [p["json"]["model"] for p in host.posts]
+
+
+def test_a_pointer_row_runs_on_the_live_record_and_falls_back_to_its_copy():
+    row = {**ADHOC, "model": "m-copy", "config": "a"}
+    host = Store([rec("a", "m-live")], codegen=row)
+    mod = load(host)
+    mod["chat"](MSGS)
+    host.records["a"]["model"] = "m-edited"      # an edit reaches the role
+    mod["chat"](MSGS)
+    host.records["a"]["archived"] = True
+    mod["chat"](MSGS)
+    del host.records["a"]
+    mod["chat"](MSGS)
+    assert models(host) == ["m-live", "m-edited", "m-copy", "m-copy"]
+
+
+def test_a_store_failure_of_the_record_reads_the_copy():
+    host = Store(codegen={**ADHOC, "model": "m-copy", "config": "a"})
+
+    def eff(name, payload):
+        if name == "llmconfig.get":
+            raise EffectError("ConfigError: the LLM configs are unreachable: boom")
+        return host(name, payload)
+    load(eff)["chat"](MSGS)
+    assert models(host) == ["m-copy"]
+
+
+def test_a_role_name_wins_over_a_config_id():
+    host = Store([rec("classify", "m-record"), rec("b", "m-b")], classify=ADHOC)
+    chat = load(host)["chat"]
+    chat(MSGS, config="classify")
+    chat(MSGS, config="b")
+    assert models(host) == ["m-adhoc", "m-b"]
+
+
+def test_save_use_and_remove_a_config():
+    host = Store([rec("b", "m-b")], codegen=ADHOC)
+    mod = load(host)
+    saved = mod["save_config"]("x", {**ADHOC, "model": "m-x", "options": {"top_p": 1}}, name="X")
+    assert saved["id"] == "x" and saved["name"] == "X" and saved["owner"] == "bao"
+    mod["chat"](MSGS, config="x")
+    assert models(host) == ["m-x"]
+    assert [c["id"] for c in mod["configs"]("user")] == ["x"]
+    # a replace keeps the name and drops a field the new one lacks
+    mod["save_config"]("x", mod["derive"]("x", model="m-x2", options=None))
+    assert host.records["x"]["name"] == "X" and "options" not in host.records["x"]
+    mod["remove_config"]("x")
+    assert mod["configs"]("user") == []
+    with pytest.raises(mod["ConfigError"], match="no LLM config 'x'"):
+        mod["chat"](MSGS, config="x")
+    # the same id again is a new save
+    mod["save_config"]("x", ADHOC)
+    assert host.records["x"]["archived"] is False and host.records["x"]["name"] == "x"
+
+
+def test_save_refuses_a_role_name_and_a_bad_config_and_writes_nothing():
+    host = Store(codegen=ADHOC)
+    mod = load(host)
+    for bad_id in ("default", "judge", "codegen"):
+        with pytest.raises(mod["ConfigError"], match="name of a role"):
+            mod["save_config"](bad_id, ADHOC)
+    with pytest.raises(mod["ConfigError"], match="never holds a key"):
+        mod["save_config"]("x", {**ADHOC, "api_key": FAKE_KEY})
+    assert host.writes == []
+
+
+def test_use_config_as_default_sets_three_roles_in_one_write():
+    main = rec("m", "m-main", pairs={"classify": "m.small", "vision": "gone"},
+               api_key_ref="llm.key.example", traits={"cache": "auto"})
+    host = Store([main, rec("m.small", "m-small")], codegen=ADHOC)
+    mod = load(host)
+    # a companion that is gone: the config serves the role itself
+    assert mod["use_config"]("m") == {"codegen": "m", "classify": "m.small", "vision": "m"}
+    assert host.writes == ["config.set"]
+    assert host.rows["llm.tier.codegen"] == {**ADHOC, "config": "m", "model": "m-main",
+                                             "traits": {"cache": "auto"}}
+    # a keyless endpoint says so in the copy
+    assert host.rows["llm.tier.classify"]["api_key_ref"] is None
+    assert host.rows["llm.tier.vision"]["config"] == "m"
+    # the role keeps its own default behind a pointer
+    assert mod["profile"]("classify")["traits"]["thinking"] == "off"
+    assert mod["profile"]("default")["traits"]["thinking"] != "off"
+
+
+def test_use_config_on_another_role_changes_that_role_alone():
+    host = Store([rec("m", "m-main", pairs={"classify": "m"})], codegen=ADHOC)
+    mod = load(host)
+    assert mod["use_config"]("m", role="brain.extractor") == {"brain.extractor": "m"}
+    assert sorted(host.rows) == ["llm.tier.brain.extractor", "llm.tier.codegen"]
+    for args in (("m", "judge"), ("gone", "default")):
+        with pytest.raises(mod["ConfigError"]):
+            mod["use_config"](*args)
+
+
+def test_configs_come_in_list_order_and_config_names_the_record():
+    host = Store([rec("c", "m3"), rec("b", "m2", pos=2), rec("a", "m1", pos=1),
+                  rec("old", "m0", pos=0, archived=True)], codegen={"config": "a"})
+    mod = load(host)
+    assert [c["id"] for c in mod["configs"]()] == ["a", "b", "c"]
+    got = mod["config"]("default")
+    assert got["id"] == "a" and got["name"] == "A" and got["kind"] == "system"
+    # what it returns goes back in as it is
+    mod["chat"](MSGS, config=got)
+    assert models(host) == ["m1"]

@@ -7,9 +7,10 @@ scoring) inside a cell — a sub-call, not a way to talk to the user.
 done|tool|length, usage}`; Part is `{type: text|tool_call|file|…, …}`.
 `read(file, prompt)` asks about one `any` file (image / pdf / text).
 `judge(state, questions)`: yes/no / choice / score → probabilities,
-the cheap way to classify or gate. Models: `config=` takes a role or
-a dict; `config(ref)` shows one, `derive(ref, model=…)` makes a
-changed copy. `profile(ref)`: the resolved traits.
+the cheap way to classify or gate. Models: `config=` takes a role, a
+saved id (`configs()` lists them) or a dict; `derive(ref, model=…)`
+makes a dict, `save_config` names it, `use_config(id)` makes it the
+chat model.
 """
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
@@ -1649,8 +1650,9 @@ def _effective(traits, backend, tier=None):
 
 
 # --- Config refs (ADR-040 §6) ------------------------------------------------
-# What names a model: a role (`llm.tier.<role>`), or a dict of endpoint
-# fields that is used as given and never saved.
+# What names a model: a role (`llm.tier.<role>`), the id of a config
+# record, or a dict of endpoint fields that is used as given and never
+# saved.
 
 _DEFAULT_ROLE = "codegen"
 # the fields that make an endpoint, and the ones a dict may carry beside
@@ -1717,6 +1719,26 @@ def _role_row(role):
         raise
 
 
+def _record(config_id):
+    """The live record of a config id; None when missing or archived."""
+    rec = effect("llmconfig.get", {"id": config_id})["value"]  # noqa: F821 - guest global
+    return None if rec is None or rec.get("archived") else rec
+
+
+def _follow(row):
+    """A role row → its endpoint (ADR-040 §4): the record it points at,
+    else the copy in the row — a dangling pointer stops no chat turn.
+    """
+    if not (isinstance(row, dict) and row.get("config")):
+        return row
+    try:
+        return _record(row["config"]) or row
+    except EffectError as e:  # noqa: F821 - guest global
+        if str(e).startswith("ConfigError"):
+            return row
+        raise
+
+
 def _load(ref):
     """A config ref → (the config, its role or None, how messages name it)."""
     if not isinstance(ref, str):
@@ -1724,9 +1746,13 @@ def _load(ref):
         return ref, None, "config"
     role = _DEFAULT_ROLE if ref == "default" else ref
     row = _role_row(role)
-    if row is None:
-        raise ConfigError(f"no LLM config {ref!r}: no row llm.tier.{role}")
-    return row, role, f"llm.tier.{role}"
+    if row is not None:
+        return _follow(row), role, f"llm.tier.{role}"
+    rec = None if ref == "default" else _record(ref)
+    if rec is None:
+        raise ConfigError(f"no LLM config {ref!r}: no role row llm.tier.{role} and no "
+                          "config with this id — `configs()` lists the ids")
+    return rec, None, f"config {ref!r}"
 
 
 def _endpoint(prov, where, role=None):
@@ -1753,8 +1779,9 @@ def config(ref="default"):
     """The model config behind a ref, as a dict you can change and pass back.
 
     `ref`: "default" (the chat model), a role ("classify", "vision", …),
-    or a dict. Returns `{provider, model, base_url, api_key_ref, …}`.
-    The API key is never in it: `api_key_ref` names it.
+    an id from `configs()`, or a dict. Returns `{provider, model,
+    base_url, api_key_ref, …}`, and `id`, `name`, `kind`, `pairs` of a
+    saved one. The API key is never in it: `api_key_ref` names it.
     """
     prov, role, where = _load(ref)
     _endpoint(prov, where, role)
@@ -1778,6 +1805,88 @@ def derive(ref="default", **changes):
     out = {k: v for k, v in out.items() if v is not None or k == "api_key_ref"}
     _check_config(out)
     return out
+
+
+@span(kind="getter")  # noqa: F821 - guest global
+def configs(kind=None):
+    # ADR-040 §6
+    """The saved model configs: `[{id, name, kind, group, provider, model}]`.
+
+    `kind`: "system" (shipped) or "user" (the user's own, or yours).
+    Each `id` is good for `config=`, a trigger's `args.llm`, `use_config`.
+    """
+    payload = {} if kind is None else {"kind": kind}
+    live = [r for r in effect("llmconfig.list", payload)["records"]  # noqa: F821 - guest global
+            if not r.get("archived")]
+    live.sort(key=lambda r: (r.get("pos") is None, r.get("pos") or 0, r.get("name") or r["id"]))
+    return [{k: r.get(k) for k in ("id", "name", "kind", "group", "provider", "model")}
+            for r in live]
+
+
+# refs that are no config id: an alias, and the judge's own wire (ADR-030)
+_RESERVED = ("default", "judge")
+
+
+@span(kind="mutator")  # noqa: F821 - guest global
+def save_config(id, config, name=None, owner="bao"):  # noqa: A002 - the tool surface
+    # ADR-040 §6
+    """Save a model config under `id` ([a-z][a-z0-9_.-]*), or replace it.
+
+    `save_config("my-qwen", {"provider": "openai-compat", "model": …,
+    "base_url": …, "api_key_ref": "llm.key.<name>" | None}, name="My
+    Qwen")`. `config` is any ref; the record gets a copy of it. The key
+    itself is never part of it: the user enters it in Settings →
+    Credentials. Shipped configs do not change — save a copy under
+    another id. Roles that use `id` run on the new values at once.
+    """
+    endpoint = derive(config)
+    if id in _RESERVED or _role_row(id) is not None:
+        raise ConfigError(f"{id!r} is the name of a role; choose another id")
+    old = _record(id)
+    fields = {k: endpoint.get(k) for k in _ENDPOINT}   # None drops an old value
+    if isinstance(config, dict):
+        fields.update({k: config[k] for k in ("group", "pairs", "note") if k in config})
+    fields.update(name=name or (old or {}).get("name") or id, owner=owner, archived=False)
+    effect("llmconfig.set", {"id": id, "fields": fields})  # noqa: F821 - guest global
+    return {"id": id, **{k: v for k, v in fields.items() if v is not None}}
+
+
+@span(kind="mutator")  # noqa: F821 - guest global
+def remove_config(id):  # noqa: A002 - the tool surface
+    # ADR-040 §6
+    """Delete a saved config. Refused for a shipped one and for one a role uses."""
+    if _record(id) is None:
+        raise ConfigError(f"no LLM config {id!r}")
+    effect("llmconfig.set", {"id": id, "fields": {"archived": True}})  # noqa: F821 - guest global
+    return {"removed": id}
+
+
+@span(kind="mutator")  # noqa: F821 - guest global
+def use_config(id, role="default"):  # noqa: A002 - the tool surface
+    # ADR-040 §4
+    """Make a role run on a saved config; live for the next call.
+
+    "default" is the chat model: it also sets "classify" and "vision",
+    to the companions the config names or to the config itself. Any
+    other role changes alone. Returns `{role: config id}`.
+    """
+    role = _DEFAULT_ROLE if role == "default" else role
+    if role == "judge":
+        raise ConfigError("the judge role is another wire; set its row `llm.tier.judge`")
+    main = _record(id)
+    if main is None:
+        raise ConfigError(f"no LLM config {id!r} — `configs()` lists the ids")
+    picks = {role: main}
+    if role == _DEFAULT_ROLE:
+        pairs = main.get("pairs") or {}
+        for companion in ("classify", "vision"):
+            picks[companion] = (_record(pairs[companion]) if pairs.get(companion) else None) or main
+    values = {}
+    for name, rec in picks.items():
+        copy = {k: rec[k] for k in _ENDPOINT if k in rec}
+        values[f"llm.tier.{name}"] = {"config": rec["id"], "api_key_ref": None, **copy}
+    effect("config.set", {"values": values})  # noqa: F821 - guest global
+    return {name: rec["id"] for name, rec in picks.items()}
 
 
 # the streamed call's `{idle, total}` timeouts (ADR-005 §1.2, BOB-149)
@@ -2086,9 +2195,9 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None,
     blocks (stable first; joined for providers without cache markers).
     `tier`: "codegen" (default, the strong model),
     "classify" (fast/cheap — one-off judgments) or "vision" (file
-    reads). `config` picks the model instead: "default", a role, or a
-    `{provider, model, base_url, api_key_ref}` dict used as given and
-    never saved (`derive()` makes one). `tools`: `[{name,
+    reads). `config` picks the model instead: "default", a role, an id
+    from `configs()`, or a `{provider, model, base_url, api_key_ref}`
+    dict used as given and never saved (`derive()` makes one). `tools`: `[{name,
     description, input_schema?}]`, empty for plain completions.
     `tool_choice`: "none" keeps `tools` on the wire but asks for text
     only — a conversation that ran with tools must keep sending them.
