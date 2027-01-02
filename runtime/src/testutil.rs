@@ -948,7 +948,23 @@ impl State {
         if id.starts_with("system:") {
             return err(409, "bundle.reserved", "ids under system: are the server's");
         }
-        if let Some(row) = self.bundles.get(space).and_then(|r| r.get(&id)) {
+        if let Some(row) = self.bundles.get(space).and_then(|r| r.get(&id)).cloned() {
+            // an adopt declares each part the root lacks and leaves the
+            // others alone (any v0.8.0)
+            let root = row["rootId"].as_str().unwrap_or("").to_string();
+            let defs = (space.to_string(), root.clone());
+            for part in body["parts"].as_array().cloned().unwrap_or_default() {
+                let held = self
+                    .dataset_defs
+                    .get(&defs)
+                    .is_some_and(|d| d.iter().any(|d| d["partKey"] == part["key"]));
+                if !held {
+                    let (status, reply) = self.add_part(space, &root, &part);
+                    if status >= 400 {
+                        return (status, reply);
+                    }
+                }
+            }
             return (200, json!({"bundle": row, "installed": false}));
         }
         let derived = body["derived"] == json!(true);

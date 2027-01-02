@@ -216,6 +216,13 @@ pub trait ConfigStore: Send + Sync {
     fn read(&self, key: &str) -> Result<Option<Value>, String>;
     /// Err = the store could not be written (typed `ConfigError`).
     fn set(&self, key: &str, value: &Value) -> Result<(), String>;
+    /// Several rows in one change (ADR-040 §5).
+    fn set_many(&self, rows: &[(String, Value)]) -> Result<(), String>;
+    /// The LLM config records (ADR-040): the stored ones and each
+    /// catalog entry without a record.
+    fn llm_configs(&self) -> Result<Vec<Value>, String>;
+    /// Write the named fields of a user record.
+    fn llm_set(&self, id: &str, fields: &Map<String, Value>) -> Result<(), String>;
 }
 
 /// The agent's name (ADR-006 §3): the stored row, else `fallback` (the
@@ -1277,7 +1284,7 @@ impl Broker {
                 "mutate"
             }
             // ADR-006 §3: a store row + the live map
-            "config.set" => "mutate",
+            "config.set" | "llmconfig.set" => "mutate",
             // ADR-025 §3: a serve-state write folded into the next beat
             "bao.status" => "mutate",
             _ => "read",
@@ -1301,6 +1308,9 @@ impl Broker {
             n if n.starts_with("http.") => self.sys_http(n, payload),
             "config.get" => self.sys_config_get(payload),
             "config.set" => self.sys_config_set(payload),
+            "llmconfig.get" => self.sys_llmconfig_get(payload),
+            "llmconfig.list" => self.sys_llmconfig_list(payload),
+            "llmconfig.set" => self.sys_llmconfig_set(payload),
             "runtime.get" => self.sys_runtime_get(payload),
             "mailbox.drain" => {
                 let items: Vec<Value> = self
@@ -2370,9 +2380,99 @@ impl Broker {
         }
     }
 
-    /// `config.set {key, value}` (ADR-006 §3): upsert the store row.
-    /// Secret namespaces are refused (the credential flow owns them).
+    /// Every LLM config a run can see (ADR-040 §5): the store, or the
+    /// shipped catalog when there is none (`anyrt run`).
+    fn llm_configs(&self) -> Result<Vec<Value>, EffectFailure> {
+        match &self.config_store {
+            Some(store) => store.llm_configs().map_err(|e| EffectFailure {
+                type_: "ConfigError".into(),
+                message: format!("the LLM configs are unreachable: {e}"),
+            }),
+            None => Ok(crate::llmconfig::merged(&[])),
+        }
+    }
+
+    fn sys_llmconfig_get(&self, payload: &Value) -> Result<Value, EffectFailure> {
+        let id = &payload["id"];
+        let found = self.llm_configs()?.into_iter().find(|r| r["id"] == *id);
+        Ok(json!({"value": found}))
+    }
+
+    fn sys_llmconfig_list(&self, payload: &Value) -> Result<Value, EffectFailure> {
+        let mut records = self.llm_configs()?;
+        if let Some(kind) = payload.get("kind").filter(|k| !k.is_null()) {
+            records.retain(|r| r["kind"] == *kind);
+        }
+        Ok(json!({"records": records}))
+    }
+
+    fn sys_llmconfig_set(&mut self, payload: &Value) -> Result<Value, EffectFailure> {
+        let (Some(id), Some(fields)) = (payload["id"].as_str(), payload["fields"].as_object())
+        else {
+            return Err(EffectFailure {
+                type_: "TypeError".into(),
+                message: "llmconfig.set takes {id, fields}".into(),
+            });
+        };
+        self.writable_store("llmconfig.set")?
+            .llm_set(id, fields)
+            .map_err(|message| EffectFailure {
+                type_: "ConfigError".into(),
+                message,
+            })?;
+        Ok(json!({"ok": true}))
+    }
+
+    fn writable_store(&self, effect: &str) -> Result<&Arc<dyn ConfigStore>, EffectFailure> {
+        self.config_store.as_ref().ok_or_else(|| EffectFailure {
+            type_: "ConfigError".into(),
+            message: format!(
+                "no config store — {effect} needs serve or `run --from-space \
+                 <bao space>`; a plain run reads its seeds only"
+            ),
+        })
+    }
+
+    /// `config.set {key, value}` (ADR-006 §3): upsert the store row;
+    /// `{values: {key: value}}` upserts several in one change (ADR-040
+    /// §5). Secret namespaces are refused (the credential flow owns them).
     fn sys_config_set(&mut self, payload: &Value) -> Result<Value, EffectFailure> {
+        if let Some(values) = payload.get("values") {
+            let values = values
+                .as_object()
+                .filter(|v| !v.is_empty() && payload.get("key").is_none())
+                .ok_or(EffectFailure {
+                    type_: "TypeError".into(),
+                    message: "config.set takes {key, value} or {values: {key: value}}".into(),
+                })?;
+            let rows = values
+                .iter()
+                .map(|(k, v)| {
+                    self.config_row(&json!({"key": k, "value": v}))
+                        .map(|v| (k.clone(), v))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            self.writable_store("config.set")?
+                .set_many(&rows)
+                .map_err(|e| EffectFailure {
+                    type_: "ConfigError".into(),
+                    message: format!("could not persist {:?}: {e}", values.keys()),
+                })?;
+            return Ok(json!({"ok": true}));
+        }
+        let value = self.config_row(payload)?;
+        let key = payload["key"].as_str().unwrap_or_default();
+        self.writable_store("config.set")?
+            .set(key, &value)
+            .map_err(|e| EffectFailure {
+                type_: "ConfigError".into(),
+                message: format!("could not persist {key:?}: {e}"),
+            })?;
+        Ok(json!({"ok": true}))
+    }
+
+    /// The checked value of one `config.set` row.
+    fn config_row(&self, payload: &Value) -> Result<Value, EffectFailure> {
         let key = payload
             .get("key")
             .and_then(|k| k.as_str())
@@ -2404,19 +2504,7 @@ impl Broker {
                 message: format!("{key:?} is a secret — set it through the credential flow"),
             });
         }
-        let Some(store) = &self.config_store else {
-            return Err(EffectFailure {
-                type_: "ConfigError".into(),
-                message: "no config store — config.set needs serve or `run --from-space \
-                          <bao space>`; a plain run reads its seeds only"
-                    .into(),
-            });
-        };
-        store.set(key, &value).map_err(|e| EffectFailure {
-            type_: "ConfigError".into(),
-            message: format!("could not persist {key:?}: {e}"),
-        })?;
-        Ok(json!({"ok": true}))
+        Ok(value)
     }
 
     fn sys_module_resolve(&mut self, payload: &Value) -> Result<Value, EffectFailure> {
@@ -5505,6 +5593,94 @@ mod tests {
             self.0.lock().unwrap().insert(key.into(), value.clone());
             Ok(())
         }
+        fn set_many(&self, rows: &[(String, Value)]) -> Result<(), String> {
+            rows.iter().try_for_each(|(k, v)| self.set(k, v))
+        }
+        fn llm_configs(&self) -> Result<Vec<Value>, String> {
+            Ok(crate::llmconfig::merged(&[]))
+        }
+        fn llm_set(&self, id: &str, fields: &Map<String, Value>) -> Result<(), String> {
+            let current = crate::llmconfig::find(&[], id);
+            crate::llmconfig::set_ops(id, fields, current.as_ref(), &[], "T").map(|_| ())
+        }
+    }
+
+    #[test]
+    fn config_set_values_checks_every_row_before_the_one_write() {
+        let store = Arc::new(MemConfigStore(Mutex::new(BTreeMap::new())));
+        let mut b = make_broker("run_adr040_values");
+        let rows = json!({"values": {"llm.tier.codegen": {"config": "a"},
+                                     "llm.tier.vision": {"config": "b"}}});
+        assert_eq!(b.sys_config_set(&rows).unwrap_err().type_, "ConfigError");
+        b.config_store = Some(store.clone());
+        b.sys_config_set(&rows).unwrap();
+        assert_eq!(store.0.lock().unwrap().len(), 2);
+        for bad in [
+            json!({"values": {"a.b": 1, "llm.key.openai": "x"}}),
+            json!({"values": {}}),
+            json!({"values": [1]}),
+            json!({"values": {"a.b": 1}, "key": "c"}),
+        ] {
+            assert!(b.sys_config_set(&bad).is_err(), "{bad}");
+        }
+        assert_eq!(store.0.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn llmconfig_effects_work_without_a_store_and_replay() {
+        let mut b = make_broker("run_adr040_seeds");
+        let one = b
+            .call("llmconfig.get", json!({"id": "claude.sonnet-5"}))
+            .unwrap();
+        assert_eq!(one["value"]["model"], "claude-sonnet-5");
+        let none = b.call("llmconfig.get", json!({"id": "nope"})).unwrap();
+        assert_eq!(none, json!({"value": null}));
+        let all = b.call("llmconfig.list", json!({})).unwrap();
+        assert!(!all["records"].as_array().unwrap().is_empty());
+        let mine = b.call("llmconfig.list", json!({"kind": "user"})).unwrap();
+        assert_eq!(mine, json!({"records": []}));
+        let set = json!({"id": "mine", "fields": {"model": "m"}});
+        let err = b.call("llmconfig.set", set.clone()).unwrap_err();
+        assert_eq!(err.type_, "ConfigError"); // no store (anyrt run)
+        assert_eq!(b.classify("llmconfig.set", &json!({})), "mutate");
+        assert_eq!(b.classify("llmconfig.get", &json!({})), "read");
+
+        let mut rb = make_broker("run_adr040_replay");
+        rb.mode = Mode::Replay;
+        rb.cursor = Some(ReplayCursor::new(&b.writer.records));
+        // served from the record: this broker holds another answer
+        rb.config_store = Some(Arc::new(MemConfigStore(Mutex::new(BTreeMap::new()))));
+        assert_eq!(
+            rb.call("llmconfig.get", json!({"id": "claude.sonnet-5"}))
+                .unwrap(),
+            one
+        );
+        rb.call("llmconfig.get", json!({"id": "nope"})).unwrap();
+        rb.call("llmconfig.list", json!({})).unwrap();
+        rb.call("llmconfig.list", json!({"kind": "user"})).unwrap();
+        assert_eq!(
+            rb.call("llmconfig.set", set).unwrap_err().type_,
+            "ConfigError"
+        );
+    }
+
+    #[test]
+    fn llmconfig_set_refuses_a_built_in_config_and_a_key() {
+        let mut b = make_broker("run_adr040_set");
+        b.config_store = Some(Arc::new(MemConfigStore(Mutex::new(BTreeMap::new()))));
+        let mut set = |id: &str, fields: Value| {
+            b.sys_llmconfig_set(&json!({"id": id, "fields": fields}))
+                .map_err(|e| e.type_)
+        };
+        assert!(set("mine", json!({"model": "m"})).is_ok());
+        for (id, fields) in [
+            ("claude.sonnet-5", json!({"model": "m"})),
+            ("mine", json!({"api_key": "k"})),
+            ("mine", json!({"api_key_ref": "sk-0000"})),
+        ] {
+            assert_eq!(set(id, fields).unwrap_err(), "ConfigError");
+        }
+        assert_eq!(set("mine", json!(1)).unwrap_err(), "TypeError");
     }
 
     #[test]

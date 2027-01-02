@@ -679,7 +679,8 @@ _TRACE_VIEWS = ("trace.effects_of", "trace.effect_get", "trace.runs", "trace.sta
 # names and the run activity stream hides them. The host holds the same
 # set (`HIDDEN` / `HIDDEN_PREFIXES` in runtime/src/activity.rs); a test
 # keeps the two equal.
-_NOT_WORK = ("time.now", "module.resolve", "env.get", "config.get", "runtime.get")
+_NOT_WORK = ("time.now", "module.resolve", "env.get", "config.get", "llmconfig.get",
+             "llmconfig.list", "runtime.get")
 _NOT_WORK_PREFIXES = ("trace.", "span.")
 
 

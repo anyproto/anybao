@@ -134,7 +134,8 @@ stays as it is. `classify` and `vision` prefer the `pairs` of the config
 that `codegen` names. It skips a key that the config file hard-seeds. The
 value of a row is one field, so a stale device could undo a newer choice;
 therefore only the active device links (ADR-015), and only while the
-space reports `synced`. It tries a minute after boot and then hourly.
+space reports `synced`, or `plan_required` on an account with one device.
+It tries a minute after boot and then hourly.
 
 ### 5. Effects
 

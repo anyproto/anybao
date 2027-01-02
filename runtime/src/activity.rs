@@ -50,11 +50,13 @@ pub const CATEGORIES: [&str; 9] = [
 /// Bookkeeping, not work done: steps with these names are
 /// `visibility: hidden`. The toolcaller's digest skips the same set
 /// (`_NOT_WORK` in `toolcaller@v1.py`; a test keeps the two equal).
-pub const HIDDEN: [&str; 5] = [
+pub const HIDDEN: [&str; 7] = [
     "time.now",
     "module.resolve",
     "env.get",
     "config.get",
+    "llmconfig.get",
+    "llmconfig.list",
     "runtime.get",
 ];
 pub const HIDDEN_PREFIXES: [&str; 2] = ["trace.", "span."];
@@ -67,11 +69,22 @@ const THINKING: [&str; 3] = ["llm.", "subagent.", "deepResearch."];
 const SEARCH: [&str; 2] = ["any.search", "any.list_search_scopes"];
 const WEB: [&str; 2] = ["webSearch.", "search.provider."];
 const MEMORY: [&str; 4] = ["recall.", "memory.", "history.", "autorecall."];
-const SELF_PREFIXES: [&str; 9] = [
+/// The `llm@v1` calls that read or write configs, no model call
+/// (ADR-040 §6).
+const LLM_CONFIG: [&str; 6] = [
+    "llm.config",
+    "llm.configs",
+    "llm.derive",
+    "llm.save_config",
+    "llm.remove_config",
+    "llm.use_config",
+];
+const SELF_PREFIXES: [&str; 10] = [
     "progress.",
     "chain.",
     "status.",
     "config.",
+    "llmconfig.",
     "programs.",
     "applet.",
     "oauth.",
@@ -124,7 +137,7 @@ pub fn describe(
         "lookup"
     };
     let mut service = None;
-    let category = if hidden {
+    let category = if hidden || LLM_CONFIG.contains(&name) {
         "self"
     } else if starts_with_any(name, &THINKING) {
         "thinking"
@@ -995,6 +1008,8 @@ mod tests {
             ("chain.run", "read", "self"),
             ("status.set", "mutate", "self"),
             ("config.set", "mutate", "self"),
+            ("llmconfig.set", "mutate", "self"),
+            ("llm.use_config", "mutate", "self"),
             ("programs.save", "mutate", "self"),
             ("applet.create", "mutate", "self"),
             ("bao.status", "mutate", "self"),
@@ -1026,6 +1041,8 @@ mod tests {
             "module.resolve",
             "env.get",
             "config.get",
+            "llmconfig.get",
+            "llmconfig.list",
             "runtime.get",
             "trace.effects_of",
             "trace.stats",

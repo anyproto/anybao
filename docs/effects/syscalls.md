@@ -8,6 +8,9 @@ recall, history, the toolcaller loop) is guest modules in `programs/`.
 |---|---|---|---|
 | `http.get/post/put/patch/delete(url, params?, headers?, json?, body?, timeout?, credential?)` | route-derived | route-derived | the one outbound door → `{status, headers, body}` |
 | `config.get(key)` | read | config.get | non-secret config (secrets resolve only inside syscalls) |
+| `config.set(key, value)` or `config.set(values)` | mutate | config.set | one config row, or several in one change (ADR-006 §3, ADR-040 §5) |
+| `llmconfig.get(id)` / `llmconfig.list(kind?)` | read | own name | LLM config records, never key material (ADR-040 §5) |
+| `llmconfig.set(id, fields)` | mutate | llmconfig.set | write fields of a user LLM config (ADR-040 §5) |
 | `mailbox.drain()` | read | mailbox.read | loop control as a recorded effect |
 | `time.now` / `random.random` / `uuid4` / `sleep` / `env.get` | read | — | determinism pins |
 | `module.resolve(spec, frm?)` | read | — | `use()` resolution (ADR-004) |
