@@ -3,7 +3,7 @@
 __any_collections__ = {"plugin": {"name": "brain"}}  # the AI brain (ADR-033 §1.1)
 
 # ADR-033 §2.4. A cron job the brain's setup run writes (every 1800 s), args
-# {space, hub, datasets, tier?}. It reads the user's SENT mail in Bao's
+# {space, hub, datasets, llm? | tier?}. It reads the user's SENT mail in Bao's
 # space — messages whose From is the mailbox's own address — that landed
 # after its cursor, the last `_ver.id` handled per mailbox (kit.mail_since:
 # the Gmail backfill writes newest first in slices, so a date cursor would
@@ -400,7 +400,7 @@ def main(args):
     if parsed is None:
         raise unconfigured("brain promises needs space, hub and datasets — set the brain up")
     space, hub, datasets = parsed
-    tier = (args or {}).get("tier") or TIER
+    tier = kit.model_ref(args, TIER)
     excl = kit.exclusions(space, hub, datasets)          # fail closed
     block = kit.blocklist(space, hub, datasets)
     gate = bool(llm.judge_available())

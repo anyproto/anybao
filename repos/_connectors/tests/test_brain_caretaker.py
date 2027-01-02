@@ -184,6 +184,7 @@ class Rig:
     def __init__(self, world=None, cfg=None, source=None):
         self.world = world or World()
         self.cfg = {**base_cfg(), **(cfg or {})}
+        self.llm_configs = {}
         self.clock = {"now": T0}
         self.effects = []
         self.frozen = set()
@@ -208,6 +209,8 @@ class Rig:
             if key in self.cfg:
                 return {"value": self.cfg[key]}
             raise ConfigError(f'no config value for "{key}"')
+        if name == "llmconfig.get":
+            return {"value": self.llm_configs.get(payload["id"])}
         if name == "oauth.status":
             return {"connected": self.cfg["google.connected"], "pending": False,
                     "scopes": [], "account": ME, "expiresAt": None}
@@ -492,6 +495,20 @@ def test_tier_unpinned_covers_the_tiers_the_jobs_call():
     assert classes(mod.grade_tier_unpinned(s)) == [("tier_unpinned", "llm.tier.brain.drafter")]
     assert mod._tiers_in_use(s["triggers"], s["datasets"]) == [
         "brain.drafter", "brain.extractor", "classify"]
+
+
+def test_a_model_ref_is_a_role_a_config_or_an_inline_dict():
+    rig = Rig()
+    rig.llm_configs = {"mine": TIER, "gone": {**TIER, "archived": True}}
+    rig.cfg["llm.tier.point"] = {"config": "mine"}
+    rig.cfg["llm.tier.dangling"] = {"config": "gone", "model": "copy"}
+    model = {ref: (rig.mod._model_row(ref) or {}).get("model")
+             for ref in ("mine", "gone", "nope", "point", "dangling", "classify")}
+    assert model == {"mine": TIER["model"], "gone": None, "nope": None,
+                     "point": TIER["model"], "dangling": "copy", "classify": TIER["model"]}
+    job = {"kind": "cron", "program": FACTS, "enabled": True}
+    use = [{**job, "args": {"llm": "mine", "tier": "x"}}, {**job, "args": {"llm": dict(TIER)}}]
+    assert rig.mod._tiers_in_use(use, {}) == ["mine"]
 
 
 def test_setup_blocked():

@@ -3,7 +3,7 @@
 __any_collections__ = {"plugin": {"name": "brain"}}  # the AI brain (ADR-033 §1.1)
 
 # ADR-033 §3. A cron job the brain's setup run writes (every 21600 s), args
-# {space, hub, datasets, tier}. It is the one brain program that reads mail
+# {space, hub, datasets, llm? | tier}. It is the one brain program that reads mail
 # with a model, and it does nothing until the user allowed that in chat
 # (`brain.model`, written by brainSetup.allow_model()). Then, per person
 # with new mail: one
@@ -83,7 +83,7 @@ class unconfigured(Exception):
 
 
 class unpinned(Exception):
-    """No model tier is configured for the extractor (llm.tier.<tier>)."""
+    """No model is configured for the extractor (a role or a config, ADR-040)."""
 
 
 class provider_failed(Exception):
@@ -143,10 +143,9 @@ def ground(items, sources, stats):
 
 def _pinned(tier):
     try:
-        effect("config.get", {"key": f"llm.tier.{tier}"})  # noqa: F821 - guest global
-    except EffectError as e:  # noqa: F821 - guest global
-        raise unpinned(f"no llm.tier.{tier} row: set the extractor's model in "
-                       "Settings → Model") from e
+        llm.config(tier)
+    except llm.ConfigError as e:
+        raise unpinned(f"{e} — set the extractor's model in Settings → Model") from e
 
 
 def _persons(space, excl, block, floor_s):
@@ -361,7 +360,7 @@ def main(args):
     if parsed is None:
         raise unconfigured("brain facts needs space, hub and datasets — set the brain up")
     space, hub, datasets = parsed
-    tier = (args or {}).get("tier") or "brain.extractor"
+    tier = kit.model_ref(args, "brain.extractor")
     excl = kit.exclusions(space, hub, datasets)          # fail closed, before any mail
     block = kit.blocklist(space, hub, datasets)
     _pinned(tier)

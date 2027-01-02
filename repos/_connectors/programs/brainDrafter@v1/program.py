@@ -3,7 +3,7 @@
 __any_collections__ = {"plugin": {"name": "brain"}}  # the AI brain (ADR-033 §1.1)
 
 # ADR-033 §4.6. A once trigger the heartbeat arms (brain-draft-<messageId>,
-# -a2, -a3), args {space, hub, datasets, tier, cardId, signalId,
+# -a2, -a3), args {space, hub, datasets, llm? | tier, cardId, signalId,
 # messageId, mailboxId, threadId, recipients, provenance}. One model call
 # (one retry), no tools, no send capability: its only writes are one
 # `drafts` record, one `approvals` record whose id is the hash of the
@@ -61,7 +61,7 @@ class unconfigured(Exception):
 
 
 class unpinned(Exception):
-    """No llm.tier.<tier> row: the drafter makes no model call without one."""
+    """No model behind the ref: the drafter makes no call without one."""
 
 
 class recipient_provenance(Exception):
@@ -136,14 +136,9 @@ def clean_reply(text):
 
 def _tier_row(tier):
     try:
-        row = effect("config.get", {"key": f"llm.tier.{tier}"})["value"]  # noqa: F821
-    except EffectError as e:  # noqa: F821 - guest global
-        if "no config value" in str(e):
-            raise unpinned(f"no llm.tier.{tier} row: pin the drafter's model first") from e
-        raise
-    if not isinstance(row, dict):
-        raise unpinned(f"llm.tier.{tier} is not a tier row")
-    return row
+        return llm.config(tier)
+    except llm.ConfigError as e:
+        raise unpinned(f"{e} — pin the drafter's model first") from e
 
 
 def _brain_on():
@@ -302,7 +297,7 @@ def main(args):
     space, hub, datasets = parsed
     if not _brain_on():
         return {"skipped": "off"}
-    tier = args.get("tier") or "brain.drafter"
+    tier = kit.model_ref(args, "brain.drafter")
     row = _tier_row(tier)
     found = _source(space, args, datasets)
     if isinstance(found, str):
@@ -332,7 +327,8 @@ def main(args):
     ctx = {"cardId": args["cardId"], "messageId": args["messageId"],
            "mailboxId": args["mailboxId"], "own": own, "recipients": recipients,
            "subject": message.get("subject"), "threadId": message.get("threadId")
-           or args["messageId"], "model": str(row.get("model") or "unknown"), "tier": tier,
+           or args["messageId"], "model": str(row.get("model") or "unknown"),
+           "tier": tier if isinstance(tier, str) else "inline",
            "reason": card.get("reason") or "a reply is needed"}
     did, aid = _write(space, hub, datasets, ctx, body)
     _standup(space, hub, datasets, started, ctx, calls, seconds)

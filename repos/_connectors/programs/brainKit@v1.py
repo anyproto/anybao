@@ -387,6 +387,12 @@ def job_args(args, *needed):
     return args["space"], args["hub"], datasets
 
 
+def model_ref(args, default):
+    """The model of a brain job: `args.llm`, a config ref, else the older `tier`."""
+    args = args or {}
+    return args.get("llm") or args.get("tier") or default
+
+
 # the six groups a person's facts are shown in, by kind prefix
 FACT_GROUPS = (("tastes", "taste."), ("views", "view."), ("preferences", "preference."),
                ("personal", "personal."), ("work", "work."), ("history", "history."))

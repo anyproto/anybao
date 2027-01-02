@@ -45,7 +45,10 @@ named `bao` (anybao ADR-006 §3, ADR-017 §4). One row per dotted key,
 | `search.provider.websearch` | the web search tool | `{provider, model, base_url, api_key_ref}` |
 | `search.provider.deepresearch` | the deep research tool | same |
 
-A tier row (ADR-005 §1.1):
+A tier row is a model endpoint (ADR-005 §1.1). With the field `config`
+it points at a named config, and the runtime runs on that config, not on
+the fields beside it (ADR-040 §4). Without `config` it is an endpoint of
+its own:
 
 ```json
 {"provider": "openai-compat",
@@ -54,7 +57,8 @@ A tier row (ADR-005 §1.1):
  "api_key_ref": "llm.key.openrouter"}
 ```
 
-- `provider` is the wire family: `anthropic` or `openai-compat`.
+- `provider` is the wire family: `anthropic`, `openai-compat` or
+  `openai-responses`.
 - `base_url` is the API root. The runtime infers the backend from the
   host (OpenRouter, OpenAI, Gemini, DeepSeek, Groq, Together, vLLM,
   llama.cpp, Ollama) and the profile from the model name. Do not set
@@ -64,7 +68,13 @@ A tier row (ADR-005 §1.1):
 - Optional: `options` (raw request fields merged last, for example
   `{"reasoning_effort": "none"}`), `stream: false` (exact usage from
   providers that stream no usage), `timeout` (seconds, or
-  `{"idle": 60, "total": 900}`), `traits` (see the pitfalls).
+  `{"idle": 60, "total": 900}`), `traits` (ADR-005 §1.3).
+
+Named configs are records of the `llm_configs` dataset on the same
+object. The record id is the config id. A record has the endpoint fields
+of a tier row plus `name`, `kind` (`system` = shipped, never write one;
+`user`), `pairs` and `archived` (`true` = deleted). ADR-040 §1 lists
+them all.
 
 API keys are **not** config. They live in the `agent_secrets` dataset
 and the user enters them in **Settings ▸ Credentials** (ADR-021). Never
@@ -94,6 +104,10 @@ OBJ=$(curl -s -X POST "$A/v1/spaces/$SP/bundles/bao%2Fv1/children" \
 # the dataset's collection id (queries and writes take this, not the key)
 COL=$(curl -s "$A/v1/spaces/$SP/types/$TID/datasets" \
       | jq -r '.datasets[] | select(.key == "agent_config") | .collection')
+
+# the named configs: the second dataset on the same object
+LCOL=$(curl -s "$A/v1/spaces/$SP/types/$TID/datasets" \
+      | jq -r '.datasets[] | select(.key == "llm_configs") | .collection')
 ```
 
 If `TID` is empty, the runtime has not provisioned this space yet. Stop.
@@ -110,11 +124,19 @@ curl -s -X POST "$A/v1/spaces/$SP/query" -H 'Content-Type: application/json' \
 
 Save this output before any write. It is the rollback.
 
+List the named configs:
+
+```sh
+curl -s -X POST "$A/v1/spaces/$SP/query" -H 'Content-Type: application/json' \
+  -d "{\"objectId\": \"$OBJ\", \"dataset\": \"$LCOL\"}" \
+  | jq '.records | map(select(.archived != true) | {id, name, kind, provider, model})'
+```
+
 ## 4. Preflight before the write
 
 Do these checks in order. Refuse to write when one fails.
 
-1. **Row shape.** `provider` is `anthropic` or `openai-compat`. `model`,
+1. **Row shape.** `provider` is one of the three above. `model`,
    `base_url`, `api_key_ref` are present. No key material anywhere.
 2. **The key exists.** Read the secrets row's status, with a positive
    projection so the value never leaves the server:
@@ -184,11 +206,15 @@ Rules:
 
 - Write the **whole** value object. The runtime replaces the row, it
   does not merge.
+- To point a tier at a named config, write `"config": "<id>"` and a copy
+  of the config's endpoint fields beside it. To give the tier an
+  endpoint of its own, write no `config`. Never change the other fields
+  of a row and keep its `config`: that changes nothing.
 - Change the three tiers together unless the user asks for one. A
   text-only chat model with an image-capable `vision` row on the same
   key is the normal split.
 - After the write, Settings ▸ Agent ▸ Model shows **Custom** for rows no
-  preset explains. That is expected.
+  named config explains. That is expected.
 
 ## 6. Test with one chat turn
 
@@ -244,11 +270,6 @@ The runtime picks them up on the next message.
 
 ## Pitfalls
 
-- **Integers in `traits` break every call.** The store returns large
-  integers as floats, and the runtime's trait check wants `int` for
-  `context_window` and `max_output`. Leave `traits` out, or set only
-  string and boolean traits in it. Profiles already carry the right
-  integer values for known models.
 - **`dataset` is the collection id, not the key.** A query with
   `"dataset": "agent_config"` returns an empty list, not an error.
   Canonical datasets such as `chat_messages` pass through by name.
@@ -269,4 +290,4 @@ The runtime picks them up on the next message.
 - `docs/llm-models.md`: supported models, profiles, how to add one.
 - `docs/config-secrets.md`: how keys are stored and seeded.
 - ADR-005 §1 (tier rows and traits), ADR-006 §3 (the config store),
-  ADR-021 (credentials).
+  ADR-021 (credentials), ADR-040 (named configs and roles).

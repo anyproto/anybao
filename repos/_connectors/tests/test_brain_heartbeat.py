@@ -179,6 +179,7 @@ def test_mail_to_the_user_becomes_one_reply_card_one_signal_and_one_draft_one_sh
     assert a["threadId"] == "t1" and a["recipients"] == ["ada@lab.org"]
     assert a["provenance"] == "thread" and a["tier"] == "brain.drafter"
     assert a["signalId"] == sig["id"] and a["datasets"]["drafts"] == DATASETS["drafts"]
+    assert "llm" not in a                   # a heartbeat with `llm` passes it on
 
 
 def test_quiet_cc_already_replied_and_not_addressed_write_signals_and_no_card():

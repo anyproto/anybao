@@ -319,7 +319,7 @@ nothing. Per sent message, in this order:
    to doing something themselves later? — and a message under 0.3 is
    not extracted. Without a judge every sent message is.
 4. **Extraction.** One `llm@v1.chat` call on the `classify` tier (or the
-   job's `tier` arg) over the cleaned body (quoted `>` lines dropped,
+   job's `llm` / `tier` arg, ADR-040 §7) over the cleaned body (quoted `>` lines dropped,
    2 400 chars), answered as a JSON array of `{quote, due}`; one retry
    on an unparsable reply, then the message counts as read with no
    promises.
@@ -556,7 +556,8 @@ closed table in the program; adding one is a program change.
    provider that is down would otherwise pass for done, run after run,
    with the watermark held for good and the brain `ready`.
 
-`unpinned` is raised when no `llm.tier.brain.extractor` row exists. The
+`unpinned` is raised when the job's model ref (`args.llm`, else
+`llm.tier.brain.extractor`) names no model. The
 setup run seeds that row from `llm.tier.codegen` when absent, so on a
 desktop whose Bao runs on the user's Codex or Claude Code login through
 the shell's local AI proxy (the `anyai` backend), the extractor uses
@@ -793,8 +794,9 @@ step that needs it:
 1. **Consent** (`kit.model_allowed()`): without it, `{skipped: consent}`
    and nothing read. A switched-off brain (`brain.space` null) is
    `{skipped: off}`.
-2. **The tier row** `llm.tier.<args.tier>` (`brain.drafter`): absent →
-   `unpinned`, before any model call. Setup seeds it from
+2. **The model**: `args.llm`, else the tier row `llm.tier.<args.tier>`
+   (`brain.drafter`): a ref that names no model → `unpinned`, before any
+   model call. Setup seeds it from
    `llm.tier.codegen` when absent (§1.3: one row per brain job that
    calls a model).
 3. **The card**: gone, already drafted or closed → skipped.
@@ -1061,7 +1063,7 @@ grade itself as overdue (it is running).
 | `job_failing` | a brain job with `consecutiveFailures ≥ 2`, or `lastStatus: auto_disabled`; read from a job re-enabled and not run since (`enabled` with `auto_disabled`, §6.5) it opens no incident and only holds a pending repair (§6.7) | trigger id | `consecutiveFailures`, `lastStatus`, `lastErrorType` (newest run's `errorType`), `lastRunAt`, `enabled` |
 | `mail_stale` | the mail sync trigger is enabled (a paused one is the user's choice, no fault) and `googleAuth.status().connected` is `false` (a dead credential makes the sync return an error dict without raising, so its run status is no signal), or the newest `sync_state`'s `modifiedAt` is older than 6 h counted from no earlier than `uptimeSince` (no `sync_state` yet: from `brain.status.at`) | mailbox id (`sync_state.mailbox_id`, else `mail`) | `syncStateModifiedAt`, `credentialConnected`, `cursor`, `skippedCount`, `mailTriggerId` (`brain.status.mailSync.triggerId`), `lastRunStatus` |
 | `exclusions_unreadable` | `config/exclusions` missing or not in its version-1 shape (`brainKit.exclusions_problem`) | `config/exclusions` | `present`, `version`, `parseError` |
-| `tier_unpinned` | a tier an enabled brain job calls — its `args.tier`, else the program's own (`classify` for promises, `brain.extractor` for facts), and the heartbeat's `brain.drafter` — has no row or no `model` | `llm.tier.<tier>` | `present`, `provider`, `model` |
+| `tier_unpinned` | a model ref an enabled brain job calls (a role or a config id, ADR-040 §6; an inline config is never a fault) — its `args.llm`, its `args.tier`, else the program's own (`classify` for promises, `brain.extractor` for facts), and the heartbeat's `brain.drafter` — has no row or no `model` | `llm.tier.<tier>` | `present`, `provider`, `model` |
 | `setup_blocked` | `brain.space` asks for a state `brain.status` has not answered — waiting, setting up or switching off — for over an hour counted from no earlier than `uptimeSince`; or setup's once (found by program and kind, as setup finds it: a deleted `brain-setup` comes back under a fresh id) is gone | `brain-setup` | `requestState`, `requestedAt`, `answeredAt`, `ageS`, `setupTriggerPresent`, `setupOwner`, `setupLastRunAt`, `activeDevice` |
 | `draft_backlog` | once the hub has `cards`: ≥ 3 open `reply` cards older than 1 h without `draftId`, or any with `draftAttempts ≥ 3` | `cards` | `count`, `oldestOpenAt`, `attemptsExhausted`, `drafterLastStatus` |
 | `approval_stuck` | **inactive**: it needs the deferred send gate (any-ui's `2026-10-25-ai-brain-later.md`) | — | — |

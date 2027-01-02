@@ -862,7 +862,9 @@ class Run:
             "name": f"brain draft {mid}", "kind": "once", "spec": {"at": self.tick},
             "program": DRAFTER, "enabled": True,
             "args": {"space": self.space, "hub": self.hub, "datasets": dict(self.ds),
-                     "tier": self.args.get("tier") or "brain.drafter", "cardId": cid,
+                     "tier": self.args.get("tier") or "brain.drafter",
+                     **({"llm": self.args["llm"]} if self.args.get("llm") else {}),
+                     "cardId": cid,
                      "signalId": card.get("signalId"), "messageId": mid, "mailboxId": box,
                      "threadId": msg.get("threadId") or mid, "recipients": [to],
                      "provenance": "thread"}}, f"arming {nxt}")

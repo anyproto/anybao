@@ -111,6 +111,8 @@ def kernel(space, model, *, consent=True, tier=TIER, clock=None, source=None, on
             if config.get(payload["key"]) is None:
                 raise KeyError(f"no config value for {payload['key']!r}")
             return {"value": config[payload["key"]]}
+        if name == "llmconfig.get":
+            return {"value": None}
         if name == "http.post":
             return model.answer(payload)
         raise AssertionError(f"unexpected effect {name}")
@@ -169,6 +171,14 @@ def test_no_tier_row_is_unpinned_before_any_model_call():
     s, model = brain(), Model()
     kind, _ = raised(kernel(s, model, tier=None).main, draft_args(s))
     assert kind == "unpinned" and model.requests == [] and nothing_written(s)
+
+
+def test_args_llm_is_the_model_of_the_draft():
+    s, model = brain(), Model()
+    inline = {**TIER, "model": "m-inline"}
+    kernel(s, model, tier=None).main(draft_args(s, llm=inline))
+    (draft,) = s.store("drafts").values()
+    assert draft["model"] == "m-inline" and draft["tier"] == "inline"
 
 
 def test_a_recipient_outside_the_source_message_is_refused_before_the_model():

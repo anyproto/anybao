@@ -330,6 +330,9 @@ def _resolve_traits(prov, tier_name=None):
     if tier is not None:
         if not isinstance(tier, dict):
             raise ConfigError("tier traits must be an object")
+        # the store returns numbers as floats: 64000.0 is the int it was
+        tier = {k: int(v) if isinstance(v, float) and v.is_integer() else v
+                for k, v in tier.items()}
         _check_traits(tier, "tier traits")
         traits.update(tier)
     return name, traits
@@ -1714,7 +1717,7 @@ def _role_row(role):
     try:
         return effect("config.get", {"key": f"llm.tier.{role}"})["value"]  # noqa: F821 - guest global
     except EffectError as e:  # noqa: F821 - guest global
-        if str(e).startswith("ConfigError: no config value"):
+        if "no config value" in str(e):
             return None
         raise
 

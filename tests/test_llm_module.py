@@ -2166,3 +2166,9 @@ def test_configs_come_in_list_order_and_config_names_the_record():
     # what it returns goes back in as it is
     mod["chat"](MSGS, config=got)
     assert models(host) == ["m1"]
+
+
+def test_a_whole_number_trait_may_come_back_from_the_store_as_a_float():
+    row = {**ADHOC, "traits": {"context_window": 64000.0}}
+    got = load(Rows(codegen=row))["profile"]()["traits"]["context_window"]
+    assert got == 64000 and isinstance(got, int)

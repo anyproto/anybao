@@ -3,7 +3,7 @@
 __any_collections__ = {"plugin": {"name": "brain"}}  # the AI brain (ADR-033 §1.1)
 
 # ADR-033 §7. A cron job the brain's setup run writes (every 1800 s, off
-# until a chat is watched), args {space, hub, datasets, tier?}. It reads
+# until a chat is watched), args {space, hub, datasets, llm? | tier?}. It reads
 # only the general chats of the spaces named in `brain.chatScan.spaces` —
 # written by brainSetup's watch_chats() / stop_watching_chats() after the
 # user's yes — and, behind `brain.chatScan.pages`, the unchecked checklist
@@ -618,7 +618,7 @@ def main(args):
     watched = watched_spaces()
     if not watched:
         return {"skipped": "no chats"}
-    run = _Run(space, hub, datasets, (args or {}).get("tier") or promises.TIER)
+    run = _Run(space, hub, datasets, kit.model_ref(args, promises.TIER))
     pages = pages_enabled()
     rows = {r.get("id"): r for r in _any.list_spaces()}
     for sid in watched:

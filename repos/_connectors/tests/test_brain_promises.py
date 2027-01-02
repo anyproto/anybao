@@ -47,6 +47,13 @@ class Model:
         return {"parts": [{"type": "text", "text": text}]}
 
 
+def test_args_llm_is_the_model_and_wins_over_tier():
+    s, model = mail_space("I'll send the deck tomorrow."), Model()
+    mod, _ = kernel(s, model)
+    mod.main({**job_args(s), "tier": "classify", "llm": "my-cheap"})
+    assert [ref for ref, _prompt in model.prompts] == ["my-cheap"]
+
+
 def kernel(space=None, model=None, *, consent=True, judge=None):
     """`judge`: None = no judge model; else a function body -> P(commits)."""
     space = space or FakeSpace()
