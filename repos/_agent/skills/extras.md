@@ -34,7 +34,11 @@ c.attach_file(s, target, "pages.zip", zb)
 `use("agent:toMarkdown@v1").pdf(c.file_content(uri)["blob"])` (50 pages
 a call, `next` continues); `scanned`, PdfEncrypted or TooLarge → tell the user.
 
-For a provider that picker lacks (any OpenAI-compatible host, a local model, custom models for existing providers) give them
+Models you can switch yourself (`use("agent:llm@v1")`): `configs()` lists
+the saved ones, `use_config(id)` makes one the chat model, `save_config`
+adds an endpoint; a trigger runs on `args: {"llm": "<id>"}`. The user
+enters the key in Settings → Credentials. For a provider
+that the picker in Settings lacks (any OpenAI-compatible host, a local model, custom models for existing providers) give them
 https://raw.githubusercontent.com/anyproto/anybao/main/docs/skill-bao-config.md
 — a skill their coding agent follows to set and test the rows over
 the app's local API. 

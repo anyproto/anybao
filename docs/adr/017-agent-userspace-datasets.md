@@ -29,14 +29,14 @@ companion PR deletes the built-ins; fresh datasets, old data unread.
 
 | bundle id | xKey | name | datasets |
 |---|---|---|---|
-| `bao/type/config/v1` | `agent_config` | Agent Config | `agent_config` |
+| `bao/type/config/v1` | `agent_config` | Agent Config | `agent_config`, `llm_configs` (ADR-040) |
 | `bao/type/secrets/v1` | `agent_secrets` | Agent Secrets | `agent_secrets` |
 | `bao/type/trigger/v1` | `agent_trigger` | Agent Trigger | `agent_triggers`, `agent_runs` |
 
 Rules:
 
 - **The install request is one constant per bundle** (`STORE_TYPES` in `runtime/src/serve.rs`): `derived: true`, `hidden: true`, the xKey, the name, and every part with its datasets. Every device and every version sends the same `name`, xKey and `hidden`, because a later install can stamp the root again. The runtime never posts a part to a store type; a start that finds a declared dataset missing fails that start, and the next one ensures again (an adopt heals absent parts).
-- **Later versions.** A pinned dataset value never changes under an existing key. A new dataset gets a new bundle id or a later `…/parts` call that runs only after the bundle's own datasets are listed. Fields are added through the dataset field route (`reconcile_fields`). The runtime looks a dataset up by key each time and stores no part id and no dataset id.
+- **Later versions.** A pinned dataset value never changes under an existing key. A new dataset joins the constant install request as its own part (ADR-040 §2): an adopt on `any` v0.8.0 or later declares each part the root lacks, in one change, under ids derived from the root and the part key, so two devices that do it while apart write the same records. The existing parts stay byte-equal. Fields are added through the dataset field route (`reconcile_fields`). The runtime looks a dataset up by key each time and stores no part id and no dataset id.
 - **`agent_config` and `agent_secrets` declare `deleteBy: none`.** No record id of these stores can be burned. "Unset" is a write (`value: null`, `status: "missing"`). `agent_triggers` and `agent_runs` keep `deleteBy: anyone`.
 - **Every declared field is `mutableBy: any`.** A write-once field does not converge when two devices copy while apart.
 - **The rename.** A bundle install refuses an xKey that a type already holds (`409 type.xkey_conflict`). So an old plain type under one of the three xKeys gets the xKey `<xKey>_old_<old type id>` (`POST …/properties/:typeId/set/type {"patch": {"xkey": …}}`). The order on every start: install; on a `409`, rename the holder that `details.existingTypeId` names and install again; then list the types (`includeHidden=true`) and rename every other type that still holds the xKey. The rename runs on every start, because a device on an older runtime can create a new plain type at any time. The runtime never calls `ensure_type` for these xKeys and never resolves a store type by xKey: the type is the `rootId` the install returns.

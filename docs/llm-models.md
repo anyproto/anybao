@@ -11,7 +11,10 @@ traits through `llm.profile(tier)` and never sees a wire.
 | `BACKENDS` | where the model is served (`anthropic`, `openai`, `openai-responses`, `openrouter`, `gemini`, `deepseek`, `groq`, `together`, `vllm`, `llamacpp`, `ollama`, `anyai`, `generic`) | URL path, credential header + `about` label/help, parameter spelling, cache markers, response/usage field unification |
 | `PROFILES` | the model family (`claude`, `gpt-6`, `gpt`, `gemini`, `deepseek-r1`, `deepseek`, `qwen3`, `llama`, `gemma`, `mistral`, `kimi-k3`, `kimi`, `deepseek-v4`, `glm-5-flash`, `glm-5`, `glm`, `mercury`; explicit-only `fenced`, `xml`, `generic`) | `traits` — deviations from `GENERIC_TRAITS` |
 
-A tier row (`agent_config` `llm.tier.<tier>`) picks them:
+A model endpoint picks them. It is a **config**: a named record of the
+`llm_configs` dataset, a dict passed to `chat(config=…)`, or the value
+of a role row (`agent_config` `llm.tier.<role>`). All three have the
+same endpoint fields:
 
 ```json
 {"provider": "openai-compat", "model": "deepseek/deepseek-r1-0528",
@@ -20,6 +23,36 @@ A tier row (`agent_config` `llm.tier.<tier>`) picks them:
  "profile": "deepseek-r1",       // optional: matched on `model`, else generic
  "traits": {"vision": false},    // optional: this endpoint's trait overrides, merged over the profile
  "options": {"top_p": 0.95}}     // optional: raw request fields, merged last
+```
+
+## Configs and roles
+
+The contract is ADR-040.
+
+- **Shipped configs** (`kind: system`) come from
+  `runtime/src/llm_catalog.json`. The active device writes them once
+  the space is in sync, or at once on an account without a sync plan. **User configs** (`kind: user`) come from
+  Settings or from `llm.save_config`.
+- A **role** is a job that needs a model: `codegen` (chat, alias
+  `default`), `classify`, `vision`, or any name a program defines. Its
+  row points at a config and holds a copy of the endpoint:
+  `{"config": "<id>", "provider": …, "model": …, …}`. An edit of the
+  config reaches the role. The copy answers when the config is gone.
+- A role row without `config` is an endpoint of its own.
+- `llm.use_config(id)` sets `codegen`, `classify` and `vision` in one
+  write. The last two take the `pairs` of the config, or the config
+  itself. `llm.use_config(id, role="…")` sets one role.
+- A program or a trigger takes its model from `args.llm`: a role, a
+  config id or an inline dict. `chat(config=ref, tier="classify")` runs
+  on `ref` with the defaults of the role, so without reasoning.
+
+```python
+llm = use("llm@v1")
+llm.chat(msgs, config=llm.derive("default", model="claude-haiku-5-5"))   # one call, saves nothing
+llm.save_config("my-qwen", {"provider": "openai-compat", "model": "qwen3:32b",
+                            "base_url": "http://127.0.0.1:11434/v1",
+                            "api_key_ref": None}, name="My Qwen")
+llm.use_config("my-qwen", role="classify")
 ```
 
 A trait the tier sets wins over the backend's own grants and
@@ -96,8 +129,11 @@ values and defaults in the source, meaning in ADR-005 §1.3.
 5. **Price.** A row in `repos/_agent/programs/prices@v1.py`: backend,
    exact model id, USD per million tokens, the source and the date you
    checked it (ADR-006 §8). None for OpenRouter, which sends the cost.
-6. **Loop check.** Point a rig's tier at the model
-   (`cfg.set("llm.tier.codegen", {...})` from a cell, or the toml
+6. **Catalog.** To offer the model in Settings, add a record to
+   `runtime/src/llm_catalog.json` and raise its `version`. The fields
+   are in ADR-040 §1. A change of a shipped record also raises `version`.
+7. **Loop check.** Point a rig's role at the model
+   (`llm.save_config` and `llm.use_config` from a cell, or the toml
    `[config]` table), deploy, text bao, read the trace
    (`docs/testing-agent-changes.md`).
 

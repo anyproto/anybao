@@ -88,6 +88,8 @@ def run(space, model, *, consent=True, tier=TIER, args=None):
             if key == "llm.tier.brain.extractor" and tier is not None:
                 return {"value": tier}
             raise KeyError(f"no config value for {key!r}")
+        if name == "llmconfig.get":
+            return {"value": None}
         if name == "http.post":
             return model.answer(payload)
         raise AssertionError(f"unexpected effect {name}")
@@ -263,6 +265,12 @@ def test_no_tier_row_raises_unpinned():
     with pytest.raises(Exception) as err:
         run(s, Model(), tier=None)
     assert type(err.value).__name__ == "unpinned"
+
+
+def test_args_llm_is_the_extractors_model():
+    s, model = space_with(), Model([])
+    run(s, model, tier=None, args={**facts_args(s), "llm": TIER})
+    assert model.prompts
 
 
 def test_an_unparsable_reply_is_retried_once_then_counted():

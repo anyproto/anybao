@@ -171,6 +171,12 @@ struct State {
     bao_claims: i64,
     /// the next claim answers 500
     fail_claim: bool,
+    /// the `state` of every `GET …/sync-status`, "" = `synced`
+    sync_state: String,
+    /// devices of the account beside this one
+    other_devices: usize,
+    /// a server before v0.8.0: an adopt adds no part
+    adopts_as_is: bool,
     /// (space, local collection name) → id → document
     local: BTreeMap<(String, String), BTreeMap<String, Value>>,
     next_space: u64,
@@ -197,6 +203,19 @@ impl FakeSpace {
     /// marked create is refused and names this id.
     pub fn hold_derived_bao(&self, space_id: &str) {
         self.state.lock().expect("fake lock").derived_bao = Some(space_id.to_string());
+    }
+
+    pub fn set_sync_state(&self, state: &str) {
+        self.state.lock().expect("fake lock").sync_state = state.to_string();
+    }
+
+    pub fn add_other_device(&self) {
+        self.state.lock().expect("fake lock").other_devices += 1;
+    }
+
+    /// Answer an adopt like a server before v0.8.0: no part is added.
+    pub fn adopt_as_is(&self) {
+        self.state.lock().expect("fake lock").adopts_as_is = true;
     }
 
     /// Make the next `POST /v1/devices/activate` fail once.
@@ -948,7 +967,24 @@ impl State {
         if id.starts_with("system:") {
             return err(409, "bundle.reserved", "ids under system: are the server's");
         }
-        if let Some(row) = self.bundles.get(space).and_then(|r| r.get(&id)) {
+        if let Some(row) = self.bundles.get(space).and_then(|r| r.get(&id)).cloned() {
+            // an adopt declares each part the root lacks and leaves the
+            // others alone (any v0.8.0)
+            let root = row["rootId"].as_str().unwrap_or("").to_string();
+            let defs = (space.to_string(), root.clone());
+            for part in body["parts"].as_array().cloned().unwrap_or_default() {
+                let held = self.adopts_as_is
+                    || self
+                        .dataset_defs
+                        .get(&defs)
+                        .is_some_and(|d| d.iter().any(|d| d["partKey"] == part["key"]));
+                if !held {
+                    let (status, reply) = self.add_part(space, &root, &part);
+                    if status >= 400 {
+                        return (status, reply);
+                    }
+                }
+            }
             return (200, json!({"bundle": row, "installed": false}));
         }
         let derived = body["derived"] == json!(true);
@@ -1150,14 +1186,18 @@ impl Transport for FakeSpace {
                 s.bao_claims += 1;
                 json!({})
             }
+            ("GET", ["v1", "spaces", _, "sync-status"]) => {
+                json!({"state": match s.sync_state.as_str() { "" => "synced", other => other }})
+            }
             ("PUT", ["v1", "devices", "me"]) => json!({}),
             ("GET", ["v1", "devices"]) => {
                 let (claims, active) = match s.bao_claims {
                     0 => (json!({}), json!({})),
                     n => (json!({"bao": {"seq": n, "at": 1}}), json!({"bao": "me"})),
                 };
-                json!({"self": "me", "active": active,
-                       "devices": [{"peerId": "me", "activeClaims": claims}]})
+                let mut devices = vec![json!({"peerId": "me", "activeClaims": claims})];
+                devices.extend((0..s.other_devices).map(|i| json!({"peerId": format!("d{i}")})));
+                json!({"self": "me", "active": active, "devices": devices})
             }
             ("PUT", ["v1", "local", "collections"]) => {
                 let key = (

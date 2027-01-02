@@ -48,6 +48,7 @@ uuid = { version = "1", features = ["v4"] }
 rand = "0.10"            # the WASI floor: per-run seed + its seeded stream (ADR-002 §4)
 chrono = "0.4"           # cron's time source
 tiny_http = "0.12"       # the localhost trigger control API
+regex = "1"              # what a config may not hold (ADR-040 §1)
 tracing = "0.1"          # runtime logs (embedders subscribe or get silence)
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }  # bin-side fmt
 

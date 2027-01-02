@@ -9,7 +9,7 @@ the cursor), show the LLM the item plus its edge neighbors and let it
 refresh ONLY `context` and `tags` (the mutable descriptive fields —
 never category/body/confidence from here). No-change replies are
 skipped. Cursor = agent_job_state record on the brain object. args:
-{space, batch?, tier?} — the brain resolves itself (ADR-017).
+{space, batch?, llm? | tier?} — the brain resolves itself (ADR-017).
 """
 
 BATCH = 20
@@ -36,7 +36,7 @@ def _save_state(c, space, brain, last_ts):
                     {"lastModifiedAt": last_ts})
 
 
-def refresh(item, neighbors, tier):
+def refresh(item, neighbors, model):
     lines = [f"- [{n.get('category', '?')}] {n.get('context', '')}"
              for n in neighbors]
     prompt = (f"ITEM: [{item.get('category')}] {item.get('context')}\n"
@@ -44,7 +44,7 @@ def refresh(item, neighbors, tier):
     llm = use("llm@v1")  # noqa: F821 - guest global
     reply = llm.chat(
         [{"role": "user", "parts": [{"type": "text", "text": prompt}]}],
-        system=_SYSTEM, tier=tier, tools=[])
+        system=_SYSTEM, tools=[], **model)
     text = " ".join(p["text"] for p in reply["parts"] if p["type"] == "text")
     values, _ = llm.json_values(text, use("schemas@v1").evolution_update)  # noqa: F821
     return values[0] if values else None
@@ -52,7 +52,10 @@ def refresh(item, neighbors, tier):
 
 def main(args):
     space = args["space"]
-    tier = args.get("tier", TIER)
+    # the role keeps its defaults on any endpoint (ADR-040 §7)
+    model = {"tier": args.get("tier") or TIER}
+    if args.get("llm"):
+        model["config"] = args["llm"]
     c = use("any@v1")  # noqa: F821 - guest global
     brain = c.get_brain()["objectId"]   # the bao space's (ADR-017 §0)
     last = _state(c, space, brain)
@@ -76,7 +79,7 @@ def main(args):
         if not neighbors:
             continue
         try:
-            update = refresh(item, neighbors, tier)
+            update = refresh(item, neighbors, model)
         except Exception:
             errors += 1
             continue

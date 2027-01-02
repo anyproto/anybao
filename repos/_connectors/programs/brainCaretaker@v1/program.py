@@ -145,16 +145,36 @@ def _every_s(t):
 
 
 def _job_tier(job):
-    return (job.get("args") or {}).get("tier") or MODEL_TIERS.get(job.get("program"))
+    args = job.get("args") or {}
+    return args.get("llm") or args.get("tier") or MODEL_TIERS.get(job.get("program"))
 
 
 def _tiers_in_use(triggers, datasets):
     # the caretaker calls no model: a `tier` its own args may carry is not a tier in use
-    tiers = {_job_tier(j) for j in _brain_jobs(triggers)
-             if _enabled(j) and j.get("program") != PROGRAM}
+    # — and an inline config names its model itself
+    tiers = {t for j in _brain_jobs(triggers)
+             if _enabled(j) and j.get("program") != PROGRAM
+             and isinstance(t := _job_tier(j), str)}
     if datasets.get("drafts"):
         tiers.add("brain.drafter")
     return sorted(t for t in tiers if t)
+
+
+def _model_row(ref):
+    """What a ref runs on (ADR-040 §6): the role's row, else the config with
+    this id; None when it names neither.
+    """
+    row = _config(f"llm.tier.{'codegen' if ref == 'default' else ref}")
+    config_id = ref if row is None else row.get("config") if isinstance(row, dict) else None
+    if not config_id:
+        return row
+    try:
+        rec = effect("llmconfig.get", {"id": config_id})["value"]  # noqa: F821 - guest global
+    except EffectError:  # noqa: F821 - guest global
+        return row or UNAVAILABLE
+    live = rec is not None and not rec.get("archived")
+    # an incomplete record: the calls run on the copy in the row
+    return rec if live and (rec.get("model") or row is None) else row
 
 
 def _mail_trigger_id(status):
@@ -252,7 +272,7 @@ def snapshot(space, hub, datasets, tick, status, records, state):
         "triggers": triggers, "runs": runs,
         "brainSpace": _config("brain.space"), "brainStatus": status,
         "exclusions": records.get("exclusions"),
-        "tiers": {t: _config(f"llm.tier.{t}") for t in _tiers_in_use(triggers, datasets)},
+        "tiers": {t: _model_row(t) for t in _tiers_in_use(triggers, datasets)},
         "syncState": _read(lambda: _sync_state(space)),
         "credential": _read(_credential),
         "activeDevice": _read(_active_device),

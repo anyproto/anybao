@@ -10,7 +10,7 @@ items) into ONE insight item — saved through the §2 dedup judge with
 every source item; (b) detect contradictions → lower BOTH items'
 confidence and write a `contradicts` edge. Everything the LLM proposes
 is validated in code against the actual cluster ids. args: {space,
-minAgeDays?, minCluster?, tier?} — the brain resolves itself
+minAgeDays?, minCluster?, llm? | tier?} — the brain resolves itself
 (ADR-017).
 """
 
@@ -29,13 +29,13 @@ _SYSTEM = (
     "conflicting facts (usually empty).}")
 
 
-def reflect_cluster(category, items, tier):
+def reflect_cluster(category, items, model):
     lines = [f"- id={i['id']} {i.get('context', '')}" for i in items]
     llm = use("llm@v1")  # noqa: F821 - guest global
     reply = llm.chat(
         [{"role": "user", "parts": [{"type": "text", "text":
           f"category: {category}\n" + "\n".join(lines)}]}],
-        system=_SYSTEM, tier=tier, tools=[])
+        system=_SYSTEM, tools=[], **model)
     text = " ".join(p["text"] for p in reply["parts"] if p["type"] == "text")
     values, _ = llm.json_values(text, use("schemas@v1").reflection_verdict)  # noqa: F821
     return values[0] if values else {}   # a bare null: nothing to reflect
@@ -43,7 +43,10 @@ def reflect_cluster(category, items, tier):
 
 def main(args):
     space = args["space"]
-    tier = args.get("tier", TIER)
+    # the role keeps its defaults on any endpoint (ADR-040 §7)
+    model = {"tier": args.get("tier") or TIER}
+    if args.get("llm"):
+        model["config"] = args["llm"]
     min_cluster = args.get("minCluster", MIN_CLUSTER)
     cutoff = now() - args.get("minAgeDays", MIN_AGE_DAYS) * DAY_S  # noqa: F821
     c = use("any@v1")  # noqa: F821 - guest global
@@ -65,7 +68,7 @@ def main(args):
         ids = {m["id"] for m in members}
         by_id = {m["id"]: m for m in members}
         try:
-            verdict = reflect_cluster(category, members, tier)
+            verdict = reflect_cluster(category, members, model)
         except Exception:
             errors += 1
             continue

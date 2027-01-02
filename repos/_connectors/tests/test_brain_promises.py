@@ -37,14 +37,24 @@ class Model:
     def __init__(self, *replies):
         self.replies = list(replies)
         self.prompts = []
+        self.configs = []
 
-    def __call__(self, messages, system="", tier=None, tools=None, max_tokens=None):
+    def __call__(self, messages, system="", tier=None, tools=None, max_tokens=None,
+                 config=None):
+        self.configs.append(config)
         self.prompts.append((tier, messages[0]["parts"][0]["text"]))
         reply = self.replies.pop(0) if self.replies else []
         if isinstance(reply, Exception):
             raise reply
         text = reply if isinstance(reply, str) else json.dumps(reply)
         return {"parts": [{"type": "text", "text": text}]}
+
+
+def test_args_llm_is_the_endpoint_and_the_job_keeps_its_role():
+    s, model = mail_space("I'll send the deck tomorrow."), Model()
+    mod, _ = kernel(s, model)
+    mod.main({**job_args(s), "llm": "my-cheap"})
+    assert model.configs == ["my-cheap"] and model.prompts[0][0] == "classify"
 
 
 def kernel(space=None, model=None, *, consent=True, judge=None):

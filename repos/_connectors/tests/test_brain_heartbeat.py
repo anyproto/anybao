@@ -179,6 +179,7 @@ def test_mail_to_the_user_becomes_one_reply_card_one_signal_and_one_draft_one_sh
     assert a["threadId"] == "t1" and a["recipients"] == ["ada@lab.org"]
     assert a["provenance"] == "thread" and a["tier"] == "brain.drafter"
     assert a["signalId"] == sig["id"] and a["datasets"]["drafts"] == DATASETS["drafts"]
+    assert "llm" not in a                   # a heartbeat with `llm` passes it on
 
 
 def test_quiet_cc_already_replied_and_not_addressed_write_signals_and_no_card():
@@ -367,6 +368,18 @@ def test_no_consent_no_draft_and_the_card_says_why():
     assert any("model" in n for n in standup["needs"])
     run(s)                                    # consent given: the next run arms it
     assert list(s.triggers()) == ["brain-draft-m1"]
+
+
+def test_the_model_of_the_heartbeat_reaches_the_draft_it_arms():
+    for ref in ("my-writer", {"provider": "openai-compat", "model": "m", "base_url": "http://l:1"}):
+        s = brain()
+        mail(s, "m1")
+        kernel(s).main(args(s, llm=ref))
+        assert s.triggers()["brain-draft-m1"]["args"]["llm"] == ref
+    s = brain()
+    mail(s, "m1")
+    run(s)
+    assert "llm" not in s.triggers()["brain-draft-m1"]["args"]
 
 
 def test_the_draft_budget_caps_a_run_and_a_later_run_arms_the_rest():

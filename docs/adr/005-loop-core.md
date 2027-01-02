@@ -3,7 +3,9 @@
 Status: **Accepted** (2026-07-07); §1 amended 2026-08-31 (backends,
 model profiles, traits — BOB-74); §5 amended 2026-09-24 (skill index —
 BOB-160); §3 amended 2026-11-19 (the run id on every bubble — BOB-243);
-§1.8 added 2026-12-15 (JSON out of a model reply)
+§1.8 added 2026-12-15 (JSON out of a model reply);
+§1.1 amended 2027-01-02 (a tier row can point at a config — ADR-040,
+Proposed)
 Date: 2026-07-07
 Builds on: ADR-001..004 (accepted); plan §4 (loop control, provider
 resolution, orientation summaries), §5 sketch
@@ -62,6 +64,11 @@ typed-question tier with its own call shape, `llm.judge` (ADR-030).
  "traits": {…} | absent,                      # trait overrides (1.3), merged over the profile's
  "options": {…} | absent}                     # raw request fields, merged last
 ```
+
+A row may also carry `config: "<id>"`, a pointer to a named config; its
+other fields are then a copy, and the reader follows the pointer first
+(ADR-040 §4). `chat`, `read` and `profile` take any config ref: a role, a
+config id or a dict of these fields (ADR-040 §6).
 
 A tier's `traits` say what this endpoint can do whatever the model
 family: they merge over the resolved profile and are validated like

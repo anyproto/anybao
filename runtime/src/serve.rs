@@ -230,6 +230,9 @@ pub struct AgentStores {
     pub runs: String,
     /// the collections (`<typeId>_<key>`) the four stores' records live in
     pub config_ds: String,
+    /// the LLM config records, beside the rows; `None` = this server
+    /// does not list the dataset (ADR-040 §2)
+    pub llm_ds: Option<String>,
     pub secrets_ds: String,
     pub triggers_ds: String,
     pub runs_ds: String,
@@ -549,6 +552,7 @@ pub fn provision_agent_stores(c: &Client, space: &str) -> Result<AgentStores> {
         triggers: bundle_child_retry(c, space, "bao/v1", "bao/triggers/v1", &trg_t)?,
         runs: bundle_child_retry(c, space, "bao/v1", "bao/runs/v1", &trg_t)?,
         config_ds: store_ds(c, space, &cfg_t, CONFIG_KEY)?,
+        llm_ds: dataset_collection(c, space, &cfg_t, LLM_CONFIGS_KEY)?,
         secrets_ds: store_ds(c, space, &sec_t, SECRETS_KEY)?,
         triggers_ds: store_ds(c, space, &trg_t, TRIGGERS_KEY)?,
         runs_ds: store_ds(c, space, &trg_t, RUNS_KEY)?,
@@ -578,8 +582,12 @@ pub fn provision_agent_stores(c: &Client, space: &str) -> Result<AgentStores> {
 /// and the collection of the type that anchor CARRIES — the store
 /// type on a space a current serve has started on, an old plain type
 /// before that. Installs, renames and rewires nothing. `None` = no
-/// `bao/v1` bundle, or no config store type yet.
-pub fn resolve_config_store(c: &Client, space: &str) -> Result<Option<(String, String)>> {
+/// `bao/v1` bundle, or no config store type yet. The last part is the
+/// `llm_configs` collection, when the type declares it (ADR-040 §2).
+pub fn resolve_config_store(
+    c: &Client,
+    space: &str,
+) -> Result<Option<(String, String, Option<String>)>> {
     let reg = c.list_bundles(space).context("bundles registry")?;
     let root_of = |id: &str| {
         reg["bundles"]
@@ -608,7 +616,11 @@ pub fn resolve_config_store(c: &Client, space: &str) -> Result<Option<(String, S
     };
     let anchor = bundle_child_retry(c, space, "bao/v1", "bao/config/v1", &type_hint)?;
     let carried = object_type(c, space, &anchor)?;
-    Ok(dataset_collection(c, space, &carried, CONFIG_KEY)?.map(|ds| (anchor, ds)))
+    let Some(ds) = dataset_collection(c, space, &carried, CONFIG_KEY)? else {
+        return Ok(None);
+    };
+    let llm_ds = dataset_collection(c, space, &carried, LLM_CONFIGS_KEY)?;
+    Ok(Some((anchor, ds, llm_ds)))
 }
 
 /// Idempotent display-name stamp: read first so a no-op boot appends
@@ -639,6 +651,8 @@ const ANTHROPIC_SECRET_REF: &str = "llm.key.anthropic";
 /// declaration reports (`<typeId>_<key>`, `AgentStores::*_ds`); no
 /// read or write names a key on the wire.
 const CONFIG_KEY: &str = "agent_config";
+/// The named model endpoints (ADR-040), a second part of the config type.
+const LLM_CONFIGS_KEY: &str = "llm_configs";
 /// The secrets store's key + its value field: the dedicated home of
 /// account-scoped secrets (ADR-021 §4), split out of `agent_config` so
 /// the broker can block guest reads of the secrets object (ADR-021
@@ -663,7 +677,7 @@ pub const CONFIG_TYPE: StoreType = StoreType {
     bundle: "bao/type/config/v1",
     xkey: "agent_config",
     name: "Agent Config",
-    datasets: || vec![config_draft()],
+    datasets: || vec![config_draft(), llm_configs_draft()],
 };
 pub const SECRETS_TYPE: StoreType = StoreType {
     bundle: "bao/type/secrets/v1",
@@ -695,6 +709,41 @@ fn config_draft() -> Value {
     "dynamic": true,
     "fields": [
         {"key": "key", "kind": "string", "mutableBy": "any"},
+    ]})
+}
+
+/// `llm_configs`: one record per named model endpoint (ADR-040 §1, §2).
+/// The server derives the ids of a declaration from its content, and a
+/// pinned value that differs between two devices makes the dataset
+/// invalid on both: an existing line here never changes.
+fn llm_configs_draft() -> Value {
+    let field = |key: &str, kind: &str| json!({"key": key, "kind": kind, "mutableBy": "any"});
+    json!({
+    "key": LLM_CONFIGS_KEY, "displayName": "LLM Configs",
+    "idRule": "user", "deleteBy": "none", "skipHistory": true,
+    "dynamic": true,
+    "fields": [
+        field("name", "string"),
+        field("kind", "string"),
+        field("owner", "string"),
+        field("group", "string"),
+        field("provider", "string"),
+        field("model", "string"),
+        field("base_url", "string"),
+        field("api_key_ref", "string"),
+        field("backend", "string"),
+        field("profile", "string"),
+        field("traits", "object"),
+        field("options", "object"),
+        field("stream", "boolean"),
+        // `timeout` is a number or an object: dynamic, not declared
+        field("pairs", "object"),
+        field("listed", "boolean"),
+        field("pos", "number"),
+        field("note", "string"),
+        field("archived", "boolean"),
+        field("catalogVersion", "number"),
+        field("updatedAt", "datetime"),
     ]})
 }
 
@@ -821,6 +870,12 @@ fn ensure_store_type(c: &Client, space: &str, spec: &StoreType) -> Result<String
         let key = draft["key"].as_str().unwrap_or_default();
         match declared.iter().find(|d| d["key"] == key) {
             Some(existing) => reconcile_fields(c, space, &root, existing, &draft),
+            // the model answers without it: the catalog is embedded and
+            // a role row holds a copy (ADR-040 §2)
+            None if key == LLM_CONFIGS_KEY => warn!(
+                "llm configs: the type {root} does not list the dataset {key:?} (an `any` \
+                 server of v0.8.0 or later adds it); running on the built-in configs"
+            ),
             None => anyhow::bail!(
                 "{}: the type {root} does not list the dataset {key:?} yet",
                 spec.bundle
@@ -913,13 +968,28 @@ fn upsert_config_row(
     key: &str,
     value: &Value,
 ) -> Result<()> {
+    upsert_config_rows(c, space, obj, dataset, &[(key.to_string(), value.clone())])
+}
+
+/// Several config rows in one change: a reader sees all or none.
+fn upsert_config_rows(
+    c: &Client,
+    space: &str,
+    obj: &str,
+    dataset: &str,
+    rows: &[(String, Value)],
+) -> Result<()> {
+    let records: Vec<Value> = rows
+        .iter()
+        .map(|(key, value)| {
+            json!({"id": key, "upsert": true, "ops": [
+                {"type": "$set", "path": "key", "value": key},
+                {"type": "$set", "path": "value", "value": value}]})
+        })
+        .collect();
     c.modify(
         space,
-        &json!({
-            "objectId": obj, "dataset": dataset,
-            "records": [{"id": key, "upsert": true, "ops": [
-                {"type": "$set", "path": "key", "value": key},
-                {"type": "$set", "path": "value", "value": value}]}]}),
+        &json!({"objectId": obj, "dataset": dataset, "records": records}),
     )?;
     Ok(())
 }
@@ -933,16 +1003,105 @@ pub struct ServeConfigStore {
     obj: String,
     /// the `agent_config` collection (resolved at provisioning)
     dataset: String,
+    /// the `llm_configs` collection; `None` = a run on a space no
+    /// current serve has started on: reads answer from the catalog
+    llm_dataset: Option<String>,
+}
+
+/// Write changes of config records; a per-record rejection under a 200
+/// is a failure.
+fn modify_llm_configs(
+    c: &Client,
+    space: &str,
+    obj: &str,
+    dataset: &str,
+    records: &[Value],
+) -> Result<()> {
+    if records.is_empty() {
+        return Ok(());
+    }
+    let reply = c.modify(
+        space,
+        &json!({"objectId": obj, "dataset": dataset, "records": records}),
+    )?;
+    if let Some(rej) = reply["rejections"].as_array().and_then(|r| r.first()) {
+        anyhow::bail!("the store rejected a config record: {rej}");
+    }
+    Ok(())
+}
+
+/// A query without a limit returns the first 100 records; the server
+/// caps a limit at 1000.
+fn all_records() -> Value {
+    json!({"limit": 1000})
 }
 
 impl ServeConfigStore {
-    pub fn new(client: Arc<Client>, space: &str, obj: &str, dataset: &str) -> Self {
+    pub fn new(
+        client: Arc<Client>,
+        space: &str,
+        obj: &str,
+        dataset: &str,
+        llm_dataset: Option<&str>,
+    ) -> Self {
         Self {
             client,
             space: space.to_string(),
             obj: obj.to_string(),
             dataset: dataset.to_string(),
+            llm_dataset: llm_dataset.map(str::to_string),
         }
+    }
+
+    /// Every `agent_config` row as `{key: value}`.
+    fn rows(&self) -> Result<BTreeMap<String, Value>> {
+        let rows = self
+            .client
+            .query(&self.space, &self.obj, &self.dataset, &all_records())?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| Some((r["key"].as_str()?.to_string(), r["value"].clone())))
+            .collect())
+    }
+
+    fn llm_records(&self) -> Result<Vec<Value>> {
+        let Some(ds) = &self.llm_dataset else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .client
+            .query(&self.space, &self.obj, ds, &all_records())?)
+    }
+
+    fn llm_modify(&self, records: &[Value]) -> Result<()> {
+        let ds = self
+            .llm_dataset
+            .as_ref()
+            .context("this space has no LLM config store; a config cannot be saved here")?;
+        modify_llm_configs(&self.client, &self.space, &self.obj, ds, records)
+    }
+
+    /// Bring the system records to this runtime's catalog (ADR-040 §3).
+    fn write_catalog(&self) -> Result<()> {
+        let changes = crate::llmconfig::catalog_changes(&self.llm_records()?, &self.rows()?);
+        if !changes.is_empty() {
+            self.llm_modify(&changes)?;
+            info!("llm configs: {} catalog records written", changes.len());
+        }
+        Ok(())
+    }
+
+    /// Link the seeded role rows to their catalog entries (ADR-040 §4).
+    fn link_roles(&self, hard: &BTreeSet<String>) -> Result<()> {
+        let links = crate::llmconfig::links(&self.rows()?, hard);
+        if links.is_empty() {
+            return Ok(());
+        }
+        upsert_config_rows(&self.client, &self.space, &self.obj, &self.dataset, &links)?;
+        for (key, row) in &links {
+            info!("llm configs: {key} points at {}", row["config"]);
+        }
+        Ok(())
     }
 }
 
@@ -979,6 +1138,25 @@ impl crate::broker::ConfigStore for ServeConfigStore {
         )
         .map_err(|e| e.to_string())
     }
+
+    fn set_many(&self, rows: &[(String, Value)]) -> Result<(), String> {
+        upsert_config_rows(&self.client, &self.space, &self.obj, &self.dataset, rows)
+            .map_err(|e| e.to_string())
+    }
+
+    fn llm_configs(&self) -> Result<Vec<Value>, String> {
+        let stored = self.llm_records().map_err(|e| e.to_string())?;
+        Ok(crate::llmconfig::merged(&stored))
+    }
+
+    fn llm_set(&self, id: &str, fields: &serde_json::Map<String, Value>) -> Result<(), String> {
+        let stored = self.llm_records().map_err(|e| e.to_string())?;
+        let current = crate::llmconfig::find(&stored, id);
+        let roles = crate::llmconfig::roles_of(&self.rows().map_err(|e| e.to_string())?, id);
+        let ops = crate::llmconfig::set_ops(id, fields, current.as_ref(), &roles, &now_rfc3339())?;
+        self.llm_modify(&[json!({"id": id, "upsert": true, "ops": ops})])
+            .map_err(|e| format!("{e:#}"))
+    }
 }
 
 /// The `anyrt run --from-space` store binding (ADR-004 §6 parity):
@@ -997,13 +1175,19 @@ pub fn run_config_store(
     space: &str,
     overrides: BTreeMap<String, Value>,
 ) -> Result<Option<Arc<dyn crate::broker::ConfigStore>>> {
-    let Some((obj, dataset)) =
+    let Some((obj, dataset, llm_dataset)) =
         resolve_config_store(client, space).context("config store (run --from-space)")?
     else {
         return Ok(None);
     };
     Ok(Some(Arc::new(ShadowedConfigStore {
-        inner: ServeConfigStore::new(client.clone(), space, &obj, &dataset),
+        inner: ServeConfigStore::new(
+            client.clone(),
+            space,
+            &obj,
+            &dataset,
+            llm_dataset.as_deref(),
+        ),
         overrides,
     })))
 }
@@ -1026,6 +1210,18 @@ impl crate::broker::ConfigStore for ShadowedConfigStore {
 
     fn set(&self, key: &str, value: &Value) -> Result<(), String> {
         crate::broker::ConfigStore::set(&self.inner, key, value)
+    }
+
+    fn set_many(&self, rows: &[(String, Value)]) -> Result<(), String> {
+        self.inner.set_many(rows)
+    }
+
+    fn llm_configs(&self) -> Result<Vec<Value>, String> {
+        self.inner.llm_configs()
+    }
+
+    fn llm_set(&self, id: &str, fields: &serde_json::Map<String, Value>) -> Result<(), String> {
+        self.inner.llm_set(id, fields)
     }
 }
 
@@ -2679,6 +2875,18 @@ fn bootstrap_with(c: &Client, cfg: &Config) -> Result<String> {
         &cfg.config_overrides,
         true,
     );
+    // like the soft seeds: this device sets the space up, so no other
+    // device's records are missing here (ADR-040 §3)
+    if let Some(ds) = &stores.llm_ds {
+        let written = c
+            .query(&space, &stores.config, ds, &all_records())
+            .map_err(anyhow::Error::from)
+            .map(|stored| crate::llmconfig::catalog_changes(&stored, &BTreeMap::new()))
+            .and_then(|changes| modify_llm_configs(c, &space, &stores.config, ds, &changes));
+        if let Err(e) = written {
+            warn!("llm configs: could not write the catalog ({e:#})");
+        }
+    }
     let mut secrets = cfg.secrets.clone();
     bootstrap_secrets(
         c,
@@ -2763,12 +2971,14 @@ fn boot_on_space(
     let config_store: Option<Arc<ServeConfigStore>> = config_obj.as_ref().map(|obj| {
         seed_config(&client, &space, obj, &stores.config_ds, &hard, false);
         info!("config obj={obj} collection={}", stores.config_ds);
-        Arc::new(ServeConfigStore {
-            client: client.clone(),
-            space: space.clone(),
-            obj: obj.clone(),
-            dataset: stores.config_ds.clone(),
-        })
+        let store = ServeConfigStore::new(
+            client.clone(),
+            &space,
+            obj,
+            &stores.config_ds,
+            stores.llm_ds.as_deref(),
+        );
+        Arc::new(store)
     });
     // The guest read-guard target — the secrets object, threaded into
     // every run's Broker (sys_http). No migration from the pre-split
@@ -2991,6 +3201,7 @@ fn boot_on_space(
         trigger_ticker(shared.clone(), ctx.clone(), shutdown.clone()),
         retention_thread(ctx.clone(), shutdown.clone()),
         presence_thread(shared.clone(), ctx.clone(), shutdown.clone()),
+        llm_configs_thread(ctx.clone(), hard.into_keys().collect(), shutdown.clone()),
         activity_thread(ctx.clone(), shutdown.clone()),
     ];
     if election.enabled {
@@ -3062,6 +3273,77 @@ fn retention_thread(ctx: Arc<RunCtx>, stop: Arc<AtomicBool>) -> std::thread::Joi
             }
             sliced_sleep(Duration::from_secs(3600), &stop);
         }
+    })
+}
+
+/// The writes of the LLM configs (ADR-040 §3, §4): the catalog as soon
+/// as this device may write it, the links not before a minute after
+/// boot, then both hourly.
+fn llm_configs_thread(
+    ctx: Arc<RunCtx>,
+    hard: BTreeSet<String>,
+    stop: Arc<AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let Some(store) = ctx
+            .config_store
+            .as_ref()
+            .filter(|s| s.llm_dataset.is_some())
+        else {
+            return;
+        };
+        let booted = Instant::now();
+        while !stop.load(Ordering::Relaxed) {
+            let active = ctx.verdict.lock().unwrap().active;
+            let link = booted.elapsed() >= Duration::from_secs(60);
+            let wait = match tend_llm_configs(store, &hard, active, link) {
+                Ok(true) if link => 3600,
+                Ok(_) => 10,
+                Err(e) => {
+                    warn!("llm configs: could not write the store ({e:#})");
+                    600
+                }
+            };
+            sliced_sleep(Duration::from_secs(wait), &stop);
+        }
+    })
+}
+
+/// One round of [`llm_configs_thread`]; false = the catalog waits. The
+/// catalog write is safe beside an unseen one (`llmconfig::catalog_changes`
+/// writes every field), so an account without a sync plan may make it. A
+/// role row is one field and a stale device would undo a newer choice:
+/// the links need [`holds_every_write`] too.
+fn tend_llm_configs(
+    store: &ServeConfigStore,
+    hard: &BTreeSet<String>,
+    active: bool,
+    link: bool,
+) -> Result<bool> {
+    if !active {
+        return Ok(false);
+    }
+    let status = store.client.sync_status(&store.space)?;
+    let state = status["state"].as_str().unwrap_or_default();
+    if !matches!(state, "synced" | "plan_required") {
+        return Ok(false);
+    }
+    store.write_catalog()?;
+    if link && holds_every_write(&store.client, state)? {
+        store.link_roles(hard)?;
+    }
+    Ok(true)
+}
+
+/// The space is in sync, or the account has no sync plan and this is
+/// its one device.
+fn holds_every_write(c: &Client, state: &str) -> Result<bool> {
+    Ok(match state {
+        "synced" => true,
+        "plan_required" => c.list_devices()?["devices"]
+            .as_array()
+            .is_some_and(|d| d.len() == 1),
+        _ => false,
     })
 }
 
@@ -5756,7 +6038,11 @@ mod tests {
                     .as_str()
                     .unwrap()
                     .to_string();
+                // a plain account is older than the LLM config records
                 for draft in (spec.datasets)() {
+                    if draft["key"] == LLM_CONFIGS_KEY {
+                        continue;
+                    }
                     c.add_part(sp, &tid, &json!({"key": draft["key"], "datasets": [draft]}))
                         .unwrap();
                 }
@@ -5908,7 +6194,7 @@ mod tests {
         for spec in STORE_TYPES {
             for draft in (spec.datasets)() {
                 let want = match draft["key"].as_str().unwrap() {
-                    CONFIG_KEY | SECRETS_KEY => "none",
+                    CONFIG_KEY | LLM_CONFIGS_KEY | SECRETS_KEY => "none",
                     _ => "anyone",
                 };
                 assert_eq!(draft["deleteBy"], json!(want), "{draft}");
@@ -6137,7 +6423,8 @@ mod tests {
         // a plain account no current serve has started on: the run
         // reads the collection of the type the anchor carries
         let old = plain_account(&c, "sp", 1);
-        let (anchor, ds) = resolve_config_store(&c, "sp").unwrap().unwrap();
+        let (anchor, ds, llm_ds) = resolve_config_store(&c, "sp").unwrap().unwrap();
+        assert_eq!(llm_ds, None);
         assert_eq!(ds, format!("{}_agent_config", old["agent_config"][0]));
         assert_eq!(c.query("sp", &anchor, &ds, &json!({})).unwrap().len(), 1);
         assert!(
@@ -6149,8 +6436,225 @@ mod tests {
         let stores = provision_agent_stores(&c, "sp").unwrap();
         assert_eq!(
             resolve_config_store(&c, "sp").unwrap(),
-            Some((stores.config.clone(), stores.config_ds.clone()))
+            Some((
+                stores.config.clone(),
+                stores.config_ds.clone(),
+                stores.llm_ds.clone()
+            ))
         );
+    }
+
+    // --- LLM configs (ADR-040) ---
+
+    fn llm_store(c: &Arc<Client>, stores: &AgentStores) -> ServeConfigStore {
+        ServeConfigStore::new(
+            c.clone(),
+            "sp",
+            &stores.config,
+            &stores.config_ds,
+            stores.llm_ds.as_deref(),
+        )
+    }
+
+    #[test]
+    fn the_parts_of_the_config_type_stay_as_installed() {
+        // the server derives ids from these bytes (ADR-040 §2): a change
+        // of an existing part splits it between devices
+        let parts = CONFIG_TYPE.install_body()["parts"].clone();
+        assert_eq!(
+            parts[0],
+            json!({"key": "agent_config", "datasets": [{
+                "key": "agent_config", "displayName": "Agent Config",
+                "idRule": "user", "deleteBy": "none", "skipHistory": true, "dynamic": true,
+                "fields": [{"key": "key", "kind": "string", "mutableBy": "any"}]}]})
+        );
+        assert_eq!(
+            parts[1],
+            json!({"key": "llm_configs", "datasets": [{
+            "key": "llm_configs", "displayName": "LLM Configs",
+            "idRule": "user", "deleteBy": "none", "skipHistory": true, "dynamic": true,
+            "fields": [
+                {"key": "name", "kind": "string", "mutableBy": "any"},
+                {"key": "kind", "kind": "string", "mutableBy": "any"},
+                {"key": "owner", "kind": "string", "mutableBy": "any"},
+                {"key": "group", "kind": "string", "mutableBy": "any"},
+                {"key": "provider", "kind": "string", "mutableBy": "any"},
+                {"key": "model", "kind": "string", "mutableBy": "any"},
+                {"key": "base_url", "kind": "string", "mutableBy": "any"},
+                {"key": "api_key_ref", "kind": "string", "mutableBy": "any"},
+                {"key": "backend", "kind": "string", "mutableBy": "any"},
+                {"key": "profile", "kind": "string", "mutableBy": "any"},
+                {"key": "traits", "kind": "object", "mutableBy": "any"},
+                {"key": "options", "kind": "object", "mutableBy": "any"},
+                {"key": "stream", "kind": "boolean", "mutableBy": "any"},
+                {"key": "pairs", "kind": "object", "mutableBy": "any"},
+                {"key": "listed", "kind": "boolean", "mutableBy": "any"},
+                {"key": "pos", "kind": "number", "mutableBy": "any"},
+                {"key": "note", "kind": "string", "mutableBy": "any"},
+                {"key": "archived", "kind": "boolean", "mutableBy": "any"},
+                {"key": "catalogVersion", "kind": "number", "mutableBy": "any"},
+                {"key": "updatedAt", "kind": "datetime", "mutableBy": "any"}
+            ]}]})
+        );
+        assert_eq!(parts.as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_installed_config_type_gains_the_llm_configs_and_keeps_its_rows() {
+        let c = Arc::new(fake_client());
+        space_without_llm_configs(&c);
+        let (anchor, ds, llm_ds) = resolve_config_store(&c, "sp").unwrap().unwrap();
+        assert_eq!(llm_ds, None);
+        let row = json!({"provider": "anthropic", "model": "claude-sonnet-5",
+                         "base_url": "https://api.anthropic.com",
+                         "api_key_ref": "llm.key.anthropic"});
+        upsert_config_row(&c, "sp", &anchor, &ds, "llm.tier.codegen", &row).unwrap();
+
+        let stores = provision_agent_stores(&c, "sp").unwrap();
+        assert_eq!((&stores.config, &stores.config_ds), (&anchor, &ds));
+        let store = llm_store(&c, &stores);
+        use crate::broker::ConfigStore as _;
+        assert_eq!(store.read("llm.tier.codegen").unwrap(), Some(row.clone()));
+
+        store.write_catalog().unwrap();
+        let stored = store.llm_records().unwrap();
+        assert_eq!(stored.len(), crate::config::llm_catalog().len());
+        assert!(stored.iter().all(|r| r["kind"] == "system"));
+        // the row gets its pointer and keeps its copy
+        store.link_roles(&BTreeSet::new()).unwrap();
+        let mut linked = row;
+        linked["config"] = json!("claude.sonnet-5");
+        assert_eq!(store.read("llm.tier.codegen").unwrap(), Some(linked));
+    }
+
+    /// A space an older runtime set up: the config type has its one part.
+    fn space_without_llm_configs(c: &Client) {
+        let mut body = CONFIG_TYPE.install_body();
+        body["parts"].as_array_mut().unwrap().truncate(1);
+        c.ensure_bundle_body("sp", &body).unwrap();
+        ensure_harness_bundle(c, "sp").unwrap();
+    }
+
+    #[test]
+    fn a_server_that_adds_no_part_leaves_the_built_in_configs() {
+        use crate::broker::ConfigStore as _;
+        let fake = crate::testutil::FakeSpace::new();
+        fake.adopt_as_is();
+        let c = Arc::new(Client::with_transport(Box::new(fake)));
+        space_without_llm_configs(&c);
+        // every store is there, this one dataset is not
+        let stores = provision_agent_stores(&c, "sp").unwrap();
+        assert_eq!(stores.llm_ds, None);
+        let store = llm_store(&c, &stores);
+        let configs = store.llm_configs().unwrap();
+        assert_eq!(configs.len(), crate::config::llm_catalog().len());
+        let fields = json!({"model": "m"});
+        let err = store
+            .llm_set("mine", fields.as_object().unwrap())
+            .unwrap_err();
+        assert!(err.contains("cannot be saved"), "{err}");
+        // the rows work as before
+        store
+            .set("llm.tier.codegen", &json!({"model": "m"}))
+            .unwrap();
+        assert!(store.read("llm.tier.codegen").unwrap().is_some());
+    }
+
+    #[test]
+    fn only_the_active_device_in_sync_writes_the_catalog_and_the_links() {
+        use crate::broker::ConfigStore as _;
+        let row = json!({"provider": "anthropic", "model": "claude-sonnet-5",
+                         "base_url": "https://api.anthropic.com",
+                         "api_key_ref": "llm.key.anthropic"});
+        let set_up = |state: &str, devices: usize| {
+            let fake = crate::testutil::FakeSpace::new();
+            fake.set_sync_state(state);
+            (1..devices).for_each(|_| fake.add_other_device());
+            let c = Arc::new(Client::with_transport(Box::new(fake)));
+            let stores = provision_agent_stores(&c, "sp").unwrap();
+            let store = llm_store(&c, &stores);
+            store.set("llm.tier.codegen", &row).unwrap();
+            store
+        };
+        let none = BTreeSet::new();
+        let count = |s: &ServeConfigStore| s.llm_records().unwrap().len();
+        let config =
+            |s: &ServeConfigStore| s.read("llm.tier.codegen").unwrap().unwrap()["config"].clone();
+
+        for state in ["syncing", "offline", "no_such_state"] {
+            let behind = set_up(state, 1);
+            assert!(!tend_llm_configs(&behind, &none, true, true).unwrap());
+            assert_eq!((count(&behind), config(&behind)), (0, Value::Null));
+        }
+        // no sync plan: the catalog on any account, the links with one device
+        for (devices, linked) in [(1, json!("claude.sonnet-5")), (2, Value::Null)] {
+            let store = set_up("plan_required", devices);
+            assert!(tend_llm_configs(&store, &none, true, true).unwrap());
+            assert_eq!(count(&store), crate::config::llm_catalog().len());
+            assert_eq!(config(&store), linked, "{devices} devices");
+        }
+
+        let store = set_up("synced", 2);
+        assert!(!tend_llm_configs(&store, &none, false, true).unwrap());
+        assert_eq!((count(&store), config(&store)), (0, Value::Null));
+        // the catalog first, the links once their time has come
+        assert!(tend_llm_configs(&store, &none, true, false).unwrap());
+        assert_eq!(count(&store), crate::config::llm_catalog().len());
+        assert_eq!(config(&store), Value::Null);
+        assert!(tend_llm_configs(&store, &none, true, true).unwrap());
+        assert_eq!(config(&store), json!("claude.sonnet-5"));
+    }
+
+    #[test]
+    fn a_user_config_is_saved_read_and_archived_and_a_role_protects_it() {
+        let c = Arc::new(fake_client());
+        let stores = provision_agent_stores(&c, "sp").unwrap();
+        let store = llm_store(&c, &stores);
+        use crate::broker::ConfigStore as _;
+        let fields = |v: Value| v.as_object().unwrap().clone();
+        store
+            .llm_set("mine", &fields(json!({"name": "Mine", "model": "m"})))
+            .unwrap();
+        let mine = |s: &ServeConfigStore| {
+            crate::llmconfig::find(&s.llm_configs().unwrap(), "mine").unwrap()
+        };
+        assert_eq!(mine(&store)["kind"], "user");
+        // other fields stay; null unsets
+        store
+            .llm_set("mine", &fields(json!({"name": null, "model": "m2"})))
+            .unwrap();
+        assert_eq!(
+            (&mine(&store)["model"], mine(&store).get("name")),
+            (&json!("m2"), None)
+        );
+        store
+            .set_many(&[("llm.tier.classify".into(), json!({"config": "mine"}))])
+            .unwrap();
+        let archive = fields(json!({"archived": true}));
+        let err = store.llm_set("mine", &archive).unwrap_err();
+        assert!(err.contains("llm.tier.classify"), "{err}");
+        store.set("llm.tier.classify", &Value::Null).unwrap();
+        store.llm_set("mine", &archive).unwrap();
+        assert_eq!(mine(&store)["archived"], json!(true));
+        // a built-in config is the runtime's, with a record or without
+        assert!(store.llm_set("claude.sonnet-5", &archive).is_err());
+        store.write_catalog().unwrap();
+        assert!(store.llm_set("claude.sonnet-5", &archive).is_err());
+    }
+
+    #[test]
+    fn only_a_device_that_holds_every_write_links() {
+        let devices = |n: usize| json!({"devices": vec![json!({"id": "d"}); n]});
+        for (state, n, want) in [
+            ("synced", 2, true),
+            ("plan_required", 1, true),
+            ("plan_required", 2, false),
+            ("syncing", 1, false),
+            ("offline", 1, false),
+        ] {
+            let (c, _) = scripted(&[(200, devices(n))]);
+            assert_eq!(holds_every_write(&c, state).unwrap(), want, "{state} {n}");
+        }
     }
 
     // --- the bootstrap (ADR-006 §0) ---
@@ -6247,6 +6751,25 @@ mod tests {
     }
 
     #[test]
+    fn bootstrap_writes_the_catalog_beside_the_soft_seeds() {
+        // the sync state does not matter: this device sets the space up
+        let fake = crate::testutil::FakeSpace::new();
+        fake.set_sync_state("offline");
+        let c = Arc::new(Client::with_transport(Box::new(fake)));
+        let space = bootstrap_with(&c, &Config::default()).unwrap();
+        let stores = provision_agent_stores(&c, &space).unwrap();
+        let rows = c
+            .query(
+                &space,
+                &stores.config,
+                stores.llm_ds.as_ref().unwrap(),
+                &json!({}),
+            )
+            .unwrap();
+        assert_eq!(rows.len(), crate::config::llm_catalog().len());
+    }
+
+    #[test]
     fn bootstrap_on_an_account_with_the_derived_space_creates_nothing() {
         // the list shows the derived row without its mark for a
         // moment; the create is refused and names the space
@@ -6279,7 +6802,13 @@ mod tests {
             .query("sp", &stores.config, &stores.config_ds, &json!({}))
             .unwrap();
         assert_eq!(rows.len(), 1, "no soft seed on a start");
-        let store = ServeConfigStore::new(c.clone(), "sp", &stores.config, &stores.config_ds);
+        let store = ServeConfigStore::new(
+            c.clone(),
+            "sp",
+            &stores.config,
+            &stores.config_ds,
+            stores.llm_ds.as_deref(),
+        );
         use crate::broker::ConfigStore as _;
         assert_eq!(
             store.read("search.provider.websearch").unwrap(),
@@ -7092,7 +7621,7 @@ mod tests {
         let mut overrides = BTreeMap::new();
         overrides.insert("llm.tier.classify".to_string(), json!({"model": "shadow"}));
         let store = ShadowedConfigStore {
-            inner: ServeConfigStore::new(Arc::new(c), "s1", "cfgobj", "t1_agent_config"),
+            inner: ServeConfigStore::new(Arc::new(c), "s1", "cfgobj", "t1_agent_config", None),
             overrides,
         };
         // shadowed key: answered locally, no wire call
@@ -7127,6 +7656,7 @@ mod tests {
             space: "s1".into(),
             obj: "cfgobj".into(),
             dataset: "t1_agent_config".into(),
+            llm_dataset: None,
         };
         use crate::broker::ConfigStore as _;
         assert_eq!(

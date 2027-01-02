@@ -3,7 +3,7 @@
 __any_collections__ = {"plugin": {"name": "brain"}}  # the AI brain (ADR-033 §1.1)
 
 # ADR-033 §7. A cron job the brain's setup run writes (every 1800 s, off
-# until a chat is watched), args {space, hub, datasets, tier?}. It reads
+# until a chat is watched), args {space, hub, datasets, llm? | tier?}. It reads
 # only the general chats of the spaces named in `brain.chatScan.spaces` —
 # written by brainSetup's watch_chats() / stop_watching_chats() after the
 # user's yes — and, behind `brain.chatScan.pages`, the unchecked checklist
@@ -274,8 +274,8 @@ def _close(space, hub, dataset, record, what):
 # --- one run --------------------------------------------------------------------
 
 class _Run:
-    def __init__(self, space, hub, datasets, tier):
-        self.space, self.hub, self.datasets, self.tier = space, hub, datasets, tier
+    def __init__(self, space, hub, datasets, model):
+        self.space, self.hub, self.datasets, self.model = space, hub, datasets, model
         self.stats = _new_stats()
         self.today = now()  # noqa: F821 - guest global
         self.excl = kit.exclusions(space, hub, datasets)          # fail closed
@@ -415,7 +415,7 @@ class _Run:
             self.stats["capped"] += 1
             return "stop"
         try:
-            items, used = promises.extract(text, self.tier, self.gate(), self.stats)
+            items, used = promises.extract(text, self.model, self.gate(), self.stats)
         except promises.model_failed as e:
             self.failures += 1
             self.calls += getattr(e, "calls", 1)      # what the failed extract spent
@@ -618,7 +618,7 @@ def main(args):
     watched = watched_spaces()
     if not watched:
         return {"skipped": "no chats"}
-    run = _Run(space, hub, datasets, (args or {}).get("tier") or promises.TIER)
+    run = _Run(space, hub, datasets, kit.model_args(args, promises.TIER))
     pages = pages_enabled()
     rows = {r.get("id"): r for r in _any.list_spaces()}
     for sid in watched:

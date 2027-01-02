@@ -68,3 +68,62 @@ def test_other_keys_pass_straight_through():
     assert rows["llm.tier.codegen"] == tier
     assert cfg.get("llm.tier.codegen") == tier
     assert cfg.set_model("llm.tier.codegen", "m2")["value"]["model"] == "m2"
+
+
+# --- LLM role rows that point at a config (ADR-040 §4) ------------------------
+
+RECORD = {"id": "a", "provider": "anthropic", "model": "m", "base_url": "https://x",
+          "options": {"top_p": 1}}
+POINTER = {"config": "a", "provider": "anthropic", "model": "m", "base_url": "https://x",
+           "options": {"top_p": 1}, "api_key_ref": None}
+
+
+def llm_kernel(rows):
+    def eff(name, payload):
+        if name == "config.get":
+            return {"value": rows[payload["key"]]}
+        if name == "llmconfig.get":
+            return {"value": RECORD if payload["id"] == "a" else None}
+        assert name == "config.set", name
+        rows[payload["key"]] = payload["value"]
+        return {}
+    return load_kernel(effect=eff).use("config@v1")
+
+
+def test_an_edit_beside_a_pointer_is_refused_not_lost():
+    rows = {"llm.tier.codegen": POINTER}
+    cfg = llm_kernel(rows)
+    with pytest.raises(ValueError, match="no effect — `llm.use_config"):
+        cfg.set("llm.tier.codegen", {**POINTER, "model": "m2"})
+    for field, value in (("options", {"top_p": 2}), ("options", None), ("traits", {"vision": True}),
+                         ("api_key_ref", "llm.key.x"), ("timeout", 9), ("stream", False),
+                         ("backend", "openai"), ("profile", "gpt"), ("base_url", "https://y")):
+        with pytest.raises(ValueError, match=f"'{field}' here has no effect"):
+            cfg.set("llm.tier.codegen", {**POINTER, field: value})
+    with pytest.raises(ValueError, match="no LLM config 'gone'"):
+        cfg.set("llm.tier.codegen", {**POINTER, "config": "gone"})
+    assert rows == {"llm.tier.codegen": POINTER}
+    cfg.set("llm.tier.codegen", dict(POINTER))
+    own = {k: v for k, v in POINTER.items() if k != "config"} | {"model": "m2"}
+    cfg.set("llm.tier.codegen", own)
+    assert rows["llm.tier.codegen"] == own
+
+
+def test_a_row_written_back_as_it_is_passes():
+    # the spelling of the record differs (slash, null), the copy is out of
+    # date, the record is gone: nothing is edited, so nothing is lost
+    for row in ({**POINTER, "base_url": "https://x/"}, {**POINTER, "model": "m-old"},
+                {**POINTER, "config": "gone"}):
+        rows = {"llm.tier.codegen": row}
+        llm_kernel(rows).set("llm.tier.codegen", dict(row))
+        assert rows["llm.tier.codegen"] == row
+    # the same endpoint in the other spelling, over another row
+    rows = {"llm.tier.codegen": None}
+    llm_kernel(rows).set("llm.tier.codegen", {**POINTER, "base_url": "https://x/"})
+
+
+def test_set_model_gives_a_pointing_role_its_own_endpoint():
+    rows = {"llm.tier.codegen": POINTER}
+    llm_kernel(rows).set_model("llm.tier.codegen", "m2")
+    assert rows["llm.tier.codegen"] == {"provider": "anthropic", "model": "m2",
+                                        "base_url": "https://x", "options": {"top_p": 1}}
