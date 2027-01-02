@@ -2965,6 +2965,7 @@ Applies to:
 - rayon 1.12.0
 - regex-automata 0.4.19
 - regex-syntax 0.8.12
+- regex 1.13.2
 - ring 0.17.14
 - rustc-demangle 0.1.28
 - rustix-linux-procfs 0.1.1
@@ -5855,33 +5856,6 @@ Isaac Muse
 ## MIT License
 
 Applies to:
-- anyrt 0.18.0
-
-```text
-Copyright (c) 2010-2024 Benjamin Peterson
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of
-this software and associated documentation files (the "Software"), to deal in
-the Software without restriction, including without limitation the rights to
-use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software is furnished to do so,
-subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
-FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
-COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
-IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-```
-
-## MIT License
-
-Applies to:
 - mio 1.2.5
 
 ```text
@@ -6150,6 +6124,7 @@ SOFTWARE.
 Applies to:
 - anyrt 0.18.0
 - anyrt 0.18.0
+- anyrt 0.18.0
 - anyrt-oauth 0.1.0
 - anyrt-triggers 0.1.0
 
@@ -6363,6 +6338,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ## MIT License
 
 Applies to:
+- aho-corasick 1.1.5
 - memchr 2.8.3
 - termcolor 1.4.1
 
