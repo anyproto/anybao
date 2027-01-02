@@ -85,7 +85,7 @@ def neighbors_of(hits, item_id):
     return out
 
 
-def propose_links(item, neighbors, tier):
+def propose_links(item, neighbors, model):
     """(links, rejected); raises when the reply is neither links nor empty."""
     lines = [f"- id={n['key']} [{n['scope']}] {n['text']}" for n in neighbors]
     prompt = (f"ITEM: [{item.get('category')}] {item.get('context')}\n"
@@ -93,7 +93,7 @@ def propose_links(item, neighbors, tier):
     llm = use("llm@v1")  # noqa: F821 - guest global
     reply = llm.chat(
         [{"role": "user", "parts": [{"type": "text", "text": prompt}]}],
-        system=_SYSTEM, tier=tier, tools=[])
+        system=_SYSTEM, tools=[], **model)
     text = " ".join(p["text"] for p in reply["parts"] if p["type"] == "text")
     return llm.json_values(text, use("schemas@v1").linkgen_link)  # noqa: F821
 
@@ -128,7 +128,10 @@ def main(args):
         return {"swept": 0, "linked": 0, "errors": 0, "rejected": 0}
 
     mem = use("memory@v1").memory(c)  # noqa: F821 - guest global
-    tier = args.get("llm") or args.get("tier") or TIER
+    # the role keeps its defaults on any endpoint (ADR-040 §7)
+    model = {"tier": args.get("tier") or TIER}
+    if args.get("llm"):
+        model["config"] = args["llm"]
     max_links = args.get("maxLinks", MAX_LINKS)
     linked = errors = rejected = 0
     for item in items:
@@ -138,7 +141,7 @@ def main(args):
             neighbors = neighbors_of(hits.get("hits", []), item["id"])
             if not neighbors:
                 continue
-            proposals, bad = propose_links(item, neighbors, tier)
+            proposals, bad = propose_links(item, neighbors, model)
             rejected += len(bad)
             links = valid_links(proposals, {n["key"]: n["target"] for n in neighbors},
                                 item.get("edges") or [], max_links)

@@ -164,7 +164,7 @@ def _model_row(ref):
     """What a ref runs on (ADR-040 §6): the role's row, else the config with
     this id; None when it names neither.
     """
-    row = _config(f"llm.tier.{ref}")
+    row = _config(f"llm.tier.{'codegen' if ref == 'default' else ref}")
     config_id = ref if row is None else row.get("config") if isinstance(row, dict) else None
     if not config_id:
         return row
@@ -172,7 +172,9 @@ def _model_row(ref):
         rec = effect("llmconfig.get", {"id": config_id})["value"]  # noqa: F821 - guest global
     except EffectError:  # noqa: F821 - guest global
         return row or UNAVAILABLE
-    return row if rec is None or rec.get("archived") else rec
+    live = rec is not None and not rec.get("archived")
+    # an incomplete record: the calls run on the copy in the row
+    return rec if live and (rec.get("model") or row is None) else row
 
 
 def _mail_trigger_id(status):

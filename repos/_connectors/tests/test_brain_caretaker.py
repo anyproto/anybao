@@ -501,11 +501,16 @@ def test_a_model_ref_is_a_role_a_config_or_an_inline_dict():
     rig = Rig()
     rig.llm_configs = {"mine": TIER, "gone": {**TIER, "archived": True}}
     rig.cfg["llm.tier.point"] = {"config": "mine"}
+    rig.llm_configs["half"] = {"provider": "openai-compat"}
+    rig.cfg["llm.tier.half-role"] = {"config": "half", "model": "copy"}
+    rig.cfg["llm.tier.codegen"] = {"model": "chat"}
     rig.cfg["llm.tier.dangling"] = {"config": "gone", "model": "copy"}
     model = {ref: (rig.mod._model_row(ref) or {}).get("model")
-             for ref in ("mine", "gone", "nope", "point", "dangling", "classify")}
+             for ref in ("mine", "gone", "nope", "point", "dangling", "classify",
+                         "half", "half-role", "default")}
     assert model == {"mine": TIER["model"], "gone": None, "nope": None,
-                     "point": TIER["model"], "dangling": "copy", "classify": TIER["model"]}
+                     "point": TIER["model"], "dangling": "copy", "classify": TIER["model"],
+                     "half": None, "half-role": "copy", "default": "chat"}
     job = {"kind": "cron", "program": FACTS, "enabled": True}
     use = [{**job, "args": {"llm": "mine", "tier": "x"}}, {**job, "args": {"llm": dict(TIER)}}]
     assert rig.mod._tiers_in_use(use, {}) == ["mine"]

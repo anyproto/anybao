@@ -1664,18 +1664,29 @@ _ENDPOINT = ("provider", "model", "base_url", "api_key_ref", "backend", "profile
              "traits", "options", "stream", "timeout")
 _ABOUT = ("id", "name", "kind", "owner", "group", "pairs", "listed", "pos", "note")
 
+# What key material looks like. The host refuses the same (KEY_* in
+# runtime/src/llmconfig.rs; a test keeps the patterns equal): its check
+# is the one a direct effect call cannot pass by.
 _KEY_REF = re.compile(r"[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*\.key\.[A-Za-z0-9_.-]+")
-_KEY_NAME = re.compile(r"(^|[_-])(api[_-]?key|authorization|secret|password|access[_-]?token)$",
-                       re.I)
-_KEY_TEXT = re.compile(r"\b(sk|gsk|xai|pplx|tgp|rk|pk)[-_][A-Za-z0-9_-]{12,}"
-                       r"|\bAIza[A-Za-z0-9_-]{20,}|\bBearer\s+\S{8,}"
-                       r"|//[^/@\s]+@|[?&](api_?)?key=", re.I)
+_KEY_NAME = re.compile(
+    r"(api[_-]?key|authorization|secret|password|passwd|credential|bearer"
+    r"|(access|auth|refresh|session)[_-]?token)s?$|^token$", re.I)
+_KEY_TEXT = re.compile(
+    r"\b(sk|rk|pk|tgp)[-_][A-Za-z0-9_-]{12,}|\b(gsk|xai|pplx)[-_][A-Za-z0-9]{20,}"
+    r"|\b(hf|fw|r8|ghp)_[A-Za-z0-9]{16,}|\b(nvapi|csk|glpat)-[A-Za-z0-9_-]{16,}"
+    r"|\bAIza[A-Za-z0-9_-]{20,}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+"
+    r"|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|//[^/@\s]+@"
+    r"|[?&;#][^=&;#\s]*(key|token|secret|password|auth|authorization|sig|signature)=", re.I)
+# a long run of letters and digits: no name, in the fields that are names
+_KEY_RUN = re.compile(r"[A-Za-z0-9]{32,}")
+_NAMES = ("id", "name", "owner", "api_key_ref")
 
 
 def _refuse_keys(value, where):
     """A config names its key by ref (ADR-040 §1); no message quotes the value."""
     if isinstance(value, dict):
         for k, v in value.items():
+            _refuse_keys(str(k), where)
             if _KEY_NAME.search(str(k)):
                 raise ConfigError(f"{where}.{k}: a config never holds a key — name it in "
                                   "`api_key_ref`; the user enters it in Settings → Credentials")
@@ -1683,7 +1694,9 @@ def _refuse_keys(value, where):
     elif isinstance(value, list):
         for v in value:
             _refuse_keys(v, where)
-    elif isinstance(value, str) and _KEY_TEXT.search(value):
+    elif isinstance(value, str) and (
+            _KEY_TEXT.search(value)
+            or where.rpartition(".")[2] in _NAMES and _KEY_RUN.search(value)):
         raise ConfigError(f"{where}: the value looks like a key — name the key in "
                           "`api_key_ref`; the user enters it in Settings → Credentials")
 
@@ -1694,7 +1707,7 @@ def _check_config(config, where="config"):
         raise ConfigError(f"{where}: a config is a role name, a config id or a dict, "
                           f"not {type(config).__name__}")
     unknown = sorted(set(map(str, config)) - {*_ENDPOINT, *_ABOUT})
-    _refuse_keys({k: v for k, v in config.items() if k != "api_key_ref"}, where)
+    _refuse_keys(config, where)
     if unknown:
         raise ConfigError(f"{where}: unknown field {unknown[0]!r}; a config has "
                           f"{', '.join(_ENDPOINT)}")
@@ -1730,16 +1743,19 @@ def _record(config_id):
 
 def _follow(row):
     """A role row → its endpoint (ADR-040 §4): the record it points at,
-    else the copy in the row — a dangling pointer stops no chat turn.
+    else the copy in the row — a record that is gone, incomplete or out
+    of reach stops no chat turn.
     """
     if not (isinstance(row, dict) and row.get("config")):
         return row
     try:
-        return _record(row["config"]) or row
+        rec = _record(row["config"])
     except EffectError as e:  # noqa: F821 - guest global
-        if str(e).startswith("ConfigError"):
+        if str(e).startswith(("ConfigError", "unknown_effect")):
             return row
         raise
+    whole = rec and rec.get("provider") in ADAPTERS and rec.get("model") and rec.get("base_url")
+    return rec if whole else row
 
 
 def _load(ref):
@@ -1771,8 +1787,15 @@ def _endpoint(prov, where, role=None):
     return name, backend, _effective(traits, backend, prov.get("traits"))
 
 
-def _resolve(ref):
-    prov, role, where = _load(ref)
+def _resolve(config=None, tier=None):
+    """The endpoint and traits of one call (ADR-040 §6). `config` beside a
+    `tier`: the one names the endpoint, the other the role whose default
+    traits apply.
+    """
+    ref = tier if config is None else config
+    prov, role, where = _load("default" if ref is None else ref)
+    if config is not None and isinstance(tier, str):
+        role = _DEFAULT_ROLE if tier == "default" else tier
     return (prov, *_endpoint(prov, where, role))
 
 
@@ -1784,14 +1807,13 @@ def config(ref="default"):
     `ref`: "default" (the chat model), a role ("classify", "vision", …),
     an id from `configs()`, or a dict. Returns `{provider, model,
     base_url, api_key_ref, …}`, and `id`, `name`, `kind`, `pairs` of a
-    saved one. The API key is never in it: `api_key_ref` names it.
+    saved one. The API key is never in it: `api_key_ref` names it. What a
+    role adds ("classify" runs without reasoning) is not in it either:
+    pass `tier="classify"` beside `config=` to keep that.
     """
     prov, role, where = _load(ref)
     _endpoint(prov, where, role)
-    out = {k: prov[k] for k in (*_ENDPOINT, *_ABOUT) if k in prov}
-    if role in TIER_TRAITS:   # a derived dict has no role to take it from
-        out["traits"] = {**TIER_TRAITS[role], **(out.get("traits") or {})}
-    return out
+    return {k: prov[k] for k in (*_ENDPOINT, *_ABOUT) if k in prov}
 
 
 @span(kind="getter")  # noqa: F821 - guest global
@@ -1826,8 +1848,8 @@ def configs(kind=None):
             for r in live]
 
 
-# refs that are no config id: an alias, and the judge's own wire (ADR-030)
-_RESERVED = ("default", "judge")
+# the roles of every space: never a config id (ADR-040 §4)
+_ROLES = ("default", "codegen", "classify", "vision", "judge")
 
 
 @span(kind="mutator")  # noqa: F821 - guest global
@@ -1840,16 +1862,20 @@ def save_config(id, config, name=None, owner="bao"):  # noqa: A002 - the tool su
     Qwen")`. `config` is any ref; the record gets a copy of it. The key
     itself is never part of it: the user enters it in Settings →
     Credentials. Shipped configs do not change — save a copy under
-    another id. Roles that use `id` run on the new values at once.
+    another id. A replace keeps the name and no other old value. Roles
+    that use `id` run on the new values at once.
     """
-    endpoint = derive(config)
-    if id in _RESERVED or _role_row(id) is not None:
+    source, _role, _where = _load(config)
+    source = {k: source.get(k) for k in (*_ENDPOINT, "pairs", "group", "note")}
+    _check_config({k: v for k, v in source.items() if v is not None})
+    _refuse_keys({"id": id, "name": name, "owner": owner}, "config")
+    if id in _ROLES or _role_row(id) is not None:
         raise ConfigError(f"{id!r} is the name of a role; choose another id")
     old = _record(id)
-    fields = {k: endpoint.get(k) for k in _ENDPOINT}   # None drops an old value
-    if isinstance(config, dict):
-        fields.update({k: config[k] for k in ("group", "pairs", "note") if k in config})
-    fields.update(name=name or (old or {}).get("name") or id, owner=owner, archived=False)
+    fields = {**source, "owner": owner, "archived": False,   # None drops an old value
+              "name": name or (old or {}).get("name") or id}
+    if old is None:   # what an archived record under this id still holds
+        fields.update(listed=None, pos=None)
     effect("llmconfig.set", {"id": id, "fields": fields})  # noqa: F821 - guest global
     return {"id": id, **{k: v for k, v in fields.items() if v is not None}}
 
@@ -1879,6 +1905,8 @@ def use_config(id, role="default"):  # noqa: A002 - the tool surface
     main = _record(id)
     if main is None:
         raise ConfigError(f"no LLM config {id!r} — `configs()` lists the ids")
+    if role not in _ROLES and _record(role) is not None:
+        raise ConfigError(f"{role!r} is the id of a config; choose another role name")
     picks = {role: main}
     if role == _DEFAULT_ROLE:
         pairs = main.get("pairs") or {}
@@ -1887,6 +1915,7 @@ def use_config(id, role="default"):  # noqa: A002 - the tool surface
     values = {}
     for name, rec in picks.items():
         copy = {k: rec[k] for k in _ENDPOINT if k in rec}
+        _check_config(copy, f"config {rec['id']!r}")
         values[f"llm.tier.{name}"] = {"config": rec["id"], "api_key_ref": None, **copy}
     effect("config.set", {"values": values})  # noqa: F821 - guest global
     return {name: rec["id"] for name, rec in picks.items()}
@@ -2166,22 +2195,22 @@ def _wall_out(table, reply):
 
 
 @span(kind="getter")  # noqa: F821 - guest global
-def profile(config=None, tier="codegen"):
+def profile(config=None, tier=None):
     # ADR-005 §1.3
     """The resolved profile of a config → {profile, backend, model, traits}.
 
-    `config`: a config ref, as in `chat`; `tier` is its older name.
+    `config` and `tier`: as in `chat`.
 
     The traits are the loop's budget inputs (`context_window`, `max_output`,
     `prompt_style`, `instructions_at`, `tool_mode`, `malformed_retries`).
     """
-    prov, name, backend, traits = _resolve(tier if config is None else config)
+    prov, name, backend, traits = _resolve(config, tier)
     return {"profile": name, "backend": backend, "model": prov["model"],
             "traits": traits}
 
 
 @span(kind="getter")  # noqa: F821 - guest global
-def chat(messages, system="", tier="codegen", tools=None, max_tokens=None,
+def chat(messages, system="", tier=None, tools=None, max_tokens=None,
          tool_choice=None, config=None):
     # ADR-026 §5
     """One model call; returns the neutral Reply.
@@ -2200,7 +2229,9 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None,
     "classify" (fast/cheap — one-off judgments) or "vision" (file
     reads). `config` picks the model instead: "default", a role, an id
     from `configs()`, or a `{provider, model, base_url, api_key_ref}`
-    dict used as given and never saved (`derive()` makes one). `tools`: `[{name,
+    dict used as given and never saved (`derive()` makes one). Both:
+    the call runs on `config` with the defaults of the role `tier` —
+    `tier="classify", config="my-small"` runs it without reasoning. `tools`: `[{name,
     description, input_schema?}]`, empty for plain completions.
     `tool_choice`: "none" keeps `tools` on the wire but asks for text
     only — a conversation that ran with tools must keep sending them.
@@ -2218,7 +2249,7 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None,
     """
     if tool_choice not in (None, "none"):
         raise ValueError(f'tool_choice: "none" or absent, not {tool_choice!r}')
-    prov, _name, backend, traits = _resolve(tier if config is None else config)
+    prov, _name, backend, traits = _resolve(config, tier)
     if max_tokens:
         traits = {**traits, "max_output": max_tokens}
     adapter = ADAPTERS[prov["provider"]]()

@@ -28,6 +28,9 @@ _DATASET = "agent_config"
 _MCP_ROW = "mcp.server."
 _MCP_KEY = "mcp.key."
 _LLM_ROW = "llm.tier."
+# the endpoint fields of an LLM row (ADR-040 §1)
+_ENDPOINT = ("provider", "model", "base_url", "api_key_ref", "backend", "profile",
+             "traits", "options", "stream", "timeout")
 
 
 def _check_mcp_row(key, value):
@@ -53,17 +56,35 @@ def _check_mcp_row(key, value):
                          f"or None for a keyless server (got {ref!r})")
 
 
+def _endpoint(value):
+    """The endpoint fields of a row or a record, in one spelling: null is
+    absent, and a slash at the end of `base_url` says nothing.
+    """
+    out = {k: value[k] for k in _ENDPOINT if value.get(k) is not None}
+    if isinstance(out.get("base_url"), str):
+        out["base_url"] = out["base_url"].rstrip("/")
+    return out
+
+
 def _check_pointer(key, value):
     """ADR-040 §4: a role row with `config` runs on that record, so an
     edit of the copy beside it would change nothing — refused, not lost.
+    The row as it is stored passes, also when its copy is out of date.
     """
     if not (key.startswith(_LLM_ROW) and isinstance(value, dict) and value.get("config")):
+        return
+    sent = _endpoint(value)
+    try:
+        row = effect("config.get", {"key": key})["value"]  # noqa: F821
+    except EffectError:  # noqa: F821 - guest global; no row yet
+        row = None
+    if isinstance(row, dict) and row.get("config") == value["config"] and _endpoint(row) == sent:
         return
     rec = effect("llmconfig.get", {"id": value["config"]})["value"]  # noqa: F821
     if rec is None or rec.get("archived"):
         raise ValueError(f"{key!r}: no LLM config {value['config']!r} (llm@v1 `configs()`)")
-    changed = [k for k in ("provider", "model", "base_url")
-               if k in value and value[k] != rec.get(k)]
+    live = _endpoint(rec)
+    changed = [k for k in _ENDPOINT if sent.get(k) != live.get(k)]
     if changed:
         raise ValueError(f"{key!r} points at the config {rec['id']!r}, so {changed[0]!r} here has "
                          "no effect — `llm.use_config(id, role)` switches it, or drop `config` "

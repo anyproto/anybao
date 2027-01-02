@@ -214,7 +214,7 @@ def _model(fn, *args, **kwargs):
         raise model_failed(f"{type(e).__name__}: {e}") from e
 
 
-def _ask(body, gate, tier, stats):
+def _ask(body, gate, model, stats):
     """(the model's raw items — [] when the judge says no, None when
     unparsable twice), model calls made. Raises model_failed, its `calls`
     the calls made up to and including the one that failed.
@@ -231,7 +231,7 @@ def _ask(body, gate, tier, stats):
                 return [], used
         for _attempt in range(2):
             reply = _model(llm.chat, [{"role": "user", "parts": [{"type": "text", "text": body}]}],
-                           system=EXTRACT_SYS, tier=tier, tools=[], max_tokens=MAX_TOKENS)
+                           system=EXTRACT_SYS, tools=[], max_tokens=MAX_TOKENS, **model)
             used += 1
             _count(stats, "asked")
             text = " ".join(p.get("text", "") for p in reply.get("parts") or []
@@ -272,7 +272,7 @@ def _grounded(body, items, stats):
     return out
 
 
-def extract(text, tier=TIER, gate=None, stats=None):
+def extract(text, model=None, gate=None, stats=None):
     """The commitments the writer of `text` makes, grounded → (items, calls).
 
     `items` is [{quote, due}] — each quote a verbatim substring of `text`
@@ -287,7 +287,7 @@ def extract(text, tier=TIER, gate=None, stats=None):
     """
     if gate is None:
         gate = bool(llm.judge_available())
-    items, used = _ask(text, gate, tier, stats)
+    items, used = _ask(text, gate, model or {"tier": TIER}, stats)
     if not items:
         return items, used
     return _grounded(text, items, stats), used
@@ -400,7 +400,7 @@ def main(args):
     if parsed is None:
         raise unconfigured("brain promises needs space, hub and datasets — set the brain up")
     space, hub, datasets = parsed
-    tier = kit.model_ref(args, TIER)
+    model = kit.model_args(args, TIER)
     excl = kit.exclusions(space, hub, datasets)          # fail closed
     block = kit.blocklist(space, hub, datasets)
     gate = bool(llm.judge_available())
@@ -432,7 +432,7 @@ def main(args):
                     body = kit.clean_body(row.get("body"), MESSAGE_CHARS)
                     if body:
                         try:
-                            items, used = extract(body, tier, gate, stats)
+                            items, used = extract(body, model, gate, stats)
                         except model_failed as e:
                             failures.append(e)
                             stats["providerFailed"] += 1

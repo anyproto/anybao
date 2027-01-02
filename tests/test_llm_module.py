@@ -9,6 +9,7 @@ syscall payload), the anthropic-version header, and the error path.
 
 import base64
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -938,8 +939,8 @@ def test_derive_changes_a_copy_and_keeps_the_default_of_the_role():
     mod = load(Rows(codegen=row, classify=ADHOC))
     assert mod["derive"]("default", model="m2", options=None) == {**ADHOC, "model": "m2"}
     assert row["options"] == {"top_p": 1}
-    # a dict has no role: what the role sets travels in it
-    assert mod["derive"]("classify", model="m2")["traits"] == {"thinking": "off"}
+    # what the role adds is the role's, never in the dict
+    assert mod["derive"]("classify", model="m2") == {**ADHOC, "model": "m2"}
     with pytest.raises(mod["ConfigError"], match="unknown field 'modle'"):
         mod["derive"]("default", modle="m2")
 
@@ -953,7 +954,13 @@ def test_derive_changes_a_copy_and_keeps_the_default_of_the_role():
     ({**ADHOC, "profile": "nope"}, "unknown profile"),
     ({**ADHOC, "options": [1]}, "options must be an object"),
     ({**ADHOC, "api_key": "x"}, "never holds a key"),
-    ({**ADHOC, "api_key_ref": FAKE_KEY}, "NAME of a credential"),
+    ({**ADHOC, "api_key_ref": "the key"}, "NAME of a credential"),
+    ({**ADHOC, "api_key_ref": FAKE_KEY}, "looks like a key"),
+    ({**ADHOC, "api_key_ref": f"llm.key.{FAKE_KEY}"}, "looks like a key"),
+    ({**ADHOC, "api_key_ref": f"llm.key.{'a1' * 16}"}, "looks like a key"),
+    ({**ADHOC, "options": {"a": [{FAKE_KEY: 1}]}}, "looks like a key"),
+    ({**ADHOC, "options": {"headers": {"x-api-key": "x"}}}, "never holds a key"),
+    ({**ADHOC, "base_url": "https://llm.example/v1?v=1&access_token=abc"}, "looks like a key"),
     ({**ADHOC, "options": {"extra": {"Authorization": "x"}}}, "never holds a key"),
     ({**ADHOC, "options": {"user": FAKE_KEY}}, "looks like a key"),
     ({**ADHOC, "base_url": "https://u:pw@llm.example/v1"}, "looks like a key"),
@@ -2027,7 +2034,9 @@ def test_judge_available_with_a_tier():
 # --- saved configs (ADR-040 §4, §6) -------------------------------------------
 
 class Store(Rows):
-    """`Rows` plus the config records, with the host's merge rules."""
+    """`Rows` plus the config records, with the host's merge rules and the
+    refusals of `llmconfig.set` (`set_ops`, runtime/src/llmconfig.rs).
+    """
 
     def __init__(self, records=(), **roles):
         super().__init__(**roles)
@@ -2042,6 +2051,13 @@ class Store(Rows):
             kind = payload.get("kind")
             return {"records": [r for r in self.records.values() if kind in (None, r["kind"])]}
         if name == "llmconfig.set":
+            old = self.records.get(payload["id"], {})
+            if old.get("kind") == "system":
+                raise EffectError("ConfigError: a built-in config and cannot change")
+            if payload["fields"].get("archived") and any(
+                    isinstance(v, dict) and v.get("config") == payload["id"]
+                    for v in self.rows.values()):
+                raise EffectError("ConfigError: in use by a role")
             self.writes.append(name)
             rec = self.records.setdefault(payload["id"], {"id": payload["id"], "kind": "user"})
             rec.update(payload["fields"])
@@ -2117,10 +2133,112 @@ def test_save_use_and_remove_a_config():
     assert host.records["x"]["archived"] is False and host.records["x"]["name"] == "x"
 
 
+def test_the_host_refusals_reach_the_caller():
+    host = Store([rec("sys", "m-sys"), rec("b", "m-b", kind="user")],
+                 codegen={**ADHOC, "config": "b"})
+    mod = load(host)
+    with pytest.raises(EffectError, match="in use by a role"):
+        mod["remove_config"]("b")
+    for write in (lambda: mod["remove_config"]("sys"), lambda: mod["save_config"]("sys", ADHOC)):
+        with pytest.raises(EffectError, match="built-in"):
+            write()
+    assert host.writes == [] and not host.records["b"].get("archived")
+
+
+def test_a_pointer_row_runs_on_its_copy_on_a_host_without_the_effects():
+    host = Store(codegen={**ADHOC, "model": "m-copy", "config": "a"})
+
+    def old_host(name, payload):
+        if name.startswith("llmconfig."):
+            raise EffectError(f"unknown_effect: no such effect: {name} — effects are host syscalls")
+        return host(name, payload)
+    load(old_host)["chat"](MSGS)
+    assert models(host) == ["m-copy"]
+
+
+def test_an_incomplete_record_never_runs_a_role():
+    row = {**ADHOC, "model": "m-copy", "config": "a"}
+    for broken in ({"provider": None}, {"base_url": None}, {"model": ""}):
+        host = Store([{**rec("a", "m-live"), **broken}], codegen=row)
+        mod = load(host)
+        mod["chat"](MSGS)
+        assert models(host) == ["m-copy"], broken
+        with pytest.raises(mod["ConfigError"]):
+            mod["use_config"]("a")
+        assert host.writes == []
+    # a broken companion moves no role either
+    host = Store([rec("m", "m1", pairs={"vision": "v"}), {"id": "v", "model": "m2"}], codegen=row)
+    mod = load(host)
+    with pytest.raises(mod["ConfigError"], match="config 'v'"):
+        mod["use_config"]("m")
+    assert host.writes == []
+
+
+def test_a_copy_by_id_keeps_what_belongs_to_the_config():
+    host = Store([rec("main", "m1", pairs={"vision": "eye"}, group="G", note="N", listed=False,
+                      pos=7), rec("eye", "m2")], codegen=ADHOC)
+    mod = load(host)
+    mod["save_config"]("copy", "main")
+    copy = host.records["copy"]
+    assert (copy["pairs"], copy["group"], copy["note"]) == ({"vision": "eye"}, "G", "N")
+    assert "listed" not in copy and "pos" not in copy
+    assert mod["use_config"]("copy")["vision"] == "eye"
+
+
+def test_a_replace_and_a_new_save_keep_no_old_field():
+    for archived in (False, True):
+        old = rec("x", "m-old", kind="user", pairs={"classify": "b"}, group="G", note="N",
+                  options={"top_p": 1}, traits={"vision": True}, archived=archived)
+        host = Store([old], codegen=ADHOC)
+        load(host)["save_config"]("x", ADHOC)
+        assert host.records["x"] == {**ADHOC, "id": "x", "kind": "user", "owner": "bao",
+                                     "archived": False, "name": "x" if archived else "X"}
+
+
+def test_the_role_default_is_the_roles_not_the_configs():
+    host = Store([rec("b", "m-b")], codegen=ADHOC, classify=ADHOC)
+    mod = load(host)
+    for ref in ("classify", mod["config"]("classify"), mod["derive"]("classify")):
+        assert "traits" not in mod["save_config"]("y", ref)
+    thinking = lambda **kw: mod["profile"](**kw)["traits"]["thinking"]  # noqa: E731
+    # a job names its role beside the endpoint: an id, a role or a dict
+    for ref in ("b", "default", ADHOC):
+        assert thinking(config=ref, tier="classify") == "off"
+        assert thinking(config=ref) != "off"
+    assert thinking(config="classify", tier="codegen") != "off"
+    assert thinking(tier="classify") == "off"
+    # the config's own trait wins over the role
+    assert thinking(config={**ADHOC, "traits": {"thinking": "on"}}, tier="classify") == "on"
+
+
+def test_a_role_cannot_take_the_name_of_a_config():
+    host = Store([rec("b", "m-b"), rec("my-qwen", "m-q", kind="user"),
+                  rec("old", "m-o", kind="user", archived=True)], codegen=ADHOC)
+    mod = load(host)
+    with pytest.raises(mod["ConfigError"], match="'my-qwen' is the id of a config"):
+        mod["use_config"]("b", role="my-qwen")
+    assert host.writes == []
+    mod["use_config"]("b", role="old")
+    mod["chat"](MSGS, config="my-qwen")
+    assert models(host) == ["m-q"]
+
+
+def test_host_and_guest_refuse_the_same_key_material():
+    src = (Path(__file__).resolve().parents[1] / "runtime/src/llmconfig.rs").read_text()
+    mod = load(Rows())
+    for name in ("KEY_REF", "KEY_NAME", "KEY_TEXT", "KEY_RUN"):
+        decl = re.search(rf"const {name}: &str = (.*?);\n", src, re.S).group(1)
+        assert "".join(re.findall(r'r"([^"]*)"', decl)) == mod[f"_{name}"].pattern, name
+
+
 def test_save_refuses_a_role_name_and_a_bad_config_and_writes_nothing():
     host = Store(codegen=ADHOC)
     mod = load(host)
-    for bad_id in ("default", "judge", "codegen"):
+    for kw in ({"name": FAKE_KEY}, {"name": "a1" * 20}, {"owner": FAKE_KEY}):
+        with pytest.raises(mod["ConfigError"], match="looks like a key") as e:
+            mod["save_config"]("x", ADHOC, **kw)
+        assert FAKE_KEY not in str(e.value)
+    for bad_id in ("default", "judge", "codegen", "classify", "vision"):
         with pytest.raises(mod["ConfigError"], match="name of a role"):
             mod["save_config"](bad_id, ADHOC)
     with pytest.raises(mod["ConfigError"], match="never holds a key"):

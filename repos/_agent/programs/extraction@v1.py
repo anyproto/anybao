@@ -49,7 +49,7 @@ def _save_state(c, space, brain, last_seq):
                     {"lastSeq": last_seq})
 
 
-def extract_candidates(turns, tier):
+def extract_candidates(turns, model):
     """(candidates, rejected). Some items broken: the good ones are kept
     and the rest counted. Nothing usable: `json_values` raises, so the
     cursor stays and the batch runs again (ADR-005 §1.8).
@@ -63,7 +63,7 @@ def extract_candidates(turns, tier):
     reply = llm.chat(
         [{"role": "user",
           "parts": [{"type": "text", "text": "\n\n".join(lines)}]}],
-        system=_SYSTEM, tier=tier, tools=[])
+        system=_SYSTEM, tools=[], **model)
     text = " ".join(p["text"] for p in reply["parts"] if p["type"] == "text")
     return llm.json_values(text, use("schemas@v1").extraction_item)  # noqa: F821
 
@@ -116,7 +116,11 @@ def main(args):
     rec = use("recall@v1").recall(c, space)  # noqa: F821 - guest global
     max_seq = max(t["seq"] for t in turns)
     saved = deduped = skipped = errors = 0
-    candidates, rejected = extract_candidates(turns, args.get("llm") or args.get("tier") or TIER)
+    # the role keeps its defaults on any endpoint (ADR-040 §7)
+    model = {"tier": args.get("tier") or TIER}
+    if args.get("llm"):
+        model["config"] = args["llm"]
+    candidates, rejected = extract_candidates(turns, model)
     for raw in candidates:
         candidate = normalize(raw, max_seq, chat)
         if candidate is None:

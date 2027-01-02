@@ -370,6 +370,18 @@ def test_no_consent_no_draft_and_the_card_says_why():
     assert list(s.triggers()) == ["brain-draft-m1"]
 
 
+def test_the_model_of_the_heartbeat_reaches_the_draft_it_arms():
+    for ref in ("my-writer", {"provider": "openai-compat", "model": "m", "base_url": "http://l:1"}):
+        s = brain()
+        mail(s, "m1")
+        kernel(s).main(args(s, llm=ref))
+        assert s.triggers()["brain-draft-m1"]["args"]["llm"] == ref
+    s = brain()
+    mail(s, "m1")
+    run(s)
+    assert "llm" not in s.triggers()["brain-draft-m1"]["args"]
+
+
 def test_the_draft_budget_caps_a_run_and_a_later_run_arms_the_rest():
     s = brain()
     for i in range(5):

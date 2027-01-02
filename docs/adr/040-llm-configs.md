@@ -50,7 +50,13 @@ most 64 characters.
   `api_key_ref`, `backend`, `profile`, `traits`, `options`, `stream`,
   `timeout`.
 - A record never holds key material. The key is a credential row
-  (ADR-021); the record names its ref.
+  (ADR-021); the record names its ref. Two things count as key material:
+  text with the shape of a key in any string or field name (a known key
+  prefix, a JWT, a bearer value, a user or a key parameter in a URL), and
+  a field named like a key at any depth. In the id, `name`, `owner` and
+  `api_key_ref` a run of 32 letters and digits counts too. The host
+  refuses such a write (§5) and `llm@v1` refuses it before any call (§6),
+  by the same patterns; no message quotes the value.
 - Delete is `archived: true` (`deleteBy: none`, so no id burns). Readers
   skip an archived record. A later save under the same id writes
   `archived: false`.
@@ -124,18 +130,30 @@ A **role** is a job that needs a model. It is a row `llm.tier.<role>` of
 - The reader follows `config` to the live record, so an edit of the
   record reaches every role that points to it. The copy (every endpoint
   field the record holds; `api_key_ref: null` for a keyless one) answers
-  when the record is missing or archived: a dangling pointer never stops
-  a chat turn. A runtime that does not know `config` reads the copy.
+  when the record is missing, archived or incomplete (no known `provider`,
+  no `model` or no `base_url`): a broken pointer never stops a chat turn.
+  A runtime that does not know `config` or the effects of §5 uses the copy.
+- An edit of the copy beside `config` would change nothing, so
+  `config@v1.set` refuses a value whose endpoint fields differ from the
+  record's. `null` equals absent, and a slash at the end of `base_url`
+  does not count. The stored row written back as it is passes.
 - A row without `config` is a complete endpoint and is used as it is
   (ADR-005 §1.1).
 - `default` is an alias of `codegen`. The default config is the one
   `llm.tier.codegen` points to; there is no second marker.
 - **Use as default** writes three rows in one `modify`: `codegen` → the
   config, `classify` → `pairs.classify` or the config, `vision` →
-  `pairs.vision` or the config. Any other role is one row.
+  `pairs.vision` or the config. Any other role is one row. Each config
+  it points at must be complete.
 - The `thinking: off` default of `classify` (ADR-005 §1.3) belongs to the
-  role and applies to a pointer too. One config can therefore serve chat
-  with reasoning and background jobs without it.
+  role and applies to a pointer too. It is never part of a config: no
+  resolved, derived or saved config holds it. One config can therefore
+  serve chat with reasoning and background jobs without it.
+- Roles and config ids share one namespace (§6), and a name has one
+  meaning. `default`, `codegen`, `classify`, `vision`, `judge` and the
+  role of any live `llm.tier.<role>` row are refused as the id of a saved
+  config. `use_config` refuses a role name that is the id of a live
+  config.
 - `judge` takes no pointer: it is another wire (ADR-030).
 
 **Seed.** The role rows of `config_defaults.json` are pointers at catalog
@@ -164,8 +182,9 @@ boot and then runs hourly.
 - A read returns the fields of §1 and no other. Whole numbers come back
   as integers.
 - `llmconfig.set` refuses with `ConfigError`: a malformed id, a `system`
-  record or catalog id, a field outside §1, an `api_key_ref` that is not
-  a ref, and `archived: true` while a role row points to the id.
+  record or catalog id, a field outside §1, key material (§1), an
+  `api_key_ref` that is not a ref, and `archived: true` while a role row
+  points to the id.
 
 ### 6. `llm@v1`
 
@@ -175,11 +194,12 @@ up as a role row first, then as a config id.
 
 | call | does |
 |---|---|
-| `chat(…, config=ref)`, `read(…, config=ref)`, `profile(ref)` | run on the ref; `tier=` is an alias that takes any ref |
+| `chat(…, config=ref)`, `read(…, config=ref)`, `profile(ref)` | run on the ref; `tier=` alone is an alias that takes any ref |
+| the same with `config=ref` and `tier="<role>"` | `config` names the endpoint, `tier` the role whose default traits (§4) apply; a trait of the config wins |
 | `config(ref="default")` | the resolved endpoint as a dict, with `id`, `name`, `kind`, `pairs` when it has them; a key appears as its ref only |
 | `configs(kind=None)` | `[{id, name, kind, group, provider, model}]` in list order, without archived records |
 | `derive(ref="default", **changes)` | a new dict: the endpoint with `changes` over it; `None` drops a field; saves nothing |
-| `save_config(id, config, name=None, owner="bao")` | creates or replaces a user record |
+| `save_config(id, config, name=None, owner="bao")` | creates or replaces a user record; `config` is a ref, and a string also gives its `pairs`, `group` and `note`. A replace keeps the old `name` and no other old field; a save over an archived record keeps none |
 | `remove_config(id)` | archives a user record that no role points to |
 | `use_config(id, role="default")` | points a role at a config (§4) |
 
@@ -197,6 +217,11 @@ A program takes its model from `args.llm`, a config ref, and from
 `args.tier` when `llm` is absent. A trigger record therefore selects a
 model with `args: {"llm": "<id or role>"}` or with an inline dict. The
 chat loop, `subagent@v1` and the background jobs follow this rule.
+
+A background job has a role of its own (`classify`). It passes `args.llm`
+as `config=` and its role (`args.tier`, or its own) as `tier=` (§6), so it
+runs without reasoning on any endpoint, and chat on the same config keeps
+its reasoning.
 
 Bao may create, change and switch configs on its own, the authority
 `config.set` gives it over role rows.

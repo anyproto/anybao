@@ -23,10 +23,10 @@ _LN_SYSTEM = ("Combine these period summaries into one 2-4 sentence summary "
               "No preamble.")
 
 
-def _summarize(text, system, tier):
+def _summarize(text, system, model):
     reply = use("llm@v1").chat(  # noqa: F821 - guest global
         [{"role": "user", "parts": [{"type": "text", "text": text}]}],
-        system=system, tier=tier, tools=[])
+        system=system, tools=[], **model)
     return " ".join(p["text"] for p in reply["parts"]
                     if p["type"] == "text").strip()
 
@@ -56,14 +56,14 @@ def _batches(items, size):
     return [items[i:i + size] for i in range(0, len(items) - size + 1, size)]
 
 
-def rollup_l1(c, space, chat, log, batch, tier):
+def rollup_l1(c, space, chat, log, batch, model):
     covered = _covered(c, space, log, 1)
     turns = c.query(space, log, "agent_turns",
                     filter={"seq": {"$gt": covered}}, sort=["seq"])
     out = []
     for group in _batches(turns, batch):
         summary = _summarize("\n\n".join(_turn_text(t) for t in group),
-                             _L1_SYSTEM, tier)
+                             _L1_SYSTEM, model)
         # the chunk period is the turns' createdAt instants, verbatim
         # (ADR-019 §2) — ordered through ts_s, never compared raw
         stamps = sorted((t.get("createdAt") for t in group),
@@ -73,7 +73,7 @@ def rollup_l1(c, space, chat, log, batch, tier):
     return out
 
 
-def rollup_ln(c, space, chat, log, level, batch, tier):
+def rollup_ln(c, space, chat, log, level, batch, model):
     covered = _covered(c, space, log, level)
     children = c.query(space, log, "agent_chunks",
                        filter={"level": level - 1, "seq": {"$gt": covered}},
@@ -82,7 +82,7 @@ def rollup_ln(c, space, chat, log, level, batch, tier):
     for group in _batches(children, batch):
         summary = _summarize(
             "\n".join("- " + (c2.get("summary") or "") for c2 in group),
-            _LN_SYSTEM, tier)
+            _LN_SYSTEM, model)
         period = (min((c2.get("periodStart") for c2 in group),
                       key=lambda v: ts_s(v) or 0),  # noqa: F821
                   max((c2.get("periodEnd") for c2 in group),
@@ -94,14 +94,17 @@ def rollup_ln(c, space, chat, log, level, batch, tier):
 def main(args):
     space, chat = args["space"], args["chatId"]
     batch = args.get("batch", BATCH)
-    tier = args.get("llm") or args.get("tier") or TIER
+    # the role keeps its defaults on any endpoint (ADR-040 §7)
+    model = {"tier": args.get("tier") or TIER}
+    if args.get("llm"):
+        model["config"] = args["llm"]
     c = use("any@v1")  # noqa: F821 - guest global
     # turns/chunks live on the chat's log child (ADR-017); create_chunk
     # resolves it itself, reads query it directly
     log = c.chat_log(space, chat)["objectId"]
-    created = rollup_l1(c, space, chat, log, batch, tier)
+    created = rollup_l1(c, space, chat, log, batch, model)
     for level in range(2, args.get("maxLevel", MAX_LEVEL) + 1):
-        created += rollup_ln(c, space, chat, log, level, batch, tier)
+        created += rollup_ln(c, space, chat, log, level, batch, model)
     return {"created": len(created),
             "byLevel": {c2["level"]: sum(1 for x in created if x["level"] == c2["level"])
                         for c2 in created}}

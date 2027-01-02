@@ -27,9 +27,9 @@ class FakeSpace:
         self.created = []
         self.llm_calls = []
 
-    def chat(self, messages, system="", tier="codegen", tools=None):
+    def chat(self, messages, system="", tier="codegen", tools=None, config=None):
         self.llm_calls.append({"messages": messages, "system": system,
-                               "tier": tier, "tools": tools})
+                               "tier": tier, "tools": tools, "config": config})
         return {"parts": [{"type": "text", "text": f"S{len(self.llm_calls)}"}],
                 "stop": "done", "usage": {"in": 1, "out": 1}}
 
@@ -130,12 +130,13 @@ def test_l2_summarizes_child_summaries_only():
     assert "- c1" in prompt and "user:" not in prompt
 
 
-def test_args_llm_is_the_model_and_wins_over_tier():
+def test_args_llm_is_the_endpoint_and_the_job_keeps_its_role():
     inline = {"provider": "anthropic", "model": "m", "base_url": "https://x", "api_key_ref": None}
     for ref in ("my-cheap", inline):
         fake = FakeSpace(turns=[turn(i) for i in range(1, 7)])
-        run_main(fake, {**ARGS, "batch": 3, "llm": ref, "tier": "other"})
-        assert fake.llm_calls and all(c["tier"] == ref for c in fake.llm_calls)
+        run_main(fake, {**ARGS, "batch": 3, "llm": ref})
+        assert fake.llm_calls and all(
+            (c["config"], c["tier"]) == (ref, "classify") for c in fake.llm_calls)
 
 
 def test_custom_batch_and_tier_flow_through():

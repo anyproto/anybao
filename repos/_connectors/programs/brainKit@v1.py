@@ -393,6 +393,15 @@ def model_ref(args, default):
     return args.get("llm") or args.get("tier") or default
 
 
+def model_args(args, tier):
+    """The same as `llm.chat` keywords: `tier` names the role of the job, so
+    its defaults hold on the endpoint `args.llm` names (ADR-040 §7).
+    """
+    args = args or {}
+    llm = {"config": args["llm"]} if args.get("llm") else {}
+    return {"tier": args.get("tier") or tier, **llm}
+
+
 # the six groups a person's facts are shown in, by kind prefix
 FACT_GROUPS = (("tastes", "taste."), ("views", "view."), ("preferences", "preference."),
                ("personal", "personal."), ("work", "work."), ("history", "history."))

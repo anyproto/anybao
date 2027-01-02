@@ -3,8 +3,10 @@
 //! are `serve.rs`, the effects `broker.rs`.
 
 use crate::config::{llm_catalog, valid_llm_config_id, LLM_ENDPOINT_FIELDS, LLM_META_FIELDS};
+use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 pub const ROLE_PREFIX: &str = "llm.tier.";
 const SYSTEM: &str = "system";
@@ -62,14 +64,58 @@ pub fn find(stored: &[Value], id: &str) -> Option<Value> {
     merged(stored).into_iter().find(|r| r["id"] == id)
 }
 
+/// What key material looks like (ADR-040 §1). `llm@v1` holds the same
+/// patterns under the same names (a test keeps them equal); this check
+/// is the one a direct effect call cannot pass by.
 /// `<namespace>.key.<name>`: the NAME of a credential (ADR-021).
-fn is_key_ref(v: &str) -> bool {
-    v.split_once(".key.").is_some_and(|(ns, name)| {
-        ns.starts_with(|c: char| c.is_ascii_lowercase())
-            && !name.is_empty()
-            && v.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
-    })
+const KEY_REF: &str = r"[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*\.key\.[A-Za-z0-9_.-]+";
+const KEY_NAME: &str = concat!(
+    r"(api[_-]?key|authorization|secret|password|passwd|credential|bearer",
+    r"|(access|auth|refresh|session)[_-]?token)s?$|^token$",
+);
+const KEY_TEXT: &str = concat!(
+    r"\b(sk|rk|pk|tgp)[-_][A-Za-z0-9_-]{12,}|\b(gsk|xai|pplx)[-_][A-Za-z0-9]{20,}",
+    r"|\b(hf|fw|r8|ghp)_[A-Za-z0-9]{16,}|\b(nvapi|csk|glpat)-[A-Za-z0-9_-]{16,}",
+    r"|\bAIza[A-Za-z0-9_-]{20,}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+",
+    r"|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|//[^/@\s]+@",
+    r"|[?&;#][^=&;#\s]*(key|token|secret|password|auth|authorization|sig|signature)=",
+);
+/// A long run of letters and digits: no name, in the fields that are names.
+const KEY_RUN: &str = r"[A-Za-z0-9]{32,}";
+
+static KEY_REF_RE: LazyLock<Regex> = LazyLock::new(|| regex(&format!("^(?:{KEY_REF})$")));
+static KEY_NAME_RE: LazyLock<Regex> = LazyLock::new(|| regex(&format!("(?i){KEY_NAME}")));
+static KEY_TEXT_RE: LazyLock<Regex> = LazyLock::new(|| regex(&format!("(?i){KEY_TEXT}")));
+static KEY_RUN_RE: LazyLock<Regex> = LazyLock::new(|| regex(KEY_RUN));
+
+fn regex(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("a constant pattern")
+}
+
+/// Does any string or field name of `v` look like key material?
+fn holds_key(v: &Value) -> bool {
+    match v {
+        Value::String(s) => KEY_TEXT_RE.is_match(s),
+        Value::Array(a) => a.iter().any(holds_key),
+        Value::Object(o) => o
+            .iter()
+            .any(|(k, v)| KEY_NAME_RE.is_match(k) || KEY_TEXT_RE.is_match(k) || holds_key(v)),
+        _ => false,
+    }
+}
+
+/// The same for the whole write: the id, and the fields that are names,
+/// take no long run of letters and digits either.
+fn writes_key(id: &str, fields: &Map<String, Value>) -> bool {
+    let names = ["name", "owner", "api_key_ref"]
+        .iter()
+        .filter_map(|f| fields.get(*f)?.as_str())
+        .chain([id]);
+    KEY_TEXT_RE.is_match(id)
+        || names.into_iter().any(|n| KEY_RUN_RE.is_match(n))
+        || fields
+            .iter()
+            .any(|(k, v)| KEY_TEXT_RE.is_match(k) || holds_key(v))
 }
 
 /// The ops of one `llmconfig.set`, or why it is refused (ADR-040 §5).
@@ -81,6 +127,13 @@ pub fn set_ops(
     roles: &[String],
     now: &str,
 ) -> Result<Vec<Value>, String> {
+    if writes_key(id, fields) {
+        return Err(
+            "the config holds text that looks like a key; name the key in `api_key_ref`, \
+             the user enters it in Settings → Credentials"
+                .into(),
+        );
+    }
     if !valid_llm_config_id(id) {
         return Err(format!(
             "{id:?} is no config id: [a-z][a-z0-9_.-]*, at most 64 characters"
@@ -96,7 +149,8 @@ pub fn set_ops(
         if !known(k) || STAMPED.contains(&k.as_str()) {
             return Err(format!("{k:?} is no field a config can set"));
         }
-        if k == "api_key_ref" && !v.is_null() && !v.as_str().is_some_and(is_key_ref) {
+        if k == "api_key_ref" && !v.is_null() && !v.as_str().is_some_and(|r| KEY_REF_RE.is_match(r))
+        {
             return Err(
                 "api_key_ref is the name of a credential (`llm.key.<name>`), \
                         never the key itself"
@@ -309,6 +363,47 @@ mod tests {
             json!({"api_key_ref": 7}),
         ] {
             assert!(set("a", bad.clone(), None, &[]).is_err(), "{bad}");
+        }
+        // key material anywhere, and no message quotes it
+        let key = format!("sk-ant-api03-{}", "0".repeat(20));
+        for held in [
+            json!({"api_key_ref": key}),
+            json!({"api_key_ref": format!("llm.key.{key}")}),
+            json!({"api_key_ref": format!("llm.key.{}", "a1".repeat(16))}),
+            json!({"name": key}),
+            json!({"name": "a1".repeat(20)}),
+            json!({"owner": key}),
+            json!({"note": format!("use {key}")}),
+            json!({"note": format!("xai-{}", "a1".repeat(12))}),
+            json!({"note": "Authorization is Bearer abcdef0123456789"}),
+            json!({"model": key}),
+            json!({"options": {"api_key": "x"}}),
+            json!({"options": {"extra": [{"Authorization": "x"}]}}),
+            json!({"options": {"headers": {"x-api-key": "x"}}}),
+            json!({"options": {"user": key}}),
+            json!({"options": {&key: 1}}),
+            json!({"traits": {"deep": {"client_secret": "x"}}}),
+            json!({"base_url": "https://u:pw@h/v1"}),
+            json!({"base_url": "https://h/v1?key=abc"}),
+            json!({"base_url": "https://h/v1?v=1&access_token=abc"}),
+            json!({&key: 1}),
+        ] {
+            let err = set("a", held.clone(), None, &[]).unwrap_err();
+            assert!(err.contains("looks like a key"), "{held}: {err}");
+            assert!(!err.contains("000000") && !err.contains("a1a1"), "{err}");
+        }
+        assert!(!set(&key, json!({}), None, &[]).unwrap_err().contains(&key));
+        // what a config does hold
+        let fine = json!({"name": "My Qwen 3 (32B)", "group": "xai-grok-4-fast-reasoning",
+            "note": "needs bearer authentication; see pplx-embed-context-v1-4b", "api_key_ref": "llm.key.my-proxy",
+            "model": "ft:gpt-6-sol:org::a1B2c3", "options": {"max_tokens": 10,
+            "prompt_cache_key": "k", "stop_token_ids": [1]},
+            "base_url": "https://h/client/v4/accounts/0123456789abcdef0123456789abcdef/v1?api-version=2"});
+        assert!(set("a", fine, None, &[]).is_ok());
+        for entry in llm_catalog() {
+            let mut fields = entry.as_object().unwrap().clone();
+            let id = fields.remove("id").unwrap();
+            assert!(!writes_key(id.as_str().unwrap(), &fields), "{id}");
         }
         let err = set("a", json!({"api_key_ref": "sk-0000"}), None, &[]).unwrap_err();
         assert!(!err.contains("sk-0000"));

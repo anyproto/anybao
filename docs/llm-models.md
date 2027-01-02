@@ -30,9 +30,9 @@ same endpoint fields:
 The contract is ADR-040.
 
 - **Shipped configs** (`kind: system`) come from
-  `runtime/src/llm_catalog.json`. The runtime writes them on a serve
-  start. **User configs** (`kind: user`) come from Settings or from
-  `llm.save_config`.
+  `runtime/src/llm_catalog.json`. The active device writes them once
+  the space is in sync. **User configs** (`kind: user`) come from
+  Settings or from `llm.save_config`.
 - A **role** is a job that needs a model: `codegen` (chat, alias
   `default`), `classify`, `vision`, or any name a program defines. Its
   row points at a config and holds a copy of the endpoint:
@@ -43,7 +43,8 @@ The contract is ADR-040.
   write. The last two take the `pairs` of the config, or the config
   itself. `llm.use_config(id, role="…")` sets one role.
 - A program or a trigger takes its model from `args.llm`: a role, a
-  config id or an inline dict.
+  config id or an inline dict. `chat(config=ref, tier="classify")` runs
+  on `ref` with the defaults of the role, so without reasoning.
 
 ```python
 llm = use("llm@v1")
