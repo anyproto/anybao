@@ -1,0 +1,375 @@
+{
+  "version": 1,
+  "configs": [
+    {
+      "id": "openrouter.glm-5.3-prime",
+      "name": "GLM 5.3 Prime",
+      "group": "OpenRouter",
+      "provider": "openai-compat",
+      "model": "z-ai/glm-5.3-prime",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_ref": "llm.key.openrouter",
+      "listed": true,
+      "pos": 100,
+      "note": "Images go through GLM 5.3 FlashX on the same key.",
+      "pairs": {
+        "vision": "openrouter.glm-5.3-flashx"
+      }
+    },
+    {
+      "id": "openrouter.glm-5.3-flashx",
+      "name": "GLM 5.3 FlashX",
+      "group": "OpenRouter",
+      "provider": "openai-compat",
+      "model": "z-ai/glm-5.3-flashx",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_ref": "llm.key.openrouter",
+      "listed": true,
+      "pos": 101
+    },
+    {
+      "id": "openrouter.qwen3.8-max-prime",
+      "name": "Qwen 3.8 Max Prime",
+      "group": "OpenRouter",
+      "provider": "openai-compat",
+      "model": "qwen/qwen3.8-max-prime",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_ref": "llm.key.openrouter",
+      "listed": true,
+      "pos": 102
+    },
+    {
+      "id": "openrouter.qwen3.8-max-0902",
+      "name": "Qwen 3.8 Max (0902)",
+      "group": "OpenRouter",
+      "provider": "openai-compat",
+      "model": "qwen/qwen3.8-max-0902",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_ref": "llm.key.openrouter",
+      "listed": true,
+      "pos": 103
+    },
+    {
+      "id": "openrouter.kimi-k3",
+      "name": "Kimi K3",
+      "group": "OpenRouter",
+      "provider": "openai-compat",
+      "model": "moonshotai/kimi-k3",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_ref": "llm.key.openrouter",
+      "listed": true,
+      "pos": 104
+    },
+    {
+      "id": "openrouter.glm-5.3",
+      "name": "GLM 5.3",
+      "group": "OpenRouter",
+      "provider": "openai-compat",
+      "model": "z-ai/glm-5.3",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_ref": "llm.key.openrouter",
+      "listed": false,
+      "pos": 105,
+      "note": "Images go through GLM-5V on the same key.",
+      "pairs": {
+        "vision": "openrouter.glm-5.3.vision"
+      }
+    },
+    {
+      "id": "openrouter.glm-5.3.vision",
+      "name": "GLM 5V Turbo",
+      "group": "OpenRouter",
+      "provider": "openai-compat",
+      "model": "z-ai/glm-5v-turbo",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_ref": "llm.key.openrouter",
+      "listed": false,
+      "pos": 106
+    },
+    {
+      "id": "openrouter.qwen3.8-max",
+      "name": "Qwen 3.8 Max",
+      "group": "OpenRouter",
+      "provider": "openai-compat",
+      "model": "qwen/qwen3.8-max",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_ref": "llm.key.openrouter",
+      "listed": false,
+      "pos": 107
+    },
+    {
+      "id": "gemini.3.8-flash",
+      "name": "Gemini 3.8 Flash",
+      "group": "Gemini",
+      "provider": "openai-compat",
+      "model": "gemini-3.8-flash",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "api_key_ref": "google.key.gemini",
+      "listed": true,
+      "pos": 200
+    },
+    {
+      "id": "gemini.4-argon",
+      "name": "Gemini 4 Argon",
+      "group": "Gemini",
+      "provider": "openai-compat",
+      "model": "gemini-4-argon",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "api_key_ref": "google.key.gemini",
+      "listed": true,
+      "pos": 201,
+      "pairs": {
+        "classify": "gemini.3.8-flash"
+      }
+    },
+    {
+      "id": "gemini.3.7-flash",
+      "name": "Gemini 3.7 Flash",
+      "group": "Gemini",
+      "provider": "openai-compat",
+      "model": "gemini-3.7-flash",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "api_key_ref": "google.key.gemini",
+      "listed": false,
+      "pos": 202
+    },
+    {
+      "id": "openai.gpt-6-sol",
+      "name": "GPT-6 Sol",
+      "group": "OpenAI",
+      "provider": "openai-compat",
+      "model": "gpt-6-sol",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_ref": "llm.key.openai",
+      "options": {
+        "reasoning_effort": "none"
+      },
+      "listed": true,
+      "pos": 300,
+      "pairs": {
+        "classify": "openai.gpt-6-luna"
+      }
+    },
+    {
+      "id": "openai.gpt-6-luna",
+      "name": "GPT-6 Luna",
+      "group": "OpenAI",
+      "provider": "openai-compat",
+      "model": "gpt-6-luna",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_ref": "llm.key.openai",
+      "options": {
+        "reasoning_effort": "none"
+      },
+      "listed": true,
+      "pos": 301
+    },
+    {
+      "id": "openai.gpt-5.6-terra",
+      "name": "GPT-5.6 Terra",
+      "group": "OpenAI",
+      "provider": "openai-compat",
+      "model": "gpt-5.6-terra",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_ref": "llm.key.openai",
+      "options": {
+        "reasoning_effort": "none"
+      },
+      "listed": false,
+      "pos": 302,
+      "pairs": {
+        "classify": "openai.gpt-5.6-terra.classify"
+      }
+    },
+    {
+      "id": "openai.gpt-5.6-terra.classify",
+      "name": "GPT-5.6 Luna",
+      "group": "OpenAI",
+      "provider": "openai-compat",
+      "model": "gpt-5.6-luna",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_ref": "llm.key.openai",
+      "options": {
+        "reasoning_effort": "none"
+      },
+      "listed": false,
+      "pos": 303
+    },
+    {
+      "id": "openai.gpt-5.6-sol",
+      "name": "GPT-5.6 Sol",
+      "group": "OpenAI",
+      "provider": "openai-compat",
+      "model": "gpt-5.6-sol",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_ref": "llm.key.openai",
+      "options": {
+        "reasoning_effort": "none"
+      },
+      "listed": false,
+      "pos": 304,
+      "pairs": {
+        "classify": "openai.gpt-5.6-sol.classify"
+      }
+    },
+    {
+      "id": "openai.gpt-5.6-sol.classify",
+      "name": "GPT-5.6 Luna",
+      "group": "OpenAI",
+      "provider": "openai-compat",
+      "model": "gpt-5.6-luna",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_ref": "llm.key.openai",
+      "options": {
+        "reasoning_effort": "none"
+      },
+      "listed": false,
+      "pos": 305
+    },
+    {
+      "id": "claude.sonnet-5-6",
+      "name": "Claude Sonnet 5.6",
+      "group": "Claude",
+      "provider": "anthropic",
+      "model": "claude-sonnet-5-6",
+      "base_url": "https://api.anthropic.com",
+      "api_key_ref": "llm.key.anthropic",
+      "listed": true,
+      "pos": 400,
+      "pairs": {
+        "classify": "claude.haiku-5-5"
+      }
+    },
+    {
+      "id": "claude.opus-5-6",
+      "name": "Claude Opus 5.6",
+      "group": "Claude",
+      "provider": "anthropic",
+      "model": "claude-opus-5-6",
+      "base_url": "https://api.anthropic.com",
+      "api_key_ref": "llm.key.anthropic",
+      "listed": true,
+      "pos": 401,
+      "pairs": {
+        "classify": "claude.haiku-5-5"
+      }
+    },
+    {
+      "id": "claude.haiku-5-5",
+      "name": "Claude Haiku 5.5",
+      "group": "Claude",
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "base_url": "https://api.anthropic.com",
+      "api_key_ref": "llm.key.anthropic",
+      "listed": true,
+      "pos": 402
+    },
+    {
+      "id": "claude.fable-5-2",
+      "name": "Claude Fable 5.2",
+      "group": "Claude",
+      "provider": "anthropic",
+      "model": "claude-fable-5-2",
+      "base_url": "https://api.anthropic.com",
+      "api_key_ref": "llm.key.anthropic",
+      "listed": true,
+      "pos": 403,
+      "pairs": {
+        "classify": "claude.haiku-5-5"
+      }
+    },
+    {
+      "id": "claude.sonnet-5-5",
+      "name": "Claude Sonnet 5.5",
+      "group": "Claude",
+      "provider": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "base_url": "https://api.anthropic.com",
+      "api_key_ref": "llm.key.anthropic",
+      "listed": false,
+      "pos": 404,
+      "pairs": {
+        "classify": "claude.haiku-5-5"
+      }
+    },
+    {
+      "id": "claude.opus-5-5",
+      "name": "Claude Opus 5.5",
+      "group": "Claude",
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "base_url": "https://api.anthropic.com",
+      "api_key_ref": "llm.key.anthropic",
+      "listed": false,
+      "pos": 405,
+      "pairs": {
+        "classify": "claude.haiku-5-5"
+      }
+    },
+    {
+      "id": "claude.fable-5-1",
+      "name": "Claude Fable 5.1",
+      "group": "Claude",
+      "provider": "anthropic",
+      "model": "claude-fable-5-1",
+      "base_url": "https://api.anthropic.com",
+      "api_key_ref": "llm.key.anthropic",
+      "listed": false,
+      "pos": 406,
+      "pairs": {
+        "classify": "claude.haiku-5-5"
+      }
+    },
+    {
+      "id": "claude.sonnet-5",
+      "name": "Claude Sonnet 5",
+      "group": "Claude",
+      "provider": "anthropic",
+      "model": "claude-sonnet-5",
+      "base_url": "https://api.anthropic.com",
+      "api_key_ref": "llm.key.anthropic",
+      "listed": false,
+      "pos": 407,
+      "pairs": {
+        "classify": "claude.sonnet-5.classify"
+      }
+    },
+    {
+      "id": "claude.sonnet-5.classify",
+      "name": "Claude Haiku 4.5",
+      "group": "Claude",
+      "provider": "anthropic",
+      "model": "claude-haiku-4-5-20251001",
+      "base_url": "https://api.anthropic.com",
+      "api_key_ref": "llm.key.anthropic",
+      "listed": false,
+      "pos": 408
+    },
+    {
+      "id": "claude.opus-5",
+      "name": "Claude Opus 5",
+      "group": "Claude",
+      "provider": "anthropic",
+      "model": "claude-opus-5",
+      "base_url": "https://api.anthropic.com",
+      "api_key_ref": "llm.key.anthropic",
+      "listed": false,
+      "pos": 409,
+      "pairs": {
+        "classify": "claude.opus-5.classify"
+      }
+    },
+    {
+      "id": "claude.opus-5.classify",
+      "name": "Claude Haiku 4.5",
+      "group": "Claude",
+      "provider": "anthropic",
+      "model": "claude-haiku-4-5-20251001",
+      "base_url": "https://api.anthropic.com",
+      "api_key_ref": "llm.key.anthropic",
+      "listed": false,
+      "pos": 410
+    }
+  ]
+}

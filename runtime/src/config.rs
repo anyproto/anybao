@@ -498,6 +498,64 @@ pub fn config_defaults() -> BTreeMap<String, Value> {
     serde_json::from_str(CONFIG_DEFAULTS).expect("config_defaults.json is valid JSON")
 }
 
+/// The shipped LLM configs (ADR-040 §3): `{version, configs: [record]}`,
+/// embedded at build. Serve writes them as `kind: system` records of the
+/// `llm_configs` dataset; a run without a store reads them directly.
+pub const LLM_CATALOG: &str = include_str!("llm_catalog.json");
+
+/// The endpoint fields of a config (ADR-040 §1): what a role row copies.
+pub const LLM_ENDPOINT_FIELDS: [&str; 10] = [
+    "provider",
+    "model",
+    "base_url",
+    "api_key_ref",
+    "backend",
+    "profile",
+    "traits",
+    "options",
+    "stream",
+    "timeout",
+];
+
+/// The other fields of a config record (ADR-040 §1).
+pub const LLM_META_FIELDS: [&str; 11] = [
+    "name",
+    "kind",
+    "owner",
+    "group",
+    "pairs",
+    "listed",
+    "pos",
+    "note",
+    "archived",
+    "catalogVersion",
+    "updatedAt",
+];
+
+/// The catalog as full records in file order: `kind` and
+/// `catalogVersion` stamped, as the store holds them.
+pub fn llm_catalog() -> Vec<Value> {
+    let mut file: Value = serde_json::from_str(LLM_CATALOG).expect("llm_catalog.json is valid");
+    let version = file["version"].clone();
+    let Value::Array(mut configs) = file["configs"].take() else {
+        panic!("llm_catalog.json has no configs array");
+    };
+    for c in &mut configs {
+        c["kind"] = Value::from("system");
+        c["catalogVersion"] = version.clone();
+    }
+    configs
+}
+
+/// A config id (ADR-040 §1): `[a-z][a-z0-9_.-]*`, at most 64 characters.
+pub fn valid_llm_config_id(id: &str) -> bool {
+    id.len() <= 64
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_.-".contains(c))
+}
+
 /// Secret refs with env seeding + device-local persistence: (secrets-map
 /// ref / config record key, seeding env var). One list drives both
 /// [`bootstrap_maps`] (env → `secrets`) and serve's device-local store
@@ -608,6 +666,53 @@ traces = "t"
 "agent.persona" = "terse"
 "llm.tier.chat" = { provider = "anthropic", model = "m" }
 "#;
+
+    #[test]
+    fn the_catalog_is_well_formed_and_holds_every_seeded_role() {
+        let catalog = llm_catalog();
+        let by_id: BTreeMap<&str, &Value> = catalog
+            .iter()
+            .map(|c| (c["id"].as_str().unwrap(), c))
+            .collect();
+        assert_eq!(by_id.len(), catalog.len(), "an id repeats");
+        for c in &catalog {
+            let id = c["id"].as_str().unwrap();
+            assert!(valid_llm_config_id(id), "{id}");
+            for k in c.as_object().unwrap().keys() {
+                assert!(
+                    k == "id"
+                        || LLM_ENDPOINT_FIELDS.contains(&k.as_str())
+                        || LLM_META_FIELDS.contains(&k.as_str()),
+                    "{id}: {k}"
+                );
+            }
+            for k in [
+                "name",
+                "group",
+                "provider",
+                "model",
+                "base_url",
+                "api_key_ref",
+            ] {
+                assert!(c[k].as_str().is_some_and(|s| !s.is_empty()), "{id}: {k}");
+            }
+            for (role, pair) in c["pairs"].as_object().into_iter().flatten() {
+                assert!(["classify", "vision"].contains(&role.as_str()), "{id}");
+                // one key serves the whole choice
+                let pair = by_id[pair.as_str().unwrap()];
+                assert_eq!(pair["api_key_ref"], c["api_key_ref"], "{id}");
+            }
+        }
+        for (key, row) in config_defaults() {
+            if !key.starts_with("llm.tier.") {
+                continue;
+            }
+            let record = by_id[row["config"].as_str().unwrap()];
+            for f in LLM_ENDPOINT_FIELDS {
+                assert_eq!(row[f], record[f], "{key}: {f}");
+            }
+        }
+    }
 
     #[test]
     fn size_bound_units() {
