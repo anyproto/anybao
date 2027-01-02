@@ -2852,6 +2852,7 @@ fn boot_on_space(
     let mut oauth_state =
         crate::oauth::OauthState::new(crate::oauth::builtin_providers(), oauth_store);
     oauth_state.consent = cfg.consent_hook.clone();
+    oauth_state.return_url = cfg.oauth_return_url.clone();
     oauth_state.shutdown = shutdown.clone();
     let oauth = Arc::new(oauth_state);
     oauth.seed(&mut cfg.secrets);
