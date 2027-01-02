@@ -9,7 +9,7 @@ the cursor), show the LLM the item plus its edge neighbors and let it
 refresh ONLY `context` and `tags` (the mutable descriptive fields —
 never category/body/confidence from here). No-change replies are
 skipped. Cursor = agent_job_state record on the brain object. args:
-{space, batch?, tier?} — the brain resolves itself (ADR-017).
+{space, batch?, llm? | tier?} — the brain resolves itself (ADR-017).
 """
 
 BATCH = 20
@@ -52,7 +52,7 @@ def refresh(item, neighbors, tier):
 
 def main(args):
     space = args["space"]
-    tier = args.get("tier", TIER)
+    tier = args.get("llm") or args.get("tier") or TIER
     c = use("any@v1")  # noqa: F821 - guest global
     brain = c.get_brain()["objectId"]   # the bao space's (ADR-017 §0)
     last = _state(c, space, brain)

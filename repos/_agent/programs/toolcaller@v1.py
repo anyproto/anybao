@@ -9,7 +9,8 @@ record written through the any module. Everything nondeterministic is
 an effect, so a recorded conversation replays whole.
 
 args: {space, chatId, userText, uiContext?, system?, traceRef?,
-maxTurns?, maxTokensTotal?, tier?, bootTokens?, quiet?}.
+maxTurns?, maxTokensTotal?, llm?, tier?, bootTokens?, quiet?}. `llm`
+(older name: `tier`) is the config ref of the model (ADR-040 §7).
 
 quiet (ADR-008 §5): a delegated sub-run — no chat bubbles, no boot
 window/auto-recall, no persisted turn/ROI, and the parent's mailbox is
@@ -1525,7 +1526,8 @@ def compose_system(c, space, code_space=None, overlays=None, style="full",
 def main(args):
     space, chat_id = args["space"], args["chatId"]
     user_text = args["userText"]
-    tier = args.get("tier", TIER)
+    # a config ref: a role, a config id or an inline dict (ADR-040 §7)
+    tier = args.get("llm") or args.get("tier") or TIER
     max_turns = args.get("maxTurns", MAX_TURNS)
     max_tokens = args.get("maxTokensTotal", MAX_TOKENS_TOTAL)
     quiet = args.get("quiet", False)

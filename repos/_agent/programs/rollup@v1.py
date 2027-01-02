@@ -9,7 +9,7 @@ the partial tail stays raw until it fills.
 
 Runs in the guest: all I/O through the any@v1 client and llm@v1 chat,
 so every run is traced and replayable. args: {space, chatId, batch?,
-tier?, maxLevel?}.
+llm? | tier?, maxLevel?}.
 """
 
 BATCH = 10
@@ -94,7 +94,7 @@ def rollup_ln(c, space, chat, log, level, batch, tier):
 def main(args):
     space, chat = args["space"], args["chatId"]
     batch = args.get("batch", BATCH)
-    tier = args.get("tier", TIER)
+    tier = args.get("llm") or args.get("tier") or TIER
     c = use("any@v1")  # noqa: F821 - guest global
     # turns/chunks live on the chat's log child (ADR-017); create_chunk
     # resolves it itself, reads query it directly

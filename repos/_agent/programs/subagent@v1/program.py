@@ -30,7 +30,8 @@ def delegate(space, task, opts=None):
     starts with fresh context — no chat history,
     no auto-recall, and it cannot post to chat; ceilings bound the
     run (default maxTurns 30). `opts`: {"maxTurns"?, "maxTokensTotal"?,
-    "tier"?, "chatId"?}. `report`
+    "llm"? (the model: a role, a config id or a config dict — `llm@v1`),
+    "chatId"?}. `report`
     is the child's final reply text; `stop` is "done" or "wrapup" (a
     ceiling hit — the report is then a progress summary, not a
     completion).
@@ -43,7 +44,7 @@ def delegate(space, task, opts=None):
     args = {"space": space, "chatId": opts.get("chatId", ""),
             "userText": task, "quiet": True,
             "maxTurns": opts.get("maxTurns", _MAX_TURNS)}
-    for k in ("maxTokensTotal", "tier", "bootTokens", "traceRef"):
+    for k in ("maxTokensTotal", "llm", "tier", "bootTokens", "traceRef"):
         if k in opts:
             args[k] = opts[k]
     out = use("toolcaller@v1").main(args)  # noqa: F821 - guest global

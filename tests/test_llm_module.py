@@ -864,6 +864,122 @@ def test_profile_resolves_for_the_loop():
     assert host.posts == []
 
 
+# --- config refs (ADR-040 §6) ------------------------------------------------
+
+ADHOC = {"provider": "openai-compat", "model": "m-adhoc", "base_url": "https://llm.example/v1",
+         "api_key_ref": "llm.key.example"}
+OPENAI_OK = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+             "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+FAKE_KEY = "sk-" + "0" * 20
+
+
+class Rows:
+    """The thin host over `agent_config` rows; anything else fails."""
+
+    def __init__(self, **roles):
+        self.rows = {f"llm.tier.{k}": v for k, v in roles.items()}
+        self.posts, self.names = [], []
+
+    def __call__(self, name, payload):
+        self.names.append(name)
+        if name == "config.get":
+            if payload["key"] not in self.rows:
+                raise EffectError(f"ConfigError: no config value for {payload['key']!r}")
+            return {"value": self.rows[payload["key"]]}
+        assert name == "http.post", name
+        self.posts.append(payload)
+        return {"status": 200, "headers": {}, "body": json.dumps(OPENAI_OK)}
+
+
+def test_an_ad_hoc_config_makes_a_call_and_writes_nothing():
+    host = Rows()
+    reply = load(host)["chat"](MSGS, config=ADHOC)
+    assert reply["parts"] == [{"type": "text", "text": "ok"}]
+    assert host.names == ["http.post"]      # no row read, no row written
+    post = host.posts[0]
+    assert post["url"] == "https://llm.example/v1/chat/completions"
+    assert post["json"]["model"] == "m-adhoc"
+    # the ref + the host of this base_url: the broker binds the one to the other
+    assert post["credential"]["ref"] == "llm.key.example"
+    assert post["credential"]["about"]["hosts"] == ["llm.example"]
+
+
+def test_default_is_the_codegen_role():
+    row = {**ADHOC, "model": "m-default"}
+    for call in ({}, {"config": "default"}, {"config": "codegen"}, {"tier": "codegen"}):
+        host = Rows(codegen=row)
+        load(host)["chat"](MSGS, **call)
+        assert host.posts[0]["json"]["model"] == "m-default", call
+
+
+def test_tier_takes_any_ref_and_config_wins_over_it():
+    host = Rows(codegen=ADHOC)
+    chat = load(host)["chat"]
+    chat(MSGS, tier={**ADHOC, "model": "m-dict"})
+    chat(MSGS, tier="codegen", config={**ADHOC, "model": "m-config"})
+    assert [p["json"]["model"] for p in host.posts] == ["m-dict", "m-config"]
+
+
+def test_profile_and_read_take_a_config():
+    assert load(Rows())["profile"](ADHOC)["model"] == "m-adhoc"
+    host = Rows()
+    data = base64.b64encode(b"hello").decode()
+    assert load(host)["read"]({"mime": "text/plain", "data": data}, "?", config=ADHOC) == "ok"
+    assert host.posts[0]["json"]["model"] == "m-adhoc"
+
+
+def test_config_returns_the_endpoint_without_a_stray_field():
+    row = {**ADHOC, "api_key": FAKE_KEY, "traits": {"vision": False}}
+    assert load(Rows(codegen=row))["config"]() == {**ADHOC, "traits": {"vision": False}}
+
+
+def test_derive_changes_a_copy_and_keeps_the_default_of_the_role():
+    row = {**ADHOC, "options": {"top_p": 1}}
+    mod = load(Rows(codegen=row, classify=ADHOC))
+    assert mod["derive"]("default", model="m2", options=None) == {**ADHOC, "model": "m2"}
+    assert row["options"] == {"top_p": 1}
+    # a dict has no role: what the role sets travels in it
+    assert mod["derive"]("classify", model="m2")["traits"] == {"thinking": "off"}
+    with pytest.raises(mod["ConfigError"], match="unknown field 'modle'"):
+        mod["derive"]("default", modle="m2")
+
+
+@pytest.mark.parametrize("bad, match", [
+    ({**ADHOC, "provider": "nope"}, "unknown provider"),
+    ({k: v for k, v in ADHOC.items() if k != "model"}, "`model` is missing"),
+    ({**ADHOC, "base_url": "llm.example"}, "base_url must start with"),
+    ({**ADHOC, "traits": {"nope": 1}}, "unknown trait"),
+    ({**ADHOC, "backend": "nope"}, "unknown backend"),
+    ({**ADHOC, "profile": "nope"}, "unknown profile"),
+    ({**ADHOC, "options": [1]}, "options must be an object"),
+    ({**ADHOC, "api_key": "x"}, "never holds a key"),
+    ({**ADHOC, "api_key_ref": FAKE_KEY}, "NAME of a credential"),
+    ({**ADHOC, "options": {"extra": {"Authorization": "x"}}}, "never holds a key"),
+    ({**ADHOC, "options": {"user": FAKE_KEY}}, "looks like a key"),
+    ({**ADHOC, "base_url": "https://u:pw@llm.example/v1"}, "looks like a key"),
+    ({**ADHOC, "base_url": "https://llm.example/v1?key=abc"}, "looks like a key"),
+    (7, "a config is a role name"),
+])
+def test_a_bad_config_fails_before_any_call_and_quotes_no_key(bad, match):
+    host = Rows()
+    mod = load(host)
+    with pytest.raises(mod["ConfigError"], match=match) as e:
+        mod["chat"](MSGS, config=bad)
+    assert host.names == []
+    assert FAKE_KEY not in str(e.value) and "pw" not in str(e.value)
+
+
+def test_an_unknown_ref_says_so_and_a_broken_store_is_not_an_unknown_ref():
+    mod = load(Rows())
+    with pytest.raises(mod["ConfigError"], match="no LLM config 'nope'"):
+        mod["chat"](MSGS, config="nope")
+
+    def broken(name, payload):
+        raise EffectError("ConfigError: config store unreachable for 'x': boom")
+    with pytest.raises(EffectError, match="unreachable"):
+        load(broken)["chat"](MSGS, config="nope")
+
+
 def test_chat_error_status_raises_llm_error_with_excerpt():
     host = FakeHost({"provider": "anthropic", "model": "m",
                      "base_url": "https://x", "api_key_ref": "k"},

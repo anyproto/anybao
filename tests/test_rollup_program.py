@@ -130,6 +130,14 @@ def test_l2_summarizes_child_summaries_only():
     assert "- c1" in prompt and "user:" not in prompt
 
 
+def test_args_llm_is_the_model_and_wins_over_tier():
+    inline = {"provider": "anthropic", "model": "m", "base_url": "https://x", "api_key_ref": None}
+    for ref in ("my-cheap", inline):
+        fake = FakeSpace(turns=[turn(i) for i in range(1, 7)])
+        run_main(fake, {**ARGS, "batch": 3, "llm": ref, "tier": "other"})
+        assert fake.llm_calls and all(c["tier"] == ref for c in fake.llm_calls)
+
+
 def test_custom_batch_and_tier_flow_through():
     fake = FakeSpace(turns=[turn(i) for i in range(1, 7)])
     run_main(fake, {**ARGS, "batch": 3, "tier": "cheap"})

@@ -1100,6 +1100,14 @@ def test_reply_without_links_posts_no_attachments_key():
     assert "attachments" not in w.chat_posts[-1]
 
 
+def test_args_llm_names_the_model_of_every_call_of_the_run():
+    # ADR-040 §7: an id, a role or an inline dict, before the older `tier`
+    for ref in ("my-cheap", {"provider": "anthropic", "model": "m"}):
+        w = World([tool_reply(), done_reply("ok")])
+        run(w, llm=ref, tier="classify")
+        assert [c["tier"] for c in w.llm_calls] == [ref, ref]
+
+
 # --- model profile traits (ADR-005 §1.3) -------------------------------------
 
 def test_malformed_tool_call_gets_error_result_then_retries():

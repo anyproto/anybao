@@ -7,7 +7,7 @@ classify-tier LLM proposes typed links from the CURATED edge vocabulary
 → written as edges via memory@v1 evolve. New edge types are never
 invented here (vocabulary drift is the known traversal killer — §3).
 Cursor = a plain agent_job_state record on the brain object. args:
-{space, batch?, tier?, maxLinks?} — the brain resolves itself
+{space, batch?, llm? | tier?, maxLinks?} — the brain resolves itself
 (ADR-017).
 """
 
@@ -128,7 +128,7 @@ def main(args):
         return {"swept": 0, "linked": 0, "errors": 0, "rejected": 0}
 
     mem = use("memory@v1").memory(c)  # noqa: F821 - guest global
-    tier = args.get("tier", TIER)
+    tier = args.get("llm") or args.get("tier") or TIER
     max_links = args.get("maxLinks", MAX_LINKS)
     linked = errors = rejected = 0
     for item in items:

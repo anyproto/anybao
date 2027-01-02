@@ -3,13 +3,13 @@
 
 Use for one-off structured judgments (classification, extraction,
 scoring) inside a cell — a sub-call, not a way to talk to the user.
-`chat(messages, system=…, tier="classify")`; Part is `{type:
-text|tool_call|tool_result|thinking|file, …}`, the reply `{parts, stop:
-done|tool|length, usage: {in, out}}`. `read(file, prompt)` puts one
-`any` file (image / pdf / text — an `any://f/…` attachment) in front
-of the model and returns its answer. `judge(state, questions)`: typed
-yes/no / choice / score questions → probabilities, no text — the cheap
-way to classify or gate. `profile(tier)`: the resolved profile.
+`chat(messages, system=…, tier="classify")` → `{parts, stop:
+done|tool|length, usage}`; Part is `{type: text|tool_call|file|…, …}`.
+`read(file, prompt)` asks about one `any` file (image / pdf / text).
+`judge(state, questions)`: yes/no / choice / score → probabilities,
+the cheap way to classify or gate. Models: `config=` takes a role or
+a dict; `config(ref)` shows one, `derive(ref, model=…)` makes a
+changed copy. `profile(ref)`: the resolved traits.
 """
 
 __any_tool__ = True  # agent-callable (ADR-010 §4)
@@ -1648,17 +1648,136 @@ def _effective(traits, backend, tier=None):
     return traits
 
 
-def _resolve(tier):
-    prov = effect("config.get", {"key": f"llm.tier.{tier}"})["value"]  # noqa: F821 - guest global
+# --- Config refs (ADR-040 §6) ------------------------------------------------
+# What names a model: a role (`llm.tier.<role>`), or a dict of endpoint
+# fields that is used as given and never saved.
+
+_DEFAULT_ROLE = "codegen"
+# the fields that make an endpoint, and the ones a dict may carry beside
+# them (ADR-040 §1; the host holds the same lists, runtime/src/config.rs)
+_ENDPOINT = ("provider", "model", "base_url", "api_key_ref", "backend", "profile",
+             "traits", "options", "stream", "timeout")
+_ABOUT = ("id", "name", "kind", "owner", "group", "pairs", "listed", "pos", "note")
+
+_KEY_REF = re.compile(r"[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*\.key\.[A-Za-z0-9_.-]+")
+_KEY_NAME = re.compile(r"(^|[_-])(api[_-]?key|authorization|secret|password|access[_-]?token)$",
+                       re.I)
+_KEY_TEXT = re.compile(r"\b(sk|gsk|xai|pplx|tgp|rk|pk)[-_][A-Za-z0-9_-]{12,}"
+                       r"|\bAIza[A-Za-z0-9_-]{20,}|\bBearer\s+\S{8,}"
+                       r"|//[^/@\s]+@|[?&](api_?)?key=", re.I)
+
+
+def _refuse_keys(value, where):
+    """A config names its key by ref (ADR-040 §1); no message quotes the value."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if _KEY_NAME.search(str(k)):
+                raise ConfigError(f"{where}.{k}: a config never holds a key — name it in "
+                                  "`api_key_ref`; the user enters it in Settings → Credentials")
+            _refuse_keys(v, f"{where}.{k}")
+    elif isinstance(value, list):
+        for v in value:
+            _refuse_keys(v, where)
+    elif isinstance(value, str) and _KEY_TEXT.search(value):
+        raise ConfigError(f"{where}: the value looks like a key — name the key in "
+                          "`api_key_ref`; the user enters it in Settings → Credentials")
+
+
+def _check_config(config, where="config"):
+    """An ad-hoc config, or one to save: a bad one fails before any call."""
+    if not isinstance(config, dict):
+        raise ConfigError(f"{where}: a config is a role name, a config id or a dict, "
+                          f"not {type(config).__name__}")
+    unknown = sorted(set(map(str, config)) - {*_ENDPOINT, *_ABOUT})
+    _refuse_keys({k: v for k, v in config.items() if k != "api_key_ref"}, where)
+    if unknown:
+        raise ConfigError(f"{where}: unknown field {unknown[0]!r}; a config has "
+                          f"{', '.join(_ENDPOINT)}")
+    ref = config.get("api_key_ref")
+    if ref is not None and not (isinstance(ref, str) and _KEY_REF.fullmatch(ref)):
+        raise ConfigError(f"{where}: api_key_ref is the NAME of a credential "
+                          "(`llm.key.<name>`) or None, never the key itself")
+    for field in ("model", "base_url"):
+        if not isinstance(config.get(field), str) or not config[field]:
+            raise ConfigError(f"{where}: `{field}` is missing")
+    if not config["base_url"].startswith(("https://", "http://")):
+        raise ConfigError(f"{where}: base_url must start with https:// or http://")
+    if not isinstance(config.get("options") or {}, dict):
+        raise ConfigError(f"{where}: options must be an object")
+    _endpoint(config, where)
+
+
+def _role_row(role):
+    """The row of a role, or None when it has none (or is unset: null)."""
+    try:
+        return effect("config.get", {"key": f"llm.tier.{role}"})["value"]  # noqa: F821 - guest global
+    except EffectError as e:  # noqa: F821 - guest global
+        if str(e).startswith("ConfigError: no config value"):
+            return None
+        raise
+
+
+def _load(ref):
+    """A config ref → (the config, its role or None, how messages name it)."""
+    if not isinstance(ref, str):
+        _check_config(ref)
+        return ref, None, "config"
+    role = _DEFAULT_ROLE if ref == "default" else ref
+    row = _role_row(role)
+    if row is None:
+        raise ConfigError(f"no LLM config {ref!r}: no row llm.tier.{role}")
+    return row, role, f"llm.tier.{role}"
+
+
+def _endpoint(prov, where, role=None):
+    """(profile name, backend, effective traits) of one config."""
     if prov.get("provider") not in ADAPTERS:
-        raise ConfigError(f"llm.tier.{tier}: unknown provider {prov.get('provider')!r}")
-    name, traits = _resolve_traits(prov, tier)
+        raise ConfigError(f"{where}: unknown provider {prov.get('provider')!r}")
+    name, traits = _resolve_traits(prov, role)
     if traits["web_search"] and prov["provider"] != "openai-compat":
         # only the openai-compat wire carries it (`web_search_options`)
-        raise ConfigError(f"llm.tier.{tier}: web_search needs provider 'openai-compat', "
+        raise ConfigError(f"{where}: web_search needs provider 'openai-compat', "
                           f"not {prov['provider']!r}")
     backend = _backend_name(prov)
-    return prov, name, backend, _effective(traits, backend, prov.get("traits"))
+    return name, backend, _effective(traits, backend, prov.get("traits"))
+
+
+def _resolve(ref):
+    prov, role, where = _load(ref)
+    return (prov, *_endpoint(prov, where, role))
+
+
+@span(kind="getter")  # noqa: F821 - guest global
+def config(ref="default"):
+    # ADR-040 §6
+    """The model config behind a ref, as a dict you can change and pass back.
+
+    `ref`: "default" (the chat model), a role ("classify", "vision", …),
+    or a dict. Returns `{provider, model, base_url, api_key_ref, …}`.
+    The API key is never in it: `api_key_ref` names it.
+    """
+    prov, role, where = _load(ref)
+    _endpoint(prov, where, role)
+    out = {k: prov[k] for k in (*_ENDPOINT, *_ABOUT) if k in prov}
+    if role in TIER_TRAITS:   # a derived dict has no role to take it from
+        out["traits"] = {**TIER_TRAITS[role], **(out.get("traits") or {})}
+    return out
+
+
+@span(kind="getter")  # noqa: F821 - guest global
+def derive(ref="default", **changes):
+    # ADR-040 §6
+    """A new config dict: the endpoint of `ref` with `changes`. Saves nothing.
+
+    `chat(msgs, config=derive("default", model="claude-haiku-5-5"))`.
+    A change to None drops the field.
+    """
+    base = config(ref)
+    out = {k: base[k] for k in _ENDPOINT if k in base}
+    out.update(changes)
+    out = {k: v for k, v in out.items() if v is not None or k == "api_key_ref"}
+    _check_config(out)
+    return out
 
 
 # the streamed call's `{idle, total}` timeouts (ADR-005 §1.2, BOB-149)
@@ -1935,21 +2054,23 @@ def _wall_out(table, reply):
 
 
 @span(kind="getter")  # noqa: F821 - guest global
-def profile(tier="codegen"):
+def profile(config=None, tier="codegen"):
     # ADR-005 §1.3
-    """The resolved profile of a tier → {profile, backend, model, traits}.
+    """The resolved profile of a config → {profile, backend, model, traits}.
+
+    `config`: a config ref, as in `chat`; `tier` is its older name.
 
     The traits are the loop's budget inputs (`context_window`, `max_output`,
     `prompt_style`, `instructions_at`, `tool_mode`, `malformed_retries`).
     """
-    prov, name, backend, traits = _resolve(tier)
+    prov, name, backend, traits = _resolve(tier if config is None else config)
     return {"profile": name, "backend": backend, "model": prov["model"],
             "traits": traits}
 
 
 @span(kind="getter")  # noqa: F821 - guest global
 def chat(messages, system="", tier="codegen", tools=None, max_tokens=None,
-         tool_choice=None):
+         tool_choice=None, config=None):
     # ADR-026 §5
     """One model call; returns the neutral Reply.
 
@@ -1965,7 +2086,9 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None,
     blocks (stable first; joined for providers without cache markers).
     `tier`: "codegen" (default, the strong model),
     "classify" (fast/cheap — one-off judgments) or "vision" (file
-    reads). `tools`: `[{name,
+    reads). `config` picks the model instead: "default", a role, or a
+    `{provider, model, base_url, api_key_ref}` dict used as given and
+    never saved (`derive()` makes one). `tools`: `[{name,
     description, input_schema?}]`, empty for plain completions.
     `tool_choice`: "none" keeps `tools` on the wire but asks for text
     only — a conversation that ran with tools must keep sending them.
@@ -1983,7 +2106,7 @@ def chat(messages, system="", tier="codegen", tools=None, max_tokens=None,
     """
     if tool_choice not in (None, "none"):
         raise ValueError(f'tool_choice: "none" or absent, not {tool_choice!r}')
-    prov, _name, backend, traits = _resolve(tier)
+    prov, _name, backend, traits = _resolve(tier if config is None else config)
     if max_tokens:
         traits = {**traits, "max_output": max_tokens}
     adapter = ADAPTERS[prov["provider"]]()
@@ -2133,7 +2256,8 @@ def _post(payload, fold):
 
 
 @span(kind="getter")  # noqa: F821 - guest global
-def read(file, prompt, tier="vision", system="", max_tokens=None, space=None):
+def read(file, prompt, tier="vision", system="", max_tokens=None, space=None,
+         config=None):
     # ADR-020 §5
     """Ask the model about ONE file and return its answer text.
 
@@ -2149,7 +2273,7 @@ def read(file, prompt, tier="vision", system="", max_tokens=None, space=None):
     tier whose backend can. A text file past 1 MiB on an openai-compat
     tier raises `FileTooLarge` before any call: read a slice of it
     (`blob.of(...).text()[:N]`) and pass that as text instead.
-    `prompt` is the question; `system` optional. Returns the reply's
+    `prompt` is the question; `system` optional; `config` as in `chat`. Returns the reply's
     text (str). Bytes cross the wire once per read — re-read rather
     than keeping files in the conversation.
     """
@@ -2166,7 +2290,7 @@ def read(file, prompt, tier="vision", system="", max_tokens=None, space=None):
     if file.get("name"):
         part["name"] = file["name"]
     reply = chat([{"role": "user", "parts": [part, {"type": "text", "text": prompt}]}],
-                 system=system, tier=tier, max_tokens=max_tokens)
+                 system=system, tier=tier, max_tokens=max_tokens, config=config)
     return "\n".join(p["text"] for p in reply["parts"] if p["type"] == "text")
 
 

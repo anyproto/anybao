@@ -10,7 +10,7 @@ items) into ONE insight item — saved through the §2 dedup judge with
 every source item; (b) detect contradictions → lower BOTH items'
 confidence and write a `contradicts` edge. Everything the LLM proposes
 is validated in code against the actual cluster ids. args: {space,
-minAgeDays?, minCluster?, tier?} — the brain resolves itself
+minAgeDays?, minCluster?, llm? | tier?} — the brain resolves itself
 (ADR-017).
 """
 
@@ -43,7 +43,7 @@ def reflect_cluster(category, items, tier):
 
 def main(args):
     space = args["space"]
-    tier = args.get("tier", TIER)
+    tier = args.get("llm") or args.get("tier") or TIER
     min_cluster = args.get("minCluster", MIN_CLUSTER)
     cutoff = now() - args.get("minAgeDays", MIN_AGE_DAYS) * DAY_S  # noqa: F821
     c = use("any@v1")  # noqa: F821 - guest global

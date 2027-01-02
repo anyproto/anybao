@@ -11,7 +11,7 @@ survivors carry provenance (fromSeq) and capped confidence ≤ 6
 (machine-derived never outranks user-stated). Cursor = an
 agent_job_state record on the BRAIN object (where the server registers
 harness bookkeeping); re-derivable (turns are append-only). args:
-{space, chatId, batch?, tier?} — the brain resolves itself
+{space, chatId, batch?, llm? | tier?} — the brain resolves itself
 (ADR-017); turns are read off the chat's log child.
 """
 
@@ -116,7 +116,7 @@ def main(args):
     rec = use("recall@v1").recall(c, space)  # noqa: F821 - guest global
     max_seq = max(t["seq"] for t in turns)
     saved = deduped = skipped = errors = 0
-    candidates, rejected = extract_candidates(turns, args.get("tier", TIER))
+    candidates, rejected = extract_candidates(turns, args.get("llm") or args.get("tier") or TIER)
     for raw in candidates:
         candidate = normalize(raw, max_seq, chat)
         if candidate is None:
