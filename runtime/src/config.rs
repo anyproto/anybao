@@ -220,6 +220,13 @@ pub struct Config {
     /// browser — the serve may be a headless daemon. None = system
     /// browser, then the host log.
     pub consent_hook: Option<crate::oauth::ConsentHook>,
+    /// Lib-mode return from consent (ADR-011 §5.1): where the consent
+    /// receiver's page sends the browser once consent ends, granted or
+    /// denied — the embedder's own URL scheme (any-ui: its build's
+    /// deep-link scheme, `any://` or `any-nightly://`), so the OS brings
+    /// the app forward. None (or blank) = a plain "you can close this
+    /// tab" page.
+    pub oauth_return_url: Option<String>,
     /// Lib-mode state delivery (ADR-006 §0, an ADR-009 §6 surface):
     /// called on the supervisor thread with each new `AgentState`.
     pub state_hook: Option<crate::serve::StateHook>,
@@ -243,6 +250,7 @@ impl Default for Config {
             secret_overrides: BTreeMap::new(),
             config_overrides: BTreeMap::new(),
             consent_hook: None,
+            oauth_return_url: None,
             state_hook: None,
         }
     }
@@ -292,6 +300,16 @@ impl ConfigBuilder {
         f: impl Fn(crate::oauth::ConsentRequest) + Send + Sync + 'static,
     ) -> Self {
         self.cfg.consent_hook = Some(crate::oauth::ConsentHook(std::sync::Arc::new(f)));
+        self
+    }
+
+    /// Send the browser back to the app when consent ends (ADR-011
+    /// §5.1) — the embedder's own URL scheme, e.g. `any://`. Blank
+    /// input clears it back to the plain-text fallback.
+    pub fn oauth_return_url(mut self, v: impl Into<String>) -> Self {
+        let url = v.into();
+        let trimmed = url.trim();
+        self.cfg.oauth_return_url = (!trimmed.is_empty()).then(|| trimmed.to_string());
         self
     }
 
@@ -805,5 +823,15 @@ traces = "t"
     fn datetime_in_config_rejected() {
         let e = Config::from_toml("[config]\n\"a.b\" = 1979-05-27").unwrap_err();
         assert!(e.to_string().contains("datetime"), "{e}");
+    }
+
+    #[test]
+    fn oauth_return_url_ignores_blank_values() {
+        let set = Config::builder().oauth_return_url(" any:// ").build();
+        assert_eq!(set.oauth_return_url.as_deref(), Some("any://"));
+        let empty = Config::builder().oauth_return_url("").build();
+        assert_eq!(empty.oauth_return_url, None);
+        let spaces = Config::builder().oauth_return_url("   ").build();
+        assert_eq!(spaces.oauth_return_url, None);
     }
 }
